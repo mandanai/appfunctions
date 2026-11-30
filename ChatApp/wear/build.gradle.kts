@@ -46,6 +46,7 @@ android {
     buildFeatures { compose = true }
 
     testOptions {
+        unitTests.isIncludeAndroidResources = true
         managedDevices {
             localDevices {
                 create("wearOS34") {
