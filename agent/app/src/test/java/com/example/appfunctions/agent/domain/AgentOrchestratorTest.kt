@@ -57,6 +57,7 @@ import com.example.appfunctions.agent.domain.chat.ObservePendingMessagesUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
 import com.example.appfunctions.agent.domain.chat.UpdateMessageParams
 import com.example.appfunctions.agent.domain.chat.UpdateMessageUseCase
+import com.example.appfunctions.agent.domain.execution.ToolFailureReason
 import com.example.appfunctions.agent.domain.pendingintent.SavePendingIntentUseCase
 import com.example.appfunctions.agent.domain.tools.ToolExposureSettings
 import com.example.appfunctions.agent.domain.tools.ToolRef
@@ -79,6 +80,7 @@ import com.example.appfunctions.agent.llm.core.NetworkFailureKind
 import com.example.appfunctions.agent.llm.core.ProviderOrigin
 import com.example.appfunctions.agent.llm.core.ReasoningEffort
 import com.example.appfunctions.agent.llm.core.Support
+import com.example.appfunctions.agent.llm.core.ToolOutcome
 import com.example.appfunctions.agent.llm.gemini.GEMINI_INTERACTION_ID_KEY
 import com.example.appfunctions.agent.llm.mapping.toJsonElement
 import io.mockk.coEvery
@@ -1725,15 +1727,17 @@ class AgentOrchestratorTest {
                 conversationRepository.getItems(threadId).map { it::class.simpleName },
             )
             val results = resultsOf(threadId)
-            assertEquals(listOf("c1", "c2"), results.map { it.callId })
+            assertEquals(listOf("c1", "c2", "c3"), results.map { it.callId })
             assertEquals("""{"sent":true}""", results[0].result)
             assertTrue(results[1].result.contains("action for the user to complete"))
+            assertEquals(ToolOutcome.NOT_EXECUTED, results[2].status)
+            assertEquals(ToolFailureReason.TURN_HANDED_TO_USER, results[2].reason)
             coVerify(exactly = 2) { executeAppFunctionUseCase(any(), any(), any()) }
             coVerify(exactly = 1) { savePendingIntentUseCase(any(), any()) }
         }
 
     @Test
-    fun `a pending intent on the first call still answers that call`() =
+    fun `a pending intent on the first call answers every call of the message`() =
         runTest {
             val threadId = "thread_1"
             val fake = FakeLlmProvider()
@@ -1750,11 +1754,13 @@ class AgentOrchestratorTest {
 
             agentOrchestrator.observeAndProcessMessages(threadId)
 
-            assertEquals(listOf("c1"), resultsOf(threadId).map { it.callId })
+            val results = resultsOf(threadId)
+            assertEquals(listOf("c1", "c2", "c3"), results.map { it.callId })
+            assertEquals(listOf(ToolOutcome.NOT_EXECUTED, ToolOutcome.NOT_EXECUTED), results.drop(1).map { it.status })
         }
 
     @Test
-    fun `an unexpected tool failure keeps the earlier results and reports the failed call`() =
+    fun `an unexpected tool failure is reported to the model and the other calls still run`() =
         runTest {
             val threadId = "thread_1"
             val fake = FakeLlmProvider()
@@ -1777,10 +1783,10 @@ class AgentOrchestratorTest {
             agentOrchestrator.observeAndProcessMessages(threadId)
 
             val results = resultsOf(threadId)
-            assertEquals(listOf("c1", "c2"), results.map { it.callId })
+            assertEquals(listOf("c1", "c2", "c3"), results.map { it.callId })
             assertEquals("""{"sent":true}""", results[0].result)
+            assertEquals(ToolOutcome.FAILED, results[1].status)
             assertTrue(results[1].result.contains("boom"))
-            assertEquals(1, fake.requests.size)
         }
 
     private fun mockLlmResponses(

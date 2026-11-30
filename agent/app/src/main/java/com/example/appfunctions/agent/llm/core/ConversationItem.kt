@@ -88,7 +88,29 @@ data class ProviderOrigin(
     ): Boolean = providerType == type && (this.profileId == null || this.profileId == profileId)
 }
 
-/** The outcome of one tool call. Image bytes are not persisted; only [imageCount] is. */
+/** What is known about whether a tool call took effect; only [SUCCEEDED] confirms that it did. */
+@Serializable
+enum class ToolOutcome {
+    @SerialName("succeeded")
+    SUCCEEDED,
+
+    @SerialName("failed")
+    FAILED,
+
+    @SerialName("not_executed")
+    NOT_EXECUTED,
+
+    @SerialName("uncertain")
+    UNCERTAIN,
+
+    @SerialName("rejected")
+    REJECTED,
+}
+
+/**
+ * The outcome of one tool call. Image bytes are not persisted; only [imageCount] is. [reason] is a
+ * machine-readable code for any [status] other than [ToolOutcome.SUCCEEDED].
+ */
 @Serializable
 data class ToolResult(
     val callId: String,
@@ -96,5 +118,7 @@ data class ToolResult(
     val functionId: String,
     val result: String,
     val imageCount: Int = 0,
+    val status: ToolOutcome = ToolOutcome.SUCCEEDED,
+    val reason: String? = null,
     @Transient val images: List<ToolOutputImage> = emptyList(),
 )

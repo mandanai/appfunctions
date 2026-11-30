@@ -15,12 +15,16 @@
  */
 package com.example.appfunctions.agent.domain
 
+import com.example.appfunctions.agent.llm.core.ToolOutcome
+
 /**
  * Represents the result of a tool execution to be sent back to the LLM.
  *
  * @property images Images the tool returned, for the model to see together with [result].
  * @property packageName The package of the function that ran, when known.
  * @property wireName The name the model called the function by, when known.
+ * @property status Whether the call took effect; only [ToolOutcome.SUCCEEDED] confirms that it did.
+ * @property reason A machine-readable code for any [status] other than success.
  */
 data class ToolOutput(
     val functionId: String,
@@ -29,6 +33,8 @@ data class ToolOutput(
     val images: List<ToolOutputImage> = emptyList(),
     val packageName: String? = null,
     val wireName: String? = null,
+    val status: ToolOutcome = ToolOutcome.SUCCEEDED,
+    val reason: String? = null,
 )
 
 /**

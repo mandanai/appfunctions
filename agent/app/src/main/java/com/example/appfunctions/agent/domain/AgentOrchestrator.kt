@@ -42,6 +42,8 @@ import com.example.appfunctions.agent.domain.chat.ObservePendingMessagesUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
 import com.example.appfunctions.agent.domain.chat.UpdateMessageParams
 import com.example.appfunctions.agent.domain.chat.UpdateMessageUseCase
+import com.example.appfunctions.agent.domain.execution.ToolFailureReason
+import com.example.appfunctions.agent.domain.execution.ToolResultEnvelope
 import com.example.appfunctions.agent.domain.pendingintent.SavePendingIntentUseCase
 import com.example.appfunctions.agent.domain.tools.BuildToolSetUseCase
 import com.example.appfunctions.agent.domain.tools.ToolBudget
@@ -61,6 +63,7 @@ import com.example.appfunctions.agent.llm.core.GenerationParameter
 import com.example.appfunctions.agent.llm.core.LlmProvider
 import com.example.appfunctions.agent.llm.core.LlmRequest
 import com.example.appfunctions.agent.llm.core.LlmResponse
+import com.example.appfunctions.agent.llm.core.ToolOutcome
 import com.example.appfunctions.agent.llm.core.chatStreamed
 import com.example.appfunctions.agent.llm.core.isSupported
 import com.example.appfunctions.agent.llm.mapping.toLlmResponsePart
@@ -340,8 +343,6 @@ class AgentOrchestrator
                 val pendingIntent: PendingIntent,
                 val completed: List<ToolOutput>,
             ) : ExecuteToolCallsResult()
-
-            data class Error(val completed: List<ToolOutput>) : ExecuteToolCallsResult()
         }
 
         private suspend fun handleLlmResponse(
@@ -406,11 +407,6 @@ class AgentOrchestrator
                                 )
                                 HandleResult.Stop
                             }
-
-                            is ExecuteToolCallsResult.Error -> {
-                                persistToolResults(message.threadId, turn, toolResult.completed, conversation)
-                                HandleResult.Stop
-                            }
                         }
                     } else {
                         if (textContent.isNotEmpty() || capturedAttachments.isNotEmpty()) {
@@ -464,33 +460,24 @@ class AgentOrchestrator
             val exploredApps = mutableListOf<String>()
             val discoveredTools = mutableListOf<AppFunctionMetadata>()
             var invokedAppFunction = false
-            for (part in toolCalls) {
+            for ((index, part) in toolCalls.withIndex()) {
                 val toolCall =
                     when (part) {
                         is LlmResponsePart.ToolCall -> part
                         is LlmResponsePart.UnknownToolCall -> {
-                            results.add(
-                                ToolOutput(
-                                    functionId = part.name,
-                                    callId = part.callId,
-                                    result = unavailableFunctionResult(part.name, progressiveToolDisclosure),
-                                ),
-                            )
+                            results.add(unavailableFunctionOutput(part.name, part.callId, null, progressiveToolDisclosure))
                             continue
                         }
                         is LlmResponsePart.InvalidToolCallArguments -> {
                             results.add(
-                                ToolOutput(
+                                ToolResultEnvelope.output(
                                     functionId = part.name,
                                     callId = part.callId,
-                                    result =
-                                        buildJsonObject {
-                                            put(
-                                                "error",
-                                                "The arguments for '${part.name}' were rejected: ${part.reason}. " +
-                                                    "Call it again with its arguments as a JSON object.",
-                                            )
-                                        }.toString(),
+                                    status = ToolOutcome.REJECTED,
+                                    reason = ToolFailureReason.INVALID_ARGUMENTS,
+                                    message =
+                                        "The arguments for '${part.name}' were rejected: ${part.reason}. " +
+                                            "Call it again with its arguments as a JSON object.",
                                 ),
                             )
                             continue
@@ -504,15 +491,7 @@ class AgentOrchestrator
                         ?.source
                 if (matchingTool == null) {
                     results.add(
-                        ToolOutput(
-                            functionId = toolCall.functionId,
-                            callId = toolCall.callId,
-                            result =
-                                unavailableFunctionResult(
-                                    toolCall.functionId,
-                                    progressiveToolDisclosure,
-                                ),
-                        ),
+                        unavailableFunctionOutput(toolCall.functionId, toolCall.callId, toolCall.packageName, progressiveToolDisclosure),
                     )
                     continue
                 }
@@ -545,18 +524,21 @@ class AgentOrchestrator
                     if (exception is CancellationException) {
                         throw exception
                     }
-                    val errorMessage =
-                        "Failed to convert arguments for ${toolCall.functionId}\n $exception"
+                    val errorMessage = "Failed to convert arguments for ${toolCall.functionId}: $exception"
                     if (exception != null) {
-                        Log.e(TAG, errorMessage, exception)
+                        Log.w(TAG, errorMessage, exception)
                     }
-                    completeMessageWithError(
-                        message.messageId,
-                        message.threadId,
-                        errorMessage,
+                    results.add(
+                        ToolResultEnvelope.output(
+                            functionId = toolCall.functionId,
+                            callId = toolCall.callId,
+                            status = ToolOutcome.REJECTED,
+                            reason = ToolFailureReason.INVALID_ARGUMENTS,
+                            message = "$errorMessage. Fix the arguments and call it again.",
+                            packageName = toolCall.packageName,
+                        ),
                     )
-                    results.add(failedCallOutput(toolCall, errorMessage))
-                    return ExecuteToolCallsResult.Error(results.toList())
+                    continue
                 }
 
                 when (
@@ -601,10 +583,20 @@ class AgentOrchestrator
                                 callId = toolCall.callId,
                                 result =
                                     buildJsonObject {
-                                        put("status", "The app returned an action for the user to complete.")
+                                        put(
+                                            "pending_user_action",
+                                            "The app returned an action for the user to complete. It has not been completed yet.",
+                                        )
                                     }.toString(),
                             ),
                         )
+                        results +=
+                            notExecutedAfter(
+                                toolCalls,
+                                index,
+                                ToolFailureReason.TURN_HANDED_TO_USER,
+                                "The turn was handed to the user to complete an action, so this call did not run.",
+                            )
                         return ExecuteToolCallsResult.PendingIntentAction(
                             pendingIntentId = UUID.randomUUID().toString(),
                             pendingIntent = executionResult.pendingIntent,
@@ -629,19 +621,23 @@ class AgentOrchestrator
                                             appFunctionException,
                                             toolCall.functionId,
                                         ),
+                                    status = ToolOutcome.FAILED,
+                                    reason = ToolFailureReason.EXECUTION_ERROR,
                                 ),
                             )
                         } else {
-                            val errorMessage =
-                                "Tool execution failed for ${toolCall.functionId}: ${exception.message}"
+                            val errorMessage = "Tool execution failed for ${toolCall.functionId}: ${exception.message}"
                             Log.e(TAG, errorMessage, exception)
-                            completeMessageWithError(
-                                message.messageId,
-                                message.threadId,
-                                errorMessage,
+                            results.add(
+                                ToolResultEnvelope.output(
+                                    functionId = toolCall.functionId,
+                                    callId = toolCall.callId,
+                                    status = ToolOutcome.FAILED,
+                                    reason = ToolFailureReason.EXECUTION_ERROR,
+                                    message = errorMessage,
+                                    packageName = toolCall.packageName,
+                                ),
                             )
-                            results.add(failedCallOutput(toolCall, errorMessage))
-                            return ExecuteToolCallsResult.Error(results.toList())
                         }
                     }
                 }
@@ -657,15 +653,6 @@ class AgentOrchestrator
             }
             return ExecuteToolCallsResult.Success(results)
         }
-
-        private fun failedCallOutput(
-            toolCall: LlmResponsePart.ToolCall,
-            errorMessage: String,
-        ) = ToolOutput(
-            functionId = toolCall.functionId,
-            callId = toolCall.callId,
-            result = buildJsonObject { put("error", errorMessage) }.toString(),
-        )
 
         /**
          * Summarizes the tool discovery calls of one model turn into a status. Loading functions
@@ -687,10 +674,12 @@ class AgentOrchestrator
         }
 
         /** A recoverable result for a call to a function that is not declared in this turn. */
-        private fun unavailableFunctionResult(
+        private fun unavailableFunctionOutput(
             name: String,
+            callId: String,
+            packageName: String?,
             progressiveToolDisclosure: Boolean,
-        ): String {
+        ): ToolOutput {
             val hint =
                 if (progressiveToolDisclosure) {
                     " Call ${AgentInternalTools.EXPAND_TOOL_DESCRIPTION} and then " +
@@ -699,10 +688,38 @@ class AgentOrchestrator
                 } else {
                     " Only call the functions declared in this request."
                 }
-            return buildJsonObject {
-                put("error", "Function '$name' is not loaded.$hint")
-            }.toString()
+            return ToolResultEnvelope.output(
+                functionId = name,
+                callId = callId,
+                status = ToolOutcome.REJECTED,
+                reason = ToolFailureReason.UNKNOWN_FUNCTION,
+                message = "Function '$name' is not loaded.$hint",
+                packageName = packageName,
+            )
         }
+
+        /** One NOT_EXECUTED result for every call after [index], so each call of the message gets an answer. */
+        private fun notExecutedAfter(
+            toolCalls: List<LlmResponsePart>,
+            index: Int,
+            reason: String,
+            message: String,
+        ): List<ToolOutput> =
+            toolCalls.drop(index + 1).mapNotNull { part ->
+                when (part) {
+                    is LlmResponsePart.ToolCall ->
+                        ToolResultEnvelope.notExecuted(
+                            part.functionId,
+                            part.callId,
+                            reason,
+                            message,
+                            part.packageName,
+                        )
+                    is LlmResponsePart.UnknownToolCall -> ToolResultEnvelope.notExecuted(part.name, part.callId, reason, message)
+                    is LlmResponsePart.InvalidToolCallArguments -> ToolResultEnvelope.notExecuted(part.name, part.callId, reason, message)
+                    else -> null
+                }
+            }
 
         private fun AppFunctionMetadata.isToolDiscoveryTool(): Boolean = AgentInternalTools.isToolDiscoveryTool(this)
 
