@@ -15,44 +15,37 @@
  */
 package com.example.appfunctions.agent.domain
 
-import android.app.PendingIntent
 import android.util.Log
 import androidx.appfunctions.metadata.AppFunctionMetadata
-import com.example.appfunctions.agent.data.AgentInternalTools
 import com.example.appfunctions.agent.data.SettingsRepository
-import com.example.appfunctions.agent.data.ToolDiscoveryTools
 import com.example.appfunctions.agent.data.currentExposurePolicy
 import com.example.appfunctions.agent.data.db.entities.MessageAttachment
 import com.example.appfunctions.agent.data.db.entities.MessageEntity
 import com.example.appfunctions.agent.data.db.entities.MessageProcessingStatus
 import com.example.appfunctions.agent.data.db.entities.MessageRole
 import com.example.appfunctions.agent.data.db.entities.ThreadEntity
-import com.example.appfunctions.agent.domain.appfunction.AppFunctionExceptionFormatter
-import com.example.appfunctions.agent.domain.appfunction.ConvertInputToAppFunctionDataUseCase
-import com.example.appfunctions.agent.domain.appfunction.ExecuteAppFunctionResult
-import com.example.appfunctions.agent.domain.appfunction.ExecuteAppFunctionUseCase
 import com.example.appfunctions.agent.domain.appfunction.GetAppFunctionsParams
 import com.example.appfunctions.agent.domain.appfunction.GetAppFunctionsUseCase
-import com.example.appfunctions.agent.domain.appfunction.LoadResultImagesUseCase
-import com.example.appfunctions.agent.domain.appfunction.ResolveRemoteFileToLocalUriUseCase
-import com.example.appfunctions.agent.domain.appfunction.SkippedResultImage
 import com.example.appfunctions.agent.domain.chat.ManageConversationUseCase
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.chat.ObservePendingMessagesUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
 import com.example.appfunctions.agent.domain.chat.UpdateMessageParams
 import com.example.appfunctions.agent.domain.chat.UpdateMessageUseCase
-import com.example.appfunctions.agent.domain.execution.ToolFailureReason
-import com.example.appfunctions.agent.domain.execution.ToolResultEnvelope
+import com.example.appfunctions.agent.domain.execution.ActiveTools
+import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
+import com.example.appfunctions.agent.domain.execution.AgentLoopLimitsProvider
+import com.example.appfunctions.agent.domain.execution.ToolCallExecutor
+import com.example.appfunctions.agent.domain.execution.ToolExecutionContext
+import com.example.appfunctions.agent.domain.execution.TurnClock
+import com.example.appfunctions.agent.domain.execution.TurnLedger
 import com.example.appfunctions.agent.domain.pendingintent.SavePendingIntentUseCase
 import com.example.appfunctions.agent.domain.tools.BuildToolSetUseCase
 import com.example.appfunctions.agent.domain.tools.ToolBudget
 import com.example.appfunctions.agent.domain.tools.ToolKind
 import com.example.appfunctions.agent.domain.tools.ToolPriority
-import com.example.appfunctions.agent.domain.tools.ToolRef
 import com.example.appfunctions.agent.domain.tools.ToolSet
 import com.example.appfunctions.agent.domain.tools.ToolSetOptions
-import com.example.appfunctions.agent.domain.tools.toToolRef
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.configuration.ProviderResolver
 import com.example.appfunctions.agent.llm.configuration.toReasoningEffort
@@ -63,7 +56,6 @@ import com.example.appfunctions.agent.llm.core.GenerationParameter
 import com.example.appfunctions.agent.llm.core.LlmProvider
 import com.example.appfunctions.agent.llm.core.LlmRequest
 import com.example.appfunctions.agent.llm.core.LlmResponse
-import com.example.appfunctions.agent.llm.core.ToolOutcome
 import com.example.appfunctions.agent.llm.core.chatStreamed
 import com.example.appfunctions.agent.llm.core.isSupported
 import com.example.appfunctions.agent.llm.mapping.toLlmResponsePart
@@ -77,8 +69,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -98,11 +88,10 @@ class AgentOrchestrator
         private val settingsRepository: SettingsRepository,
         private val getAppFunctionsUseCase: GetAppFunctionsUseCase,
         private val buildToolSetUseCase: BuildToolSetUseCase,
-        private val resolveRemoteFileToLocalUriUseCase: ResolveRemoteFileToLocalUriUseCase,
-        private val convertInputToAppFunctionDataUseCase: ConvertInputToAppFunctionDataUseCase,
-        private val executeAppFunctionUseCase: ExecuteAppFunctionUseCase,
-        private val loadResultImagesUseCase: LoadResultImagesUseCase,
+        private val toolCallExecutor: ToolCallExecutor,
         private val savePendingIntentUseCase: SavePendingIntentUseCase,
+        private val loopLimitsProvider: AgentLoopLimitsProvider,
+        private val turnClock: TurnClock,
     ) {
         private val _status = MutableStateFlow<AgentStatus>(AgentStatus.Idle)
 
@@ -211,6 +200,7 @@ class AgentOrchestrator
                 }
 
                 runInteractionLoop(
+                    limits = loopLimitsProvider.current(),
                     message = message,
                     thread = thread,
                     profile = snapshot,
@@ -244,6 +234,7 @@ class AgentOrchestrator
         }
 
         private suspend fun runInteractionLoop(
+            limits: AgentLoopLimits,
             message: MessageEntity,
             thread: ThreadEntity,
             profile: ProviderProfile,
@@ -282,16 +273,20 @@ class AgentOrchestrator
                 _status.value = AgentStatus.CheckingCapabilities
             }
 
+            val ledger = TurnLedger(limits)
+            val startedAt = turnClock.nowMillis()
             var rounds = 0
             while (continueLoop) {
-                if (++rounds > MAX_MODEL_ROUNDS) {
-                    Log.w(TAG, "Stopping after $MAX_MODEL_ROUNDS model calls in one turn")
-                    completeMessageWithError(
-                        message.messageId,
-                        message.threadId,
-                        "Stopped after $MAX_MODEL_ROUNDS model calls without a final answer.",
-                    )
-                    _status.value = AgentStatus.Idle
+                val stopReason =
+                    when {
+                        ++rounds > limits.maxModelRounds -> "Stopped after ${limits.maxModelRounds} model calls without a final answer."
+                        turnClock.nowMillis() - startedAt > limits.maxTurnDurationMillis ->
+                            "Stopped because the turn took longer than ${limits.maxTurnDurationMillis / MILLIS_PER_SECOND} seconds."
+                        else -> null
+                    }
+                if (stopReason != null) {
+                    Log.w(TAG, stopReason)
+                    stopTurn(message, stopReason, ledger)
                     break
                 }
                 val request =
@@ -309,8 +304,16 @@ class AgentOrchestrator
                         handleLlmResponse(
                             response,
                             message,
-                            activeTools,
-                            progressiveToolDisclosure,
+                            ToolExecutionContext(
+                                threadId = message.threadId,
+                                activeTools = activeTools,
+                                progressiveToolDisclosure = progressiveToolDisclosure,
+                                limits = limits,
+                                ledger = ledger,
+                                onInvokingTool = { functionId, packageName ->
+                                    _status.value = AgentStatus.InvokingTool(functionId, packageName)
+                                },
+                            ),
                             capturedAttachments,
                             conversation,
                         )
@@ -320,36 +323,40 @@ class AgentOrchestrator
                     is HandleResult.Stop -> {
                         continueLoop = false
                     }
+
+                    is HandleResult.Halt -> {
+                        stopTurn(message, handleResult.reason, ledger)
+                        continueLoop = false
+                    }
                 }
             }
         }
 
-        private class ActiveTools(
-            var toolSet: ToolSet,
-            val options: ToolSetOptions,
-        )
+        /** Ends the turn with a message that lists only what the ledger recorded, so it never overstates what happened. */
+        private suspend fun stopTurn(
+            message: MessageEntity,
+            reason: String,
+            ledger: TurnLedger,
+        ) {
+            val summary = ledger.summary()
+            val text = if (summary.isEmpty()) reason else "$reason\nWhat the tool calls did:\n$summary"
+            completeMessageWithError(message.messageId, message.threadId, text)
+            _status.value = AgentStatus.Idle
+        }
 
         private sealed class HandleResult {
             object Continue : HandleResult()
 
             object Stop : HandleResult()
-        }
 
-        private sealed class ExecuteToolCallsResult {
-            data class Success(val toolOutputs: List<ToolOutput>) : ExecuteToolCallsResult()
-
-            data class PendingIntentAction(
-                val pendingIntentId: String,
-                val pendingIntent: PendingIntent,
-                val completed: List<ToolOutput>,
-            ) : ExecuteToolCallsResult()
+            /** Stops the turn because a safeguard tripped; [reason] is shown to the user. */
+            data class Halt(val reason: String) : HandleResult()
         }
 
         private suspend fun handleLlmResponse(
             response: LlmResponse,
             message: MessageEntity,
-            activeTools: ActiveTools,
-            progressiveToolDisclosure: Boolean,
+            context: ToolExecutionContext,
             capturedAttachments: MutableList<MessageAttachment>,
             conversation: MutableList<ConversationItem>,
         ): HandleResult {
@@ -369,43 +376,45 @@ class AgentOrchestrator
                     val textContent = textParts.joinToString("\n") { it.text }
 
                     if (toolCalls.isNotEmpty()) {
-                        when (
-                            val toolResult =
-                                executeToolCalls(
-                                    toolCalls,
-                                    activeTools,
-                                    progressiveToolDisclosure,
-                                    message,
-                                    capturedAttachments,
-                                )
-                        ) {
-                            is ExecuteToolCallsResult.Success -> {
-                                if (textContent.isNotEmpty()) {
-                                    sendMessageUseCase(
-                                        threadId = message.threadId,
-                                        role = MessageRole.ASSISTANT,
-                                        textContent = textContent,
-                                        processingStatus = MessageProcessingStatus.PROCESSED,
-                                    )
-                                }
-                                persistToolResults(message.threadId, turn, toolResult.toolOutputs, conversation)
-                                HandleResult.Continue
-                            }
-
-                            is ExecuteToolCallsResult.PendingIntentAction -> {
-                                persistToolResults(message.threadId, turn, toolResult.completed, conversation)
-                                savePendingIntentUseCase(
-                                    toolResult.pendingIntentId,
-                                    toolResult.pendingIntent,
-                                )
+                        val batch = toolCallExecutor.execute(toolCalls, context)
+                        persistToolResults(message.threadId, turn, batch.outputs, conversation)
+                        val pendingIntent = batch.pendingIntent
+                        if (pendingIntent != null) {
+                            val pendingIntentId = UUID.randomUUID().toString()
+                            savePendingIntentUseCase(pendingIntentId, pendingIntent)
+                            sendMessageUseCase(
+                                threadId = message.threadId,
+                                role = MessageRole.ASSISTANT,
+                                textContent = textContent,
+                                processingStatus = MessageProcessingStatus.PROCESSED,
+                                pendingIntentId = pendingIntentId,
+                            )
+                            HandleResult.Stop
+                        } else {
+                            if (textContent.isNotEmpty()) {
                                 sendMessageUseCase(
                                     threadId = message.threadId,
                                     role = MessageRole.ASSISTANT,
                                     textContent = textContent,
                                     processingStatus = MessageProcessingStatus.PROCESSED,
-                                    pendingIntentId = toolResult.pendingIntentId,
                                 )
-                                HandleResult.Stop
+                            }
+                            if (!batch.invokedAppFunction) {
+                                toolDiscoveryStatus(batch.exploredApps, batch.discoveredTools)?.let { _status.value = it }
+                            }
+                            // The reply shows only the images of the latest turn that produced any, not the
+                            // intermediate ones of an iterative flow (e.g. generate → inspect → generate again).
+                            if (batch.attachments.isNotEmpty()) {
+                                capturedAttachments.clear()
+                                capturedAttachments += batch.attachments
+                            }
+                            if (context.ledger.endRound(batch.outputs.map { it.status })) {
+                                HandleResult.Halt(
+                                    "Stopped because every tool call of the last " +
+                                        "${context.limits.maxConsecutiveRejectedRounds} rounds was refused.",
+                                )
+                            } else {
+                                HandleResult.Continue
                             }
                         }
                     } else {
@@ -448,212 +457,6 @@ class AgentOrchestrator
             conversation += item
         }
 
-        private suspend fun executeToolCalls(
-            toolCalls: List<LlmResponsePart>,
-            activeTools: ActiveTools,
-            progressiveToolDisclosure: Boolean,
-            message: MessageEntity,
-            capturedAttachments: MutableList<MessageAttachment>,
-        ): ExecuteToolCallsResult {
-            val results = mutableListOf<ToolOutput>()
-            val attachments = mutableListOf<MessageAttachment>()
-            val exploredApps = mutableListOf<String>()
-            val discoveredTools = mutableListOf<AppFunctionMetadata>()
-            var invokedAppFunction = false
-            for ((index, part) in toolCalls.withIndex()) {
-                val toolCall =
-                    when (part) {
-                        is LlmResponsePart.ToolCall -> part
-                        is LlmResponsePart.UnknownToolCall -> {
-                            results.add(unavailableFunctionOutput(part.name, part.callId, null, progressiveToolDisclosure))
-                            continue
-                        }
-                        is LlmResponsePart.InvalidToolCallArguments -> {
-                            results.add(
-                                ToolResultEnvelope.output(
-                                    functionId = part.name,
-                                    callId = part.callId,
-                                    status = ToolOutcome.REJECTED,
-                                    reason = ToolFailureReason.INVALID_ARGUMENTS,
-                                    message =
-                                        "The arguments for '${part.name}' were rejected: ${part.reason}. " +
-                                            "Call it again with its arguments as a JSON object.",
-                                ),
-                            )
-                            continue
-                        }
-                        else -> continue
-                    }
-
-                val matchingTool =
-                    activeTools.toolSet.registry
-                        .declarationFor(ToolRef(toolCall.packageName, toolCall.functionId))
-                        ?.source
-                if (matchingTool == null) {
-                    results.add(
-                        unavailableFunctionOutput(toolCall.functionId, toolCall.callId, toolCall.packageName, progressiveToolDisclosure),
-                    )
-                    continue
-                }
-
-                if (matchingTool.isToolDiscoveryTool()) {
-                    if (matchingTool.id == AgentInternalTools.EXPAND_TOOL_DESCRIPTION) {
-                        (toolCall.arguments[ToolDiscoveryTools.PARAM_PACKAGE_NAME] as? String)
-                            ?.let(exploredApps::add)
-                    }
-                } else {
-                    invokedAppFunction = true
-                    _status.value = AgentStatus.InvokingTool(toolCall.functionId, toolCall.packageName)
-                }
-
-                val inputs = toolCall.arguments.filterNotNullValues()
-                val convertedLocalFileInput =
-                    resolveRemoteFileToLocalUriUseCase(
-                        parameters = matchingTool.parameters,
-                        components = matchingTool.components,
-                        inputs = inputs,
-                    )
-                val appFunctionDataResult =
-                    convertInputToAppFunctionDataUseCase(
-                        parameters = matchingTool.parameters,
-                        components = matchingTool.components,
-                        inputs = convertedLocalFileInput,
-                    )
-                if (appFunctionDataResult.isFailure) {
-                    val exception = appFunctionDataResult.exceptionOrNull()
-                    if (exception is CancellationException) {
-                        throw exception
-                    }
-                    val errorMessage = "Failed to convert arguments for ${toolCall.functionId}: $exception"
-                    if (exception != null) {
-                        Log.w(TAG, errorMessage, exception)
-                    }
-                    results.add(
-                        ToolResultEnvelope.output(
-                            functionId = toolCall.functionId,
-                            callId = toolCall.callId,
-                            status = ToolOutcome.REJECTED,
-                            reason = ToolFailureReason.INVALID_ARGUMENTS,
-                            message = "$errorMessage. Fix the arguments and call it again.",
-                            packageName = toolCall.packageName,
-                        ),
-                    )
-                    continue
-                }
-
-                when (
-                    val executionResult =
-                        executeAppFunctionUseCase(
-                            function = matchingTool,
-                            parameters = appFunctionDataResult.getOrThrow(),
-                            threadId = message.threadId,
-                        )
-                ) {
-                    is ExecuteAppFunctionResult.Data -> {
-                        val resultImages = loadResultImagesUseCase(matchingTool, executionResult)
-                        results.add(
-                            ToolOutput(
-                                functionId = toolCall.functionId,
-                                callId = toolCall.callId,
-                                result = executionResult.formattedJson + resultImages.skipped.toNotes(),
-                                images = resultImages.images,
-                            ),
-                        )
-                        executionResult.toAttachment()?.let(attachments::add)
-                    }
-
-                    is ExecuteAppFunctionResult.ToolsDiscovered -> {
-                        activeTools.toolSet = buildToolSetUseCase.append(activeTools.toolSet, executionResult.tools, activeTools.options)
-                        val declared = executionResult.tools.filter { activeTools.toolSet.registry.declarationFor(it.toToolRef()) != null }
-                        val leftOut = executionResult.tools.filter { it !in declared }
-                        results.add(
-                            ToolOutput(
-                                functionId = toolCall.functionId,
-                                callId = toolCall.callId,
-                                result = ToolDiscoveryTools.withBudgetShortfall(executionResult.formattedJson, leftOut.map { it.id }),
-                            ),
-                        )
-                        discoveredTools.addAll(declared)
-                    }
-
-                    is ExecuteAppFunctionResult.PendingIntentAction -> {
-                        results.add(
-                            ToolOutput(
-                                functionId = toolCall.functionId,
-                                callId = toolCall.callId,
-                                result =
-                                    buildJsonObject {
-                                        put(
-                                            "pending_user_action",
-                                            "The app returned an action for the user to complete. It has not been completed yet.",
-                                        )
-                                    }.toString(),
-                            ),
-                        )
-                        results +=
-                            notExecutedAfter(
-                                toolCalls,
-                                index,
-                                ToolFailureReason.TURN_HANDED_TO_USER,
-                                "The turn was handed to the user to complete an action, so this call did not run.",
-                            )
-                        return ExecuteToolCallsResult.PendingIntentAction(
-                            pendingIntentId = UUID.randomUUID().toString(),
-                            pendingIntent = executionResult.pendingIntent,
-                            completed = results.toList(),
-                        )
-                    }
-
-                    is ExecuteAppFunctionResult.Error -> {
-                        val exception = executionResult.exception
-                        if (exception is CancellationException) {
-                            throw exception
-                        }
-                        val appFunctionException =
-                            AppFunctionExceptionFormatter.getAppFunctionException(exception)
-                        if (appFunctionException != null) {
-                            results.add(
-                                ToolOutput(
-                                    functionId = toolCall.functionId,
-                                    callId = toolCall.callId,
-                                    result =
-                                        AppFunctionExceptionFormatter.format(
-                                            appFunctionException,
-                                            toolCall.functionId,
-                                        ),
-                                    status = ToolOutcome.FAILED,
-                                    reason = ToolFailureReason.EXECUTION_ERROR,
-                                ),
-                            )
-                        } else {
-                            val errorMessage = "Tool execution failed for ${toolCall.functionId}: ${exception.message}"
-                            Log.e(TAG, errorMessage, exception)
-                            results.add(
-                                ToolResultEnvelope.output(
-                                    functionId = toolCall.functionId,
-                                    callId = toolCall.callId,
-                                    status = ToolOutcome.FAILED,
-                                    reason = ToolFailureReason.EXECUTION_ERROR,
-                                    message = errorMessage,
-                                    packageName = toolCall.packageName,
-                                ),
-                            )
-                        }
-                    }
-                }
-            }
-            if (!invokedAppFunction) {
-                toolDiscoveryStatus(exploredApps, discoveredTools)?.let { _status.value = it }
-            }
-            // The reply shows only the images of the latest turn that produced any, not the
-            // intermediate ones of an iterative flow (e.g. generate → inspect → generate again).
-            if (attachments.isNotEmpty()) {
-                capturedAttachments.clear()
-                capturedAttachments += attachments
-            }
-            return ExecuteToolCallsResult.Success(results)
-        }
-
         /**
          * Summarizes the tool discovery calls of one model turn into a status. Loading functions
          * (L2) takes precedence over exploring apps (L1) when both happen in the same turn.
@@ -673,56 +476,6 @@ class AgentOrchestrator
             }
         }
 
-        /** A recoverable result for a call to a function that is not declared in this turn. */
-        private fun unavailableFunctionOutput(
-            name: String,
-            callId: String,
-            packageName: String?,
-            progressiveToolDisclosure: Boolean,
-        ): ToolOutput {
-            val hint =
-                if (progressiveToolDisclosure) {
-                    " Call ${AgentInternalTools.EXPAND_TOOL_DESCRIPTION} and then " +
-                        "${AgentInternalTools.EXPAND_FUNCTION_DECLARATIONS}(package_name, " +
-                        "function_ids) to load it before calling it."
-                } else {
-                    " Only call the functions declared in this request."
-                }
-            return ToolResultEnvelope.output(
-                functionId = name,
-                callId = callId,
-                status = ToolOutcome.REJECTED,
-                reason = ToolFailureReason.UNKNOWN_FUNCTION,
-                message = "Function '$name' is not loaded.$hint",
-                packageName = packageName,
-            )
-        }
-
-        /** One NOT_EXECUTED result for every call after [index], so each call of the message gets an answer. */
-        private fun notExecutedAfter(
-            toolCalls: List<LlmResponsePart>,
-            index: Int,
-            reason: String,
-            message: String,
-        ): List<ToolOutput> =
-            toolCalls.drop(index + 1).mapNotNull { part ->
-                when (part) {
-                    is LlmResponsePart.ToolCall ->
-                        ToolResultEnvelope.notExecuted(
-                            part.functionId,
-                            part.callId,
-                            reason,
-                            message,
-                            part.packageName,
-                        )
-                    is LlmResponsePart.UnknownToolCall -> ToolResultEnvelope.notExecuted(part.name, part.callId, reason, message)
-                    is LlmResponsePart.InvalidToolCallArguments -> ToolResultEnvelope.notExecuted(part.name, part.callId, reason, message)
-                    else -> null
-                }
-            }
-
-        private fun AppFunctionMetadata.isToolDiscoveryTool(): Boolean = AgentInternalTools.isToolDiscoveryTool(this)
-
         private suspend fun completeMessageWithError(
             messageId: String,
             threadId: String,
@@ -740,14 +493,8 @@ class AgentOrchestrator
             )
         }
 
-        /** Tells the model which returned images it doesn't get, so it doesn't assume it sees them. */
-        private fun List<SkippedResultImage>.toNotes(): String =
-            joinToString(separator = "") { skipped ->
-                "\nImage ${skipped.uri ?: "in the result"} was not attached because ${skipped.reason}."
-            }
-
         private companion object {
             const val TAG = "AgentOrchestrator"
-            const val MAX_MODEL_ROUNDS = 25
+            const val MILLIS_PER_SECOND = 1000L
         }
     }

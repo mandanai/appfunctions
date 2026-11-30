@@ -28,6 +28,12 @@ object ToolFailureReason {
     const val SKIPPED_AFTER_ERROR = "skipped_after_error"
     const val TURN_HANDED_TO_USER = "turn_handed_to_user"
     const val INTERRUPTED = "interrupted"
+    const val NOT_PERMITTED = "not_permitted"
+    const val REPEATED_CALL = "repeated_call"
+    const val DUPLICATE_EXECUTION = "duplicate_execution"
+    const val DUPLICATE_CALL_ID = "duplicate_call_id"
+    const val LIMIT_TOOL_CALLS = "limit_tool_calls"
+    const val AWAITING_USER = "awaiting_user"
 }
 
 /**

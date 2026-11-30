@@ -20,11 +20,13 @@ import androidx.appfunctions.AppFunctionData
 import androidx.appfunctions.AppFunctionName
 import androidx.appfunctions.AppFunctionUriGrant
 import androidx.appfunctions.ExecuteAppFunctionResponse.Success.Companion.PROPERTY_RETURN_VALUE
+import androidx.appfunctions.metadata.AppFunctionArrayTypeMetadata
 import androidx.appfunctions.metadata.AppFunctionComponentsMetadata
 import androidx.appfunctions.metadata.AppFunctionIntTypeMetadata
 import androidx.appfunctions.metadata.AppFunctionMetadata
 import androidx.appfunctions.metadata.AppFunctionObjectTypeMetadata
 import androidx.appfunctions.metadata.AppFunctionPackageMetadata
+import androidx.appfunctions.metadata.AppFunctionParameterMetadata
 import androidx.appfunctions.metadata.AppFunctionResponseMetadata
 import androidx.appfunctions.metadata.AppFunctionStringTypeMetadata
 import androidx.core.net.toUri
@@ -57,7 +59,11 @@ import com.example.appfunctions.agent.domain.chat.ObservePendingMessagesUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
 import com.example.appfunctions.agent.domain.chat.UpdateMessageParams
 import com.example.appfunctions.agent.domain.chat.UpdateMessageUseCase
+import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
+import com.example.appfunctions.agent.domain.execution.AgentLoopLimitsProvider
+import com.example.appfunctions.agent.domain.execution.ToolCallExecutor
 import com.example.appfunctions.agent.domain.execution.ToolFailureReason
+import com.example.appfunctions.agent.domain.execution.TurnClock
 import com.example.appfunctions.agent.domain.pendingintent.SavePendingIntentUseCase
 import com.example.appfunctions.agent.domain.tools.ToolExposureSettings
 import com.example.appfunctions.agent.domain.tools.ToolRef
@@ -135,6 +141,17 @@ class AgentOrchestratorTest {
     private val sendMessageUseCase: SendMessageUseCase = mockk(relaxed = true)
     private val savePendingIntentUseCase: SavePendingIntentUseCase = mockk(relaxed = true)
 
+    private var limits = AgentLoopLimits()
+    private var nowMillis = 0L
+    private val limitsProvider =
+        object : AgentLoopLimitsProvider() {
+            override suspend fun current() = limits
+        }
+    private val turnClock =
+        object : TurnClock() {
+            override fun nowMillis() = nowMillis
+        }
+
     private lateinit var agentOrchestrator: AgentOrchestrator
 
     @Before
@@ -154,11 +171,17 @@ class AgentOrchestratorTest {
                 settingsRepository = settingsRepository,
                 getAppFunctionsUseCase = getAppFunctionsUseCase,
                 buildToolSetUseCase = buildToolSetUseCase(),
-                resolveRemoteFileToLocalUriUseCase = resolveRemoteFileToLocalUriUseCase,
-                convertInputToAppFunctionDataUseCase = convertInputToAppFunctionDataUseCase,
-                executeAppFunctionUseCase = executeAppFunctionUseCase,
-                loadResultImagesUseCase = LoadResultImagesUseCase(resultImageReader),
+                toolCallExecutor =
+                    ToolCallExecutor(
+                        resolveRemoteFileToLocalUriUseCase = resolveRemoteFileToLocalUriUseCase,
+                        convertInputToAppFunctionDataUseCase = convertInputToAppFunctionDataUseCase,
+                        executeAppFunctionUseCase = executeAppFunctionUseCase,
+                        loadResultImagesUseCase = LoadResultImagesUseCase(resultImageReader),
+                        buildToolSetUseCase = buildToolSetUseCase(),
+                    ),
                 savePendingIntentUseCase = savePendingIntentUseCase,
+                loopLimitsProvider = limitsProvider,
+                turnClock = turnClock,
             )
     }
 
@@ -389,8 +412,12 @@ class AgentOrchestratorTest {
             val noteTool = createMockTool(NOTES_PKG, CREATE_NOTE)
             mockAppFunctions(listOf(noteTool))
             setupDefaultMocks(threadId, message, thread, llmProvider = fake, stubCapabilities = false)
-            fake.responseToReturn =
-                geminiTurn("i", listOf(LlmResponsePart.ToolCall(NOTES_PKG, CREATE_NOTE, mapOf("title" to "x"), "c1")))
+            limits = AgentLoopLimits(maxToolCallsPerTurn = 100)
+            repeat(25) { round ->
+                fake.enqueueResponse(
+                    geminiTurn("i$round", listOf(LlmResponsePart.ToolCall(NOTES_PKG, CREATE_NOTE, mapOf("title" to "x$round"), "c$round"))),
+                )
+            }
             stubToolExecution()
 
             agentOrchestrator.observeAndProcessMessages(threadId)
@@ -401,7 +428,12 @@ class AgentOrchestratorTest {
                 sendMessageUseCase(
                     threadId = threadId,
                     role = MessageRole.ASSISTANT,
-                    textContent = "Stopped after 25 model calls without a final answer.",
+                    textContent =
+                        match {
+                            it.startsWith(
+                                "Stopped after 25 model calls without a final answer.",
+                            ) && "createNote: succeeded" in it
+                        },
                     processingStatus = MessageProcessingStatus.FAILED,
                 )
             }
@@ -1692,7 +1724,7 @@ class AgentOrchestratorTest {
     private fun threeCallTurn() =
         geminiTurn(
             "i1",
-            listOf("c1", "c2", "c3").map { LlmResponsePart.ToolCall(NOTES_PKG, CREATE_NOTE, emptyMap(), it) },
+            listOf("c1", "c2", "c3").map { LlmResponsePart.ToolCall(NOTES_PKG, CREATE_NOTE, mapOf("title" to "note $it"), it) },
         )
 
     private suspend fun resultsOf(threadId: String) =
@@ -1787,6 +1819,170 @@ class AgentOrchestratorTest {
             assertEquals("""{"sent":true}""", results[0].result)
             assertEquals(ToolOutcome.FAILED, results[1].status)
             assertTrue(results[1].result.contains("boom"))
+        }
+
+    private suspend fun arrangeTurn(fake: FakeLlmProvider): String {
+        val threadId = "thread_1"
+        mockAppFunctions(listOf(createMockTool(NOTES_PKG, CREATE_NOTE)))
+        setupDefaultMocks(
+            threadId,
+            createUserMessage(threadId, "note"),
+            createThread(threadId),
+            llmProvider = fake,
+            stubCapabilities = false,
+        )
+        return threadId
+    }
+
+    private fun noteCall(
+        callId: String,
+        title: String = "t",
+        extra: Map<String, Any?> = emptyMap(),
+    ) = LlmResponsePart.ToolCall(NOTES_PKG, CREATE_NOTE, mapOf("title" to title) + extra, callId)
+
+    private suspend fun allToolResults(threadId: String) =
+        conversationRepository.getItems(threadId).filterIsInstance<ConversationItem.ToolResults>().map { it.results }
+
+    @Test
+    fun `the same call made again and again is refused the third time`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            (1..3).forEach { fake.enqueueResponse(geminiTurn("i$it", listOf(noteCall("c$it")))) }
+            fake.enqueueResponse(textTurn("i4", "done"))
+            stubToolExecution()
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            coVerify(exactly = 2) { executeAppFunctionUseCase(any(), any(), any()) }
+            val third = allToolResults(threadId)[2].single()
+            assertEquals(ToolOutcome.REJECTED, third.status)
+            assertEquals(ToolFailureReason.REPEATED_CALL, third.reason)
+            assertEquals(4, fake.requests.size)
+        }
+
+    @Test
+    fun `identical side-effecting calls in one message run once`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1"), noteCall("c2"))))
+            fake.enqueueResponse(textTurn("i2", "done"))
+            stubToolExecution()
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            coVerify(exactly = 1) { executeAppFunctionUseCase(any(), any(), any()) }
+            val results = allToolResults(threadId).single()
+            assertEquals(listOf("c1", "c2"), results.map { it.callId })
+            assertEquals(ToolOutcome.SUCCEEDED, results[0].status)
+            assertEquals(ToolFailureReason.DUPLICATE_EXECUTION, results[1].reason)
+        }
+
+    @Test
+    fun `arguments that do not match the schema are refused before anything runs and the model can correct them`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1", extra = mapOf("priority" to "high")))))
+            fake.enqueueResponse(textTurn("i2", "sorry"))
+            stubToolExecution()
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            coVerify(exactly = 0) { executeAppFunctionUseCase(any(), any(), any()) }
+            val result = allToolResults(threadId).single().single()
+            assertEquals(ToolOutcome.REJECTED, result.status)
+            assertEquals(ToolFailureReason.INVALID_ARGUMENTS, result.reason)
+            assertTrue(result.result.contains("'priority' is not a parameter"))
+            assertEquals(2, fake.requests.size)
+        }
+
+    @Test
+    fun `calls beyond the per-turn cap are not executed but still answered`() =
+        runTest {
+            limits = AgentLoopLimits(maxToolCallsPerTurn = 2)
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1", "a"), noteCall("c2", "b"), noteCall("c3", "c"))))
+            fake.enqueueResponse(textTurn("i2", "done"))
+            stubToolExecution()
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            coVerify(exactly = 2) { executeAppFunctionUseCase(any(), any(), any()) }
+            val results = allToolResults(threadId).single()
+            assertEquals(listOf("c1", "c2", "c3"), results.map { it.callId })
+            assertEquals(ToolOutcome.NOT_EXECUTED, results[2].status)
+            assertEquals(ToolFailureReason.LIMIT_TOOL_CALLS, results[2].reason)
+        }
+
+    @Test
+    fun `a result over the size limit reaches the model as valid JSON marked truncated`() =
+        runTest {
+            limits = AgentLoopLimits(maxToolResultChars = 20)
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1"))))
+            fake.enqueueResponse(textTurn("i2", "done"))
+            val long = """{"text":"${"x".repeat(100)}"}"""
+            stubToolExecution(ExecuteAppFunctionResult.Data(AppFunctionData.EMPTY, long))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            val json = Json.parseToJsonElement(allToolResults(threadId).single().single().result).jsonObject
+            assertEquals("true", json["truncated"]!!.jsonPrimitive.content)
+            assertEquals(long.length.toString(), json["original_chars"]!!.jsonPrimitive.content)
+            assertEquals(long.take(20), json["content_prefix"]!!.jsonPrimitive.content)
+        }
+
+    @Test
+    fun `a turn that outlasts its deadline stops and reports what the calls did`() =
+        runTest {
+            limits = AgentLoopLimits(maxTurnDurationMillis = 1_000)
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1"))))
+            fake.enqueueResponse(textTurn("i2", "never reached"))
+            every { convertInputToAppFunctionDataUseCase(any(), any(), any()) } returns Result.success(AppFunctionData.EMPTY)
+            coEvery { executeAppFunctionUseCase(any(), any(), any()) } coAnswers {
+                nowMillis += 2_000
+                ExecuteAppFunctionResult.Data(AppFunctionData.EMPTY, """{"ok":true}""")
+            }
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(1, fake.requests.size)
+            coVerify {
+                sendMessageUseCase(
+                    threadId = threadId,
+                    role = MessageRole.ASSISTANT,
+                    textContent = match { it.startsWith("Stopped because the turn took longer") && "- createNote: succeeded" in it },
+                    processingStatus = MessageProcessingStatus.FAILED,
+                )
+            }
+        }
+
+    @Test
+    fun `rounds in which every call is refused end the turn`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            (1..3).forEach { fake.enqueueResponse(geminiTurn("i$it", listOf(noteCall("c$it", "t$it", mapOf("bogus" to "x"))))) }
+            stubToolExecution()
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(2, fake.requests.size)
+            coVerify(exactly = 0) { executeAppFunctionUseCase(any(), any(), any()) }
+            coVerify {
+                sendMessageUseCase(
+                    threadId = threadId,
+                    role = MessageRole.ASSISTANT,
+                    textContent = match { it.startsWith("Stopped because every tool call of the last 2 rounds was refused.") },
+                    processingStatus = MessageProcessingStatus.FAILED,
+                )
+            }
         }
 
     private fun mockLlmResponses(
@@ -1893,7 +2089,25 @@ class AgentOrchestratorTest {
         every { tool.packageName } returns packageName
         every { tool.id } returns id
         every { tool.name } returns AppFunctionName(packageName, id)
-        every { tool.parameters } returns emptyList()
+        every { tool.parameters } returns
+            (
+                listOf("title", "wallpaperUri", "prompt", ToolDiscoveryTools.PARAM_PACKAGE_NAME).map {
+                    AppFunctionParameterMetadata(
+                        name = it,
+                        isRequired = false,
+                        dataType = AppFunctionStringTypeMetadata(isNullable = true),
+                    )
+                } +
+                    AppFunctionParameterMetadata(
+                        name = ToolDiscoveryTools.PARAM_FUNCTION_IDS,
+                        isRequired = false,
+                        dataType =
+                            AppFunctionArrayTypeMetadata(
+                                itemType = AppFunctionStringTypeMetadata(isNullable = false),
+                                isNullable = true,
+                            ),
+                    )
+            )
         every { tool.components } returns components
         every { tool.packageMetadata } returns pkgMetadata
         return tool
