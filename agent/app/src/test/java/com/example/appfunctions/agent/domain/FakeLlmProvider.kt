@@ -22,11 +22,14 @@ import com.example.appfunctions.agent.llm.core.LlmError
 import com.example.appfunctions.agent.llm.core.LlmProvider
 import com.example.appfunctions.agent.llm.core.LlmRequest
 import com.example.appfunctions.agent.llm.core.LlmResponse
+import com.example.appfunctions.agent.llm.core.LlmStreamEvent
 import com.example.appfunctions.agent.llm.core.ModelDiscoveryResult
 import com.example.appfunctions.agent.llm.core.OutputLimit
 import com.example.appfunctions.agent.llm.core.ProviderCapabilities
 import com.example.appfunctions.agent.llm.core.SUPPORTED
 import com.example.appfunctions.agent.llm.core.Support
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 
 /** Capabilities of a provider that supports everything the orchestrator may ask for. */
 val FULL_TEST_CAPABILITIES =
@@ -50,6 +53,7 @@ class FakeLlmProvider : LlmProvider {
     private val enqueuedResponses = mutableListOf<LlmResponse>()
     var connectionResult: ConnectionTestResult = ConnectionTestResult.Success(0)
     val requests = mutableListOf<LlmRequest>()
+    val streamRequests = mutableListOf<LlmRequest>()
 
     fun enqueueResponse(response: LlmResponse) {
         enqueuedResponses.add(response)
@@ -61,6 +65,15 @@ class FakeLlmProvider : LlmProvider {
         requests += request
         return if (enqueuedResponses.isNotEmpty()) enqueuedResponses.removeAt(0) else responseToReturn
     }
+
+    override fun stream(request: LlmRequest): Flow<LlmStreamEvent> =
+        flow {
+            streamRequests += request
+            when (val response = if (enqueuedResponses.isNotEmpty()) enqueuedResponses.removeAt(0) else responseToReturn) {
+                is LlmResponse.Success -> emit(LlmStreamEvent.Completed(response))
+                is LlmResponse.Failure -> emit(LlmStreamEvent.Failed(response.error))
+            }
+        }
 
     override suspend fun testConnection(): ConnectionTestResult = connectionResult
 

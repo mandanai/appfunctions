@@ -18,6 +18,14 @@ package com.example.appfunctions.agent.data.db
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
+/** Adds the provider profile a thread was bound to; existing threads keep a null snapshot and are bound on their next message. */
+val MIGRATION_5_6 =
+    object : Migration(5, 6) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `threads` ADD COLUMN `providerSnapshot` TEXT")
+        }
+    }
+
 /** Adds the per-thread conversation transcript; existing threads and messages are untouched. */
 val MIGRATION_4_5 =
     object : Migration(4, 5) {

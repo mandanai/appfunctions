@@ -98,6 +98,15 @@ class AgentDemoViewModelTest {
 
     private lateinit var viewModel: AgentDemoViewModel
 
+    private val geminiProfile = ProviderProfile.defaultGemini()
+    private val openAiProfile =
+        ProviderProfile(
+            id = "openai",
+            displayName = "OpenAI",
+            providerType = LlmProviderName.OPENAI_COMPATIBLE,
+            baseUrl = "https://api.openai.com/v1",
+        )
+
     private val testModelFlash = LlmModel(LlmProviderName.GEMINI, "gemini-2.5-flash")
     private val testModelPro = LlmModel(LlmProviderName.GEMINI, "gemini-2.5-pro")
     private val testModelLive = LlmModel(LlmProviderName.GEMINI, "gemini-3.8-live")
@@ -142,6 +151,8 @@ class AgentDemoViewModelTest {
         every { manageThreadsUseCase.getThreads() } returns threadsFlow
         every { profiles.activeProfile } returns selectedProviderFlow.map { ProviderProfile.defaultGemini().copy(providerType = it) }
         every { providerResolver.readyConfigurations() } returns configurationsFlow
+        coEvery { providerResolver.profileFor(LlmProviderName.GEMINI) } returns geminiProfile
+        coEvery { providerResolver.profileFor(LlmProviderName.OPENAI_COMPATIBLE) } returns openAiProfile
         every { llmProviderFactory.create(any()) } returns llmProvider
         coEvery { llmProvider.listModels() } returns modelListing(testModelFlash, testModelPro)
         every { llmProvider.defaultModelName } returns null
@@ -166,17 +177,7 @@ class AgentDemoViewModelTest {
     private fun geminiConfiguration(key: String) = ProviderConfiguration.Gemini(ProviderProfile.defaultGemini(), Secret(key))
 
     private fun openAiConfiguration(key: String) =
-        ProviderConfiguration.OpenAiCompatible(
-            profile =
-                ProviderProfile(
-                    id = "openai",
-                    displayName = "OpenAI",
-                    providerType = LlmProviderName.OPENAI_COMPATIBLE,
-                    baseUrl = "https://api.openai.com/v1",
-                ),
-            baseUrl = "https://api.openai.com/v1",
-            apiKey = Secret(key),
-        )
+        ProviderConfiguration.OpenAiCompatible(openAiProfile, "https://api.openai.com/v1", Secret(key))
 
     private fun modelListing(vararg models: LlmModel): ModelDiscoveryResult =
         ModelDiscoveryResult.Success(models.map { ModelInfo(it.modelName) })
@@ -213,7 +214,7 @@ class AgentDemoViewModelTest {
                 )
             threadsFlow.value = listOf(existingThread)
             coEvery {
-                manageThreadsUseCase.updateThreadModel("thread-1", testModelPro)
+                manageThreadsUseCase.rebindThread("thread-1", geminiProfile, testModelPro)
             } returns Unit
 
             viewModel = createViewModel()
@@ -221,7 +222,7 @@ class AgentDemoViewModelTest {
             viewModel.onEvent(AgentUiEvent.OnModelSelected(testModelPro))
 
             coVerify {
-                manageThreadsUseCase.updateThreadModel("thread-1", testModelPro)
+                manageThreadsUseCase.rebindThread("thread-1", geminiProfile, testModelPro)
             }
         }
 
@@ -229,11 +230,11 @@ class AgentDemoViewModelTest {
     fun `init creates thread when none exists`() =
         runTest {
             threadsFlow.value = emptyList()
-            coEvery { manageThreadsUseCase.createThread(testModelFlash) } returns "thread-new"
+            coEvery { manageThreadsUseCase.createThread(geminiProfile, testModelFlash) } returns "thread-new"
 
             viewModel = createViewModel()
 
-            coVerify { manageThreadsUseCase.createThread(testModelFlash) }
+            coVerify { manageThreadsUseCase.createThread(geminiProfile, testModelFlash) }
         }
 
     @Test
@@ -241,11 +242,11 @@ class AgentDemoViewModelTest {
         runTest {
             threadsFlow.value = emptyList()
             every { llmProvider.defaultModelName } returns testModelPro.modelName
-            coEvery { manageThreadsUseCase.createThread(testModelPro) } returns "thread-new"
+            coEvery { manageThreadsUseCase.createThread(geminiProfile, testModelPro) } returns "thread-new"
 
             viewModel = createViewModel()
 
-            coVerify { manageThreadsUseCase.createThread(testModelPro) }
+            coVerify { manageThreadsUseCase.createThread(geminiProfile, testModelPro) }
         }
 
     @Test
@@ -263,7 +264,7 @@ class AgentDemoViewModelTest {
 
             viewModel = createViewModel()
 
-            coVerify(exactly = 0) { manageThreadsUseCase.createThread(any()) }
+            coVerify(exactly = 0) { manageThreadsUseCase.createThread(any(), any()) }
             assertEquals(
                 existingThread,
                 (viewModel.uiState.value as AgentUiState.Loaded).currentThread,
@@ -421,7 +422,7 @@ class AgentDemoViewModelTest {
             threadsFlow.value = listOf(thread1)
             every { checkAudioPermissionUseCase() } returns false
             every { checkVoiceServiceActiveUseCase() } returns false
-            coEvery { manageThreadsUseCase.createThread(testModelLive) } coAnswers {
+            coEvery { manageThreadsUseCase.createThread(geminiProfile, testModelLive) } coAnswers {
                 val liveThread = ThreadEntity("thread-live", 3000L, testModelLive, null)
                 threadsFlow.value = listOf(liveThread) + threadsFlow.value
                 "thread-live"
@@ -445,7 +446,7 @@ class AgentDemoViewModelTest {
             every { checkVoiceServiceActiveUseCase() } returns true
             viewModel.onEvent(AgentUiEvent.OnAssistantSettingsReturned)
             val afterAssistantReady = viewModel.uiState.value as AgentUiState.Loaded
-            coVerify(exactly = 1) { manageThreadsUseCase.createThread(testModelLive) }
+            coVerify(exactly = 1) { manageThreadsUseCase.createThread(geminiProfile, testModelLive) }
             assertEquals("thread-live", afterAssistantReady.currentThread?.threadId)
             assertTrue(afterAssistantReady.isCurrentThreadLive)
             assertEquals(
@@ -479,7 +480,7 @@ class AgentDemoViewModelTest {
             val afterReturned = viewModel.uiState.value as AgentUiState.Loaded
             assertEquals(LiveSetupPrompt.AssistantNotSelected, afterReturned.liveSetupPrompt)
             assertEquals("thread-1", afterReturned.currentThread?.threadId)
-            coVerify(exactly = 0) { manageThreadsUseCase.createThread(any()) }
+            coVerify(exactly = 0) { manageThreadsUseCase.createThread(any(), any()) }
         }
 
     @Test
@@ -487,7 +488,7 @@ class AgentDemoViewModelTest {
         runTest {
             val thread1 = ThreadEntity("thread-1", 2000L, testModelFlash, null)
             threadsFlow.value = listOf(thread1)
-            coEvery { manageThreadsUseCase.createThread(testModelLive) } coAnswers {
+            coEvery { manageThreadsUseCase.createThread(geminiProfile, testModelLive) } coAnswers {
                 val liveThread = ThreadEntity("thread-live", 3000L, testModelLive, null)
                 threadsFlow.value = listOf(liveThread) + threadsFlow.value
                 "thread-live"
@@ -516,7 +517,7 @@ class AgentDemoViewModelTest {
         runTest {
             val liveThread = ThreadEntity("thread-live", 3000L, testModelLive, null)
             threadsFlow.value = listOf(liveThread)
-            coEvery { manageThreadsUseCase.createThread(testModelPro) } coAnswers {
+            coEvery { manageThreadsUseCase.createThread(geminiProfile, testModelPro) } coAnswers {
                 val newTextThread = ThreadEntity("thread-text", 4000L, testModelPro, null)
                 threadsFlow.value = listOf(newTextThread, liveThread)
                 "thread-text"
@@ -531,8 +532,8 @@ class AgentDemoViewModelTest {
             }
 
             viewModel.onEvent(AgentUiEvent.OnModelSelected(testModelPro))
-            coVerify(exactly = 0) { manageThreadsUseCase.updateThreadModel(any(), any()) }
-            coVerify(exactly = 1) { manageThreadsUseCase.createThread(testModelPro) }
+            coVerify(exactly = 0) { manageThreadsUseCase.rebindThread(any(), any(), any()) }
+            coVerify(exactly = 1) { manageThreadsUseCase.createThread(geminiProfile, testModelPro) }
             val afterModelSelected = viewModel.uiState.value as AgentUiState.Loaded
             assertEquals("thread-text", afterModelSelected.currentThread?.threadId)
             assertFalse(afterModelSelected.isCurrentThreadLive)
@@ -635,11 +636,11 @@ class AgentDemoViewModelTest {
             openAiProviderListing(openAiModel)
             configurationsFlow.value = listOf(openAiConfiguration("sk"))
             threadsFlow.value = emptyList()
-            coEvery { manageThreadsUseCase.createThread(any()) } returns "new-thread"
+            coEvery { manageThreadsUseCase.createThread(any(), any()) } returns "new-thread"
 
             viewModel = createViewModel()
 
-            coVerify { manageThreadsUseCase.createThread(openAiModel) }
+            coVerify { manageThreadsUseCase.createThread(openAiProfile, openAiModel) }
         }
 
     @Test

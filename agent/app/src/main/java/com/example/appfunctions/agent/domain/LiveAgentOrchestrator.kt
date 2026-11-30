@@ -24,6 +24,7 @@ import com.example.appfunctions.agent.data.SettingsRepository
 import com.example.appfunctions.agent.data.db.entities.MessageAttachment
 import com.example.appfunctions.agent.data.db.entities.MessageProcessingStatus
 import com.example.appfunctions.agent.data.db.entities.MessageRole
+import com.example.appfunctions.agent.data.db.entities.ThreadEntity
 import com.example.appfunctions.agent.domain.appfunction.AppFunctionExceptionFormatter
 import com.example.appfunctions.agent.domain.appfunction.ConvertInputToAppFunctionDataUseCase
 import com.example.appfunctions.agent.domain.appfunction.ExecuteAppFunctionResult
@@ -34,8 +35,10 @@ import com.example.appfunctions.agent.domain.appfunction.ResolveRemoteFileToLoca
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
 import com.example.appfunctions.agent.domain.pendingintent.LaunchPendingIntentUseCase
+import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.configuration.ProviderResolution
 import com.example.appfunctions.agent.llm.configuration.ProviderResolver
+import com.example.appfunctions.agent.llm.configuration.failureMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
@@ -133,9 +136,11 @@ class LiveAgentOrchestrator
                 }
             }.conflate()
 
-        private suspend fun getApiKey(provider: LlmProviderName): String? {
-            val profile = providerResolver.profileFor(provider) ?: return null
-            return (providerResolver.resolve(profile) as? ProviderResolution.Ready)?.configuration?.apiKey?.reveal()
+        /** The profile a thread from before profiles existed falls back to; it is bound to it so later messages agree. */
+        private suspend fun bindLegacyThread(thread: ThreadEntity): ProviderProfile? {
+            val profile = providerResolver.profileFor(thread.llmModel.providerName) ?: return null
+            manageThreadsUseCase.rebindThread(thread.threadId, profile, thread.llmModel)
+            return profile
         }
 
         private suspend fun getVoiceName(provider: LlmProviderName): String {
@@ -180,10 +185,12 @@ class LiveAgentOrchestrator
                     statusSink(LiveAgentStatus.Error(errorMsg))
                     return
                 }
-                val apiKey = getApiKey(providerName)?.takeIf { it.isNotBlank() }
+                val snapshot = thread.providerSnapshot ?: bindLegacyThread(thread)
+                val resolution = snapshot?.let { providerResolver.resolve(it) }
                 currentCoroutineContext().ensureActive()
+                val apiKey = (resolution as? ProviderResolution.Ready)?.configuration?.apiKey?.reveal()?.takeIf { it.isNotBlank() }
                 if (apiKey == null) {
-                    val errorMsg = "API key is missing for ${providerName.name}"
+                    val errorMsg = resolution?.failureMessage ?: "${providerName.displayName} is not configured. Check its settings."
                     terminatedWithError.set(true)
                     sendMessageUseCase(
                         threadId = threadId,

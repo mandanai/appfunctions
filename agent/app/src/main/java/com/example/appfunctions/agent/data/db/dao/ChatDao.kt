@@ -23,6 +23,7 @@ import com.example.appfunctions.agent.data.LlmModel
 import com.example.appfunctions.agent.data.db.entities.MessageEntity
 import com.example.appfunctions.agent.data.db.entities.MessageProcessingStatus
 import com.example.appfunctions.agent.data.db.entities.ThreadEntity
+import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -48,10 +49,11 @@ interface ChatDao {
         interactionId: String,
     )
 
-    @Query("UPDATE threads SET llmModel = :llmModel WHERE threadId = :threadId")
-    suspend fun updateThreadModel(
+    @Query("UPDATE threads SET llmModel = :llmModel, providerSnapshot = :providerSnapshot WHERE threadId = :threadId")
+    suspend fun updateThreadBinding(
         threadId: String,
         llmModel: LlmModel,
+        providerSnapshot: ProviderProfile,
     )
 
     @Query("SELECT latestInteractionId FROM threads WHERE threadId = :threadId")

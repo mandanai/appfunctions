@@ -78,28 +78,12 @@ class LlmProviderFactoryImplTest {
 
             val result = factory.getProvider(gemini)
 
-            assertEquals(ProviderResult.Unavailable("Gemini has no stored credential. Add one in its settings."), result)
-        }
-
-    @Test
-    fun getProvider_byName_usesTheFallbackProfile() =
-        runTest {
-            coEvery { resolver.profileFor(LlmProviderName.OPENAI_COMPATIBLE) } returns openAi
-            coEvery { resolver.resolve(openAi) } returns
-                ProviderResolution.Ready(ProviderConfiguration.OpenAiCompatible(openAi, "http://localhost:11434/v1", null))
-
-            assertTrue(factory.getProvider(LlmProviderName.OPENAI_COMPATIBLE) is OpenAiCompatibleProvider)
-        }
-
-    @Test
-    fun getProvider_byName_isNullWhenThereIsNoProfileOrItIsNotUsable() =
-        runTest {
-            coEvery { resolver.profileFor(LlmProviderName.OPENAI_COMPATIBLE) } returns null
-            coEvery { resolver.profileFor(LlmProviderName.GEMINI) } returns gemini
-            coEvery { resolver.resolve(gemini) } returns ProviderResolution.CredentialMissing("Gemini")
-
-            assertNull(factory.getProvider(LlmProviderName.OPENAI_COMPATIBLE))
-            assertNull(factory.getProvider(LlmProviderName.GEMINI))
+            assertEquals(
+                ProviderResult.Unavailable(
+                    "Gemini has no stored credential. Add one in its settings, or pick another model for this conversation.",
+                ),
+                result,
+            )
         }
 
     @Test

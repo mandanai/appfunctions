@@ -18,6 +18,7 @@ package com.example.appfunctions.agent.data.db.entities
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import com.example.appfunctions.agent.data.LlmModel
+import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 
 @Entity(tableName = "threads")
 data class ThreadEntity(
@@ -25,4 +26,6 @@ data class ThreadEntity(
     val createdAt: Long,
     val llmModel: LlmModel,
     val latestInteractionId: String? = null,
+    /** The profile the thread runs on, copied when it was bound; null for threads from before profiles existed. */
+    val providerSnapshot: ProviderProfile? = null,
 )

@@ -24,14 +24,15 @@ import com.example.appfunctions.agent.data.db.dao.ConversationDao
 import com.example.appfunctions.agent.data.db.entities.ConversationItemEntity
 import com.example.appfunctions.agent.data.db.entities.MessageAttachmentConverter
 import com.example.appfunctions.agent.data.db.entities.MessageEntity
+import com.example.appfunctions.agent.data.db.entities.ProviderProfileConverter
 import com.example.appfunctions.agent.data.db.entities.ThreadEntity
 
 @Database(
     entities = [ThreadEntity::class, MessageEntity::class, ConversationItemEntity::class],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
-@TypeConverters(MessageAttachmentConverter::class, LlmModelConverter::class)
+@TypeConverters(MessageAttachmentConverter::class, LlmModelConverter::class, ProviderProfileConverter::class)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun chatDao(): ChatDao
 

@@ -40,6 +40,7 @@ import com.example.appfunctions.agent.data.RoomConversationRepository
 import com.example.appfunctions.agent.data.SettingsRepository
 import com.example.appfunctions.agent.data.db.AppDatabase
 import com.example.appfunctions.agent.data.db.MIGRATION_4_5
+import com.example.appfunctions.agent.data.db.MIGRATION_5_6
 import com.example.appfunctions.agent.data.db.dao.ChatDao
 import com.example.appfunctions.agent.data.db.dao.ConversationDao
 import com.example.appfunctions.agent.data.security.CredentialsDataStore
@@ -157,7 +158,7 @@ abstract class DataModule {
                 AppDatabase::class.java,
                 "app_database",
             )
-                .addMigrations(MIGRATION_4_5)
+                .addMigrations(MIGRATION_4_5, MIGRATION_5_6)
                 .fallbackToDestructiveMigration()
                 .build()
         }

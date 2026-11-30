@@ -26,6 +26,7 @@ import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.live.CheckAudioPermissionUseCase
 import com.example.appfunctions.agent.domain.liveProviderFor
 import com.example.appfunctions.agent.llm.configuration.ProviderProfileRepository
+import com.example.appfunctions.agent.llm.configuration.ProviderResolver
 import com.example.appfunctions.agent.llm.configuration.activeProviderType
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -56,6 +57,7 @@ class LiveVoiceOverlayStateHolder
         private val liveAgentOrchestrator: LiveAgentOrchestrator,
         private val manageThreadsUseCase: ManageThreadsUseCase,
         private val profiles: ProviderProfileRepository,
+        private val providerResolver: ProviderResolver,
         private val llmProviderFactory: LlmProviderFactory,
         private val checkAudioPermissionUseCase: CheckAudioPermissionUseCase,
         private val getInstalledAppsUseCase: GetInstalledAppsUseCase,
@@ -67,6 +69,7 @@ class LiveVoiceOverlayStateHolder
             liveAgentOrchestrator: LiveAgentOrchestrator,
             manageThreadsUseCase: ManageThreadsUseCase,
             profiles: ProviderProfileRepository,
+            providerResolver: ProviderResolver,
             llmProviderFactory: LlmProviderFactory,
             checkAudioPermissionUseCase: CheckAudioPermissionUseCase,
             getInstalledAppsUseCase: GetInstalledAppsUseCase,
@@ -74,6 +77,7 @@ class LiveVoiceOverlayStateHolder
             liveAgentOrchestrator = liveAgentOrchestrator,
             manageThreadsUseCase = manageThreadsUseCase,
             profiles = profiles,
+            providerResolver = providerResolver,
             llmProviderFactory = llmProviderFactory,
             checkAudioPermissionUseCase = checkAudioPermissionUseCase,
             getInstalledAppsUseCase = getInstalledAppsUseCase,
@@ -274,7 +278,8 @@ class LiveVoiceOverlayStateHolder
                 checkNotNull(llmProviderFactory.liveProviderFor(selectedProvider)) {
                     "No provider supports live voice"
                 }.liveModel
-            return manageThreadsUseCase.createThread(liveModel)
+            val profile = checkNotNull(providerResolver.profileFor(liveModel.providerName)) { "No profile for the live provider" }
+            return manageThreadsUseCase.createThread(profile, liveModel)
         }
 
         override fun close() {

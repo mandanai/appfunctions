@@ -48,9 +48,6 @@ class LlmProviderFactoryImpl
                 else -> ProviderResult.Unavailable(checkNotNull(resolution.failureMessage))
             }
 
-        override suspend fun getProvider(name: LlmProviderName): LlmProvider? =
-            resolver.profileFor(name)?.let { (getProvider(it) as? ProviderResult.Ready)?.provider }
-
         override fun create(configuration: ProviderConfiguration): LlmProvider =
             when (configuration) {
                 is ProviderConfiguration.Gemini -> GeminiChatProvider(configuration, geminiEngine)

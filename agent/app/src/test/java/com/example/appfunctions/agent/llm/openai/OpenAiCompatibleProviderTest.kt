@@ -460,6 +460,61 @@ class OpenAiCompatibleProviderTest {
         }
 
     @Test
+    fun `a produced assistant turn records the profile that produced it`() =
+        runTest {
+            val first = provider { json(textCompletion) }.chat(request()) as LlmResponse.Success
+
+            assertEquals("p1", first.turn.origin?.profileId)
+        }
+
+    @Test
+    fun `an assistant message of another profile of the same type is not replayed verbatim`() =
+        runTest {
+            val message = """{"role":"assistant","content":"Hi","reasoning_content":"server A thinking","provider_extra":{"k":1}}"""
+            val fromOtherServer =
+                (
+                    provider(customize = {
+                        it.copy(id = "other")
+                    }) { json(completion(message)) }.chat(request()) as LlmResponse.Success
+                ).turn
+            assertEquals("other", fromOtherServer.origin?.profileId)
+
+            provider { json(textCompletion) }.chat(
+                request(conversation = listOf(ConversationItem.UserMessage("hi"), fromOtherServer, ConversationItem.UserMessage("again"))),
+            )
+
+            val rendered = body()["messages"]!!.jsonArray[2].jsonObject
+            assertEquals("Hi", rendered["content"]!!.jsonPrimitive.content)
+            assertFalse("reasoning_content" in rendered)
+            assertFalse("provider_extra" in rendered)
+        }
+
+    @Test
+    fun `an assistant message saved before profiles existed is still replayed verbatim`() =
+        runTest {
+            val legacy =
+                ConversationItem.AssistantTurn(
+                    parts = listOf(AssistantPart.Text("Hi")),
+                    origin =
+                        com.example.appfunctions.agent.llm.core.ProviderOrigin(
+                            LlmProviderName.OPENAI_COMPATIBLE,
+                            "gpt-4o",
+                            buildJsonObject {
+                                put("role", JsonPrimitive("assistant"))
+                                put("content", JsonPrimitive("Hi"))
+                                put("reasoning_content", JsonPrimitive("kept"))
+                            },
+                        ),
+                )
+
+            provider { json(textCompletion) }.chat(
+                request(conversation = listOf(ConversationItem.UserMessage("hi"), legacy, ConversationItem.UserMessage("again"))),
+            )
+
+            assertEquals("kept", body()["messages"]!!.jsonArray[2].jsonObject["reasoning_content"]!!.jsonPrimitive.content)
+        }
+
+    @Test
     fun `an assistant turn of another provider is rendered from its neutral parts`() =
         runTest {
             val gemini =

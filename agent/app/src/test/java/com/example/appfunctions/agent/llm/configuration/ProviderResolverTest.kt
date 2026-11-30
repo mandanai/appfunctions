@@ -63,7 +63,10 @@ class ProviderResolverTest {
             val result = resolver().resolve(ProviderProfile.defaultGemini())
 
             assertEquals(ProviderResolution.CredentialMissing("Gemini"), result)
-            assertEquals("Gemini has no stored credential. Add one in its settings.", result.failureMessage)
+            assertEquals(
+                "Gemini has no stored credential. Add one in its settings, or pick another model for this conversation.",
+                result.failureMessage,
+            )
         }
 
     @Test
@@ -135,12 +138,62 @@ class ProviderResolverTest {
     fun profileExpectingACredentialThatWasCleared_isCredentialMissing() =
         runTest {
             val profile = openAi(withRef = true)
+            val resolver = resolver(FakeProviderProfileRepository(listOf(profile)))
             credentials.put(CredentialRef("local"), Secret("sk"))
-            assertTrue(resolver().resolve(profile) is ProviderResolution.Ready)
+            assertTrue(resolver.resolve(profile) is ProviderResolution.Ready)
 
             credentials.clearAll()
 
-            assertEquals(ProviderResolution.CredentialMissing("Local local"), resolver().resolve(profile))
+            val result = resolver.resolve(profile)
+            assertEquals(ProviderResolution.CredentialMissing("Local local"), result)
+            assertEquals(
+                "Local local has no stored credential. Add one in its settings, or pick another model for this conversation.",
+                result.failureMessage,
+            )
+        }
+
+    @Test
+    fun aSnapshotWhoseProfileWasDeleted_saysSoAndAsksForAnotherModel() =
+        runTest {
+            val snapshot = openAi(withRef = true)
+
+            val result = resolver().resolve(snapshot)
+
+            assertEquals(ProviderResolution.CredentialMissing("Local local", profileDeleted = true), result)
+            assertEquals("Local local was deleted. Pick another model for this conversation.", result.failureMessage)
+        }
+
+    @Test
+    fun aDeletedProfileThatStillHasItsCredentialKeepsWorking() =
+        runTest {
+            val snapshot = openAi(withRef = true)
+            credentials.put(CredentialRef("local"), Secret("sk"))
+
+            assertTrue(resolver().resolve(snapshot) is ProviderResolution.Ready)
+        }
+
+    @Test
+    fun aCredentialAddedAfterTheSnapshotWasTakenIsFound() =
+        runTest {
+            val snapshot = openAi(baseUrl = "http://localhost:11434/v1", withRef = false)
+            val resolver = resolver(FakeProviderProfileRepository(listOf(snapshot)))
+            assertNull((resolver.resolve(snapshot) as ProviderResolution.Ready).configuration.apiKey)
+
+            credentials.put(CredentialRef(snapshot.id), Secret("added-later"))
+
+            assertEquals("added-later", (resolver.resolve(snapshot) as ProviderResolution.Ready).configuration.apiKey?.reveal())
+        }
+
+    @Test
+    fun anOpenAiHostSnapshotWithoutARefBecomesReadyOnceItsKeyIsStored() =
+        runTest {
+            val snapshot = openAi(baseUrl = ProviderProfile.OPENAI_BASE_URL, withRef = false)
+            val resolver = resolver(FakeProviderProfileRepository(listOf(snapshot)))
+            assertTrue(resolver.resolve(snapshot) is ProviderResolution.CredentialMissing)
+
+            credentials.put(CredentialRef(snapshot.id), Secret("sk-later"))
+
+            assertEquals("sk-later", (resolver.resolve(snapshot) as ProviderResolution.Ready).configuration.apiKey?.reveal())
         }
 
     @Test

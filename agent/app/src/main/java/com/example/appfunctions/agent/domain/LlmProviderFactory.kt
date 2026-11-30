@@ -33,9 +33,6 @@ interface LlmProviderFactory {
     /** Builds the provider for [profile] from its current stored settings and credential. */
     suspend fun getProvider(profile: ProviderProfile): ProviderResult
 
-    /** Returns the [LlmProvider] for the profile [name] falls back to, or null while it isn't usable. */
-    suspend fun getProvider(name: LlmProviderName): LlmProvider?
-
     /** Returns an [LlmProvider] for [configuration], such as one the user has not saved yet. */
     fun create(configuration: ProviderConfiguration): LlmProvider
 

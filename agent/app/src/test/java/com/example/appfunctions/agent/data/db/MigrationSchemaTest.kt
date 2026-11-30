@@ -35,8 +35,8 @@ import org.robolectric.RobolectricTestRunner
 import java.io.File
 
 /**
- * Runs [MIGRATION_4_5] on a version 4 database built from the exported schema and compares the
- * result with the exported version 5 schema, which is what Room validates at runtime.
+ * Runs the migrations on a version 4 database built from the exported schema and compares the
+ * result with the exported schema of each version, which is what Room validates at runtime.
  */
 @RunWith(RobolectricTestRunner::class)
 class MigrationSchemaTest {
@@ -135,6 +135,33 @@ class MigrationSchemaTest {
         db.execSQL("DELETE FROM threads WHERE threadId = 't1'")
         assertEquals(1, count("conversation_items"))
         assertEquals(0, count("messages"))
+    }
+
+    @Test
+    fun `migrating 5 to 6 produces exactly the exported version 6 schema`() {
+        MIGRATION_4_5.migrate(db)
+        MIGRATION_5_6.migrate(db)
+
+        assertEquals(expectedSchema(6), schema())
+    }
+
+    @Test
+    fun `migrating 5 to 6 keeps every thread and leaves its snapshot empty`() {
+        db.execSQL(
+            "INSERT INTO threads (threadId, createdAt, llmModel, latestInteractionId) VALUES ('t1', 1, '{}', 'i1'), ('t2', 2, '{}', NULL)",
+        )
+        MIGRATION_4_5.migrate(db)
+        db.execSQL("INSERT INTO conversation_items (threadId, sequence, payload, createdAt) VALUES ('t1', 0, '{}', 1)")
+
+        MIGRATION_5_6.migrate(db)
+
+        assertEquals(2, count("threads"))
+        assertEquals(1, count("conversation_items"))
+        assertEquals(2, count("threads WHERE providerSnapshot IS NULL"))
+        db.query("SELECT latestInteractionId FROM threads WHERE threadId = 't1'").use {
+            it.moveToFirst()
+            assertEquals("i1", it.getString(0))
+        }
     }
 
     @Test

@@ -126,7 +126,7 @@ class OpenAiCompatibleProvider(
             } catch (e: IllegalArgumentException) {
                 return LlmResponse.Failure(LlmError.MalformedResponse("The response is not a JSON object"))
             }
-        return parseChatCompletion(body, request.model, built.tools, toolConverter, built.dropped)
+        return parseChatCompletion(body, request.model, profile.id, built.tools, toolConverter, built.dropped)
     }
 
     override fun stream(request: LlmRequest): Flow<LlmStreamEvent> =
@@ -154,7 +154,14 @@ class OpenAiCompatibleProvider(
                 emit(
                     LlmStreamEvent.Completed(
                         LlmResponse.Success(
-                            turn = parseAssistantMessage(accumulator.assembledMessage(), request.model, built.tools, toolConverter),
+                            turn =
+                                parseAssistantMessage(
+                                    accumulator.assembledMessage(),
+                                    request.model,
+                                    profile.id,
+                                    built.tools,
+                                    toolConverter,
+                                ),
                             finishReason = accumulator.finishReason.toFinishReason(),
                             usage = accumulator.usage,
                             warnings = built.dropped,
@@ -273,7 +280,11 @@ class OpenAiCompatibleProvider(
         val declaredTools = tools.filter { tool -> convertedTools.any { it.toolName() == toolConverter.getToolName(tool) } }
 
         val messages =
-            renderMessages(request.systemInstruction, TranscriptSanitizer.answerDanglingToolCalls(request.conversation)) { call ->
+            renderMessages(
+                request.systemInstruction,
+                TranscriptSanitizer.answerDanglingToolCalls(request.conversation),
+                profile.id,
+            ) { call ->
                 call.functionId?.let { id -> declaredTools.find { it.id == id }?.let(toolConverter::getToolName) } ?: call.wireName
             }
         val options = restricted.options

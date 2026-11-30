@@ -48,8 +48,14 @@ sealed interface ProviderResolution {
 
     data class Invalid(val profileName: String, val problems: List<ProfileProblem>) : ProviderResolution
 
-    /** The profile expects a credential that isn't stored, or can no longer be decrypted. */
-    data class CredentialMissing(val profileName: String) : ProviderResolution
+    /**
+     * The profile expects a credential that isn't stored, or can no longer be decrypted.
+     * [profileDeleted] means the profile itself is gone, for instance after a restore from backup.
+     */
+    data class CredentialMissing(
+        val profileName: String,
+        val profileDeleted: Boolean = false,
+    ) : ProviderResolution
 }
 
 /** A sentence for the user saying why the profile can't be used; null when it is [ProviderResolution.Ready]. */
@@ -57,7 +63,12 @@ val ProviderResolution.failureMessage: String?
     get() =
         when (this) {
             is ProviderResolution.Ready -> null
-            is ProviderResolution.CredentialMissing -> "$profileName has no stored credential. Add one in its settings."
+            is ProviderResolution.CredentialMissing ->
+                if (profileDeleted) {
+                    "$profileName was deleted. Pick another model for this conversation."
+                } else {
+                    "$profileName has no stored credential. Add one in its settings, or pick another model for this conversation."
+                }
             is ProviderResolution.Invalid -> "$profileName is not configured correctly (${problems.joinToString { it.describe() }})."
         }
 
@@ -116,9 +127,7 @@ class DefaultProviderResolver
             return when {
                 otherProblems.isNotEmpty() -> ProviderResolution.Invalid(profile.displayName, otherProblems)
                 secret == null && (problems != null || profile.credentialRef != null) ->
-                    ProviderResolution.CredentialMissing(
-                        profile.displayName,
-                    )
+                    ProviderResolution.CredentialMissing(profile.displayName, profileDeleted = profiles.get(profile.id) == null)
                 else -> ProviderResolution.Ready(configurationFor(profile, secret))
             }
         }
@@ -141,10 +150,15 @@ class DefaultProviderResolver
             return ordered.firstNotNullOfOrNull { secretFor(it) } ?: builtInGeminiKey.secret
         }
 
+        /**
+         * A credential is looked up by reference on every use, so one added after a profile was
+         * snapshotted onto a thread is found; the reference defaults to the profile id, which is where
+         * every credential is stored.
+         */
         private suspend fun secretFor(profile: ProviderProfile): Secret? {
             val baked = builtInGeminiKey.secret.takeIf { profile.isBuiltIn }
             if (baked != null && builtInGeminiKey.overridesStored) return baked
-            return profile.credentialRef?.let { credentials.get(it) } ?: baked
+            return credentials.get(profile.credentialRef ?: CredentialRef(profile.id)) ?: baked
         }
 
         private fun configurationFor(

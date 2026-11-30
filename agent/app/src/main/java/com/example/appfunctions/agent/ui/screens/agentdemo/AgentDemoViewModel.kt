@@ -277,10 +277,9 @@ class AgentDemoViewModel
                         viewModelScope.launch {
                             val currentThread = currentState.currentThread
                             if (currentThread != null && !currentState.isCurrentThreadLive) {
-                                manageThreadsUseCase.updateThreadModel(
-                                    currentThread.threadId,
-                                    event.model,
-                                )
+                                providerResolver.profileFor(event.model.providerName)?.let { profile ->
+                                    manageThreadsUseCase.rebindThread(currentThread.threadId, profile, event.model)
+                                }
                             } else {
                                 createAndSelectThread(event.model)
                             }
@@ -388,7 +387,7 @@ class AgentDemoViewModel
                     val liveModel =
                         llmProviderFactory.liveProviderFor(selectedProvider)?.liveModel
                             ?: return@launch
-                    val liveThreadId = manageThreadsUseCase.createThread(liveModel)
+                    val liveThreadId = createThreadFor(liveModel) ?: return@launch
                     savedStateHandle[KEY_PENDING_LAUNCH_THREAD_ID] = liveThreadId
                     savedStateHandle[KEY_PREVIOUS_THREAD_ID] = previousThreadId
                     savedStateHandle[MainActivity.ARG_THREAD_ID] = liveThreadId
@@ -410,8 +409,14 @@ class AgentDemoViewModel
         }
 
         private suspend fun createAndSelectThread(llmModel: LlmModel) {
-            val threadId = manageThreadsUseCase.createThread(llmModel)
+            val threadId = createThreadFor(llmModel) ?: return
             savedStateHandle[MainActivity.ARG_THREAD_ID] = threadId
+        }
+
+        /** Creates a thread bound to the profile [llmModel]'s provider falls back to; null if it has none. */
+        private suspend fun createThreadFor(llmModel: LlmModel): String? {
+            val profile = providerResolver.profileFor(llmModel.providerName) ?: return null
+            return manageThreadsUseCase.createThread(profile, llmModel)
         }
 
         private companion object {

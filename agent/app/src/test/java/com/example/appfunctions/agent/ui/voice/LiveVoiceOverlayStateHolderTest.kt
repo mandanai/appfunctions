@@ -26,7 +26,11 @@ import com.example.appfunctions.agent.domain.appfunction.AppInfo
 import com.example.appfunctions.agent.domain.appfunction.GetInstalledAppsUseCase
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.live.CheckAudioPermissionUseCase
+import com.example.appfunctions.agent.llm.configuration.BuiltInGeminiKey
+import com.example.appfunctions.agent.llm.configuration.DefaultProviderResolver
+import com.example.appfunctions.agent.llm.configuration.FakeCredentialRepository
 import com.example.appfunctions.agent.llm.configuration.FakeProviderProfileRepository
+import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -124,7 +128,7 @@ class LiveVoiceOverlayStateHolderTest {
     @Test
     fun `OnSessionShown without threadId creates Live-model thread and avoids duplicate restart`() =
         runTest {
-            coEvery { manageThreadsUseCase.createThread(testLiveModel) } returns "thread-live"
+            coEvery { manageThreadsUseCase.createThread(ProviderProfile.defaultGemini(), testLiveModel) } returns "thread-live"
             val statusChannel = Channel<LiveAgentStatus>(Channel.UNLIMITED)
             stubRunSession("thread-live", null, statusChannel.consumeAsFlow())
 
@@ -134,7 +138,7 @@ class LiveVoiceOverlayStateHolderTest {
             statusChannel.send(LiveAgentStatus.Listening)
             advanceUntilIdle()
 
-            coVerify(exactly = 1) { manageThreadsUseCase.createThread(testLiveModel) }
+            coVerify(exactly = 1) { manageThreadsUseCase.createThread(ProviderProfile.defaultGemini(), testLiveModel) }
             assertTrue(holder.uiState.value.isVisible)
             assertEquals("thread-live", holder.uiState.value.threadId)
             assertEquals(LiveOverlayStatus.Listening, holder.uiState.value.status)
@@ -142,7 +146,7 @@ class LiveVoiceOverlayStateHolderTest {
             // Re-showing without explicit args while active keeps the current session running.
             holder.onEvent(LiveOverlayUiEvent.OnSessionShown())
             advanceUntilIdle()
-            coVerify(exactly = 1) { manageThreadsUseCase.createThread(testLiveModel) }
+            coVerify(exactly = 1) { manageThreadsUseCase.createThread(ProviderProfile.defaultGemini(), testLiveModel) }
             verify(exactly = 1) { liveAgentOrchestrator.runSession("thread-live", null) }
 
             holder.onEvent(LiveOverlayUiEvent.OnSessionHidden)
@@ -155,7 +159,7 @@ class LiveVoiceOverlayStateHolderTest {
     @Test
     fun `OnRetryClicked reuses Live-model thread created for failed session`() =
         runTest {
-            coEvery { manageThreadsUseCase.createThread(testLiveModel) } returns "thread-live"
+            coEvery { manageThreadsUseCase.createThread(ProviderProfile.defaultGemini(), testLiveModel) } returns "thread-live"
             var calls = 0
             every { liveAgentOrchestrator.runSession("thread-live", null) } answers {
                 calls++
@@ -191,7 +195,7 @@ class LiveVoiceOverlayStateHolderTest {
             holder.onEvent(LiveOverlayUiEvent.OnRetryClicked)
             advanceUntilIdle()
 
-            coVerify(exactly = 1) { manageThreadsUseCase.createThread(testLiveModel) }
+            coVerify(exactly = 1) { manageThreadsUseCase.createThread(ProviderProfile.defaultGemini(), testLiveModel) }
             assertEquals(2, calls)
             assertEquals(LiveOverlayStatus.Listening, holder.uiState.value.status)
             holder.close()
@@ -302,6 +306,7 @@ class LiveVoiceOverlayStateHolderTest {
             liveAgentOrchestrator = liveAgentOrchestrator,
             manageThreadsUseCase = manageThreadsUseCase,
             profiles = profiles,
+            providerResolver = DefaultProviderResolver(profiles, FakeCredentialRepository(), BuiltInGeminiKey(null)),
             llmProviderFactory = llmProviderFactory,
             checkAudioPermissionUseCase = checkAudioPermissionUseCase,
             getInstalledAppsUseCase = getInstalledAppsUseCase,

@@ -33,10 +33,14 @@ private val INVALID_NAME_CHARS = Regex("[^a-zA-Z0-9_-]")
 /** Response-only fields that strict servers reject when an assistant message is sent back. */
 private val RESPONSE_ONLY_KEYS = setOf("refusal", "annotations", "audio", "index")
 
-/** Renders a neutral transcript as Chat Completions messages; [toolName] maps a call to the name sent for it. */
+/**
+ * Renders a neutral transcript as Chat Completions messages; [toolName] maps a call to the name sent
+ * for it. Only turns from [profileId] are replayed verbatim, since another profile may be another server.
+ */
 internal fun renderMessages(
     systemInstruction: String,
     conversation: List<ConversationItem>,
+    profileId: String,
     toolName: (AssistantPart.ToolCall) -> String,
 ): List<JsonObject> =
     buildList {
@@ -44,7 +48,7 @@ internal fun renderMessages(
         for (item in conversation) {
             when (item) {
                 is ConversationItem.UserMessage -> add(message("user", item.text))
-                is ConversationItem.AssistantTurn -> renderAssistant(item, toolName)?.let(::add)
+                is ConversationItem.AssistantTurn -> renderAssistant(item, profileId, toolName)?.let(::add)
                 is ConversationItem.ToolResults -> item.results.forEach { add(toolMessage(it)) }
             }
         }
@@ -59,13 +63,14 @@ private fun message(
         put("content", content)
     }
 
-/** The same provider's own message is replayed verbatim so opaque fields such as reasoning survive. */
+/** The same profile's own message is replayed verbatim so opaque fields such as reasoning survive. */
 private fun renderAssistant(
     turn: ConversationItem.AssistantTurn,
+    profileId: String,
     toolName: (AssistantPart.ToolCall) -> String,
 ): JsonObject? {
     val origin = turn.origin
-    if (origin != null && origin.providerType == LlmProviderName.OPENAI_COMPATIBLE) {
+    if (origin != null && origin.isFrom(LlmProviderName.OPENAI_COMPATIBLE, profileId)) {
         return JsonObject(origin.raw.filterNot { (key, value) -> key in RESPONSE_ONLY_KEYS && value.isEmptyValue() })
     }
     val text = turn.parts.filterIsInstance<AssistantPart.Text>().joinToString("\n") { it.text }

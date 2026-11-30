@@ -95,6 +95,18 @@ class RoomConversationRepositoryTest {
         }
 
     @Test
+    fun `the profile that produced an assistant turn survives the round trip, so replay can be gated on it`() =
+        runBlocking {
+            val fromProfile = assistant.copy(origin = assistant.origin!!.copy(profileId = "p1"))
+            val legacy = assistant
+
+            repository.append("t1", listOf(fromProfile, legacy))
+
+            val loaded = repository.getItems("t1").map { (it as ConversationItem.AssistantTurn).origin?.profileId }
+            assertEquals(listOf("p1", null), loaded)
+        }
+
+    @Test
     fun `image bytes are not persisted but their count is`() =
         runBlocking {
             val withImage =

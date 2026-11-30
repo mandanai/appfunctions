@@ -69,15 +69,24 @@ sealed interface AssistantPart {
 }
 
 /**
- * The provider's own assistant item, replayed verbatim to the same [providerType] so opaque fields
- * such as reasoning content survive a round trip.
+ * The provider's own assistant item, replayed verbatim to the same provider so opaque fields such
+ * as reasoning content survive a round trip. [profileId] names the profile that produced it, since
+ * another profile of the same type may be a different server or account; items saved before
+ * profiles existed have none.
  */
 @Serializable
 data class ProviderOrigin(
     val providerType: LlmProviderName,
     val model: String,
     val raw: JsonObject,
-)
+    val profileId: String? = null,
+) {
+    /** Whether [profileId] of [type] produced this item; an item without a profile id matches any profile of its type. */
+    fun isFrom(
+        type: LlmProviderName,
+        profileId: String,
+    ): Boolean = providerType == type && (this.profileId == null || this.profileId == profileId)
+}
 
 /** The outcome of one tool call. Image bytes are not persisted; only [imageCount] is. */
 @Serializable

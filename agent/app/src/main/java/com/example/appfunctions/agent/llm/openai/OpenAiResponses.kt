@@ -67,6 +67,7 @@ internal fun JsonObject.toTokenUsage(): TokenUsage? {
 internal fun parseAssistantMessage(
     message: JsonObject,
     model: String,
+    profileId: String,
     tools: List<AppFunctionMetadata>,
     toolConverter: OpenAiToolConverter,
 ): ConversationItem.AssistantTurn {
@@ -96,13 +97,14 @@ internal fun parseAssistantMessage(
     }
     return ConversationItem.AssistantTurn(
         parts = parts,
-        origin = ProviderOrigin(LlmProviderName.OPENAI_COMPATIBLE, model, message),
+        origin = ProviderOrigin(LlmProviderName.OPENAI_COMPATIBLE, model, message, profileId),
     )
 }
 
 internal fun parseChatCompletion(
     body: JsonObject,
     model: String,
+    profileId: String,
     tools: List<AppFunctionMetadata>,
     toolConverter: OpenAiToolConverter,
     dropped: List<DroppedParameter>,
@@ -114,7 +116,7 @@ internal fun parseChatCompletion(
         choice["message"] as? JsonObject
             ?: return LlmResponse.Failure(LlmError.MalformedResponse("The response choice has no message"))
     return LlmResponse.Success(
-        turn = parseAssistantMessage(message, model, tools, toolConverter),
+        turn = parseAssistantMessage(message, model, profileId, tools, toolConverter),
         finishReason = choice.string("finish_reason").toFinishReason(),
         usage = body.toTokenUsage(),
         warnings = dropped,

@@ -42,6 +42,9 @@ import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
 import com.example.appfunctions.agent.domain.chat.UpdateMessageParams
 import com.example.appfunctions.agent.domain.chat.UpdateMessageUseCase
 import com.example.appfunctions.agent.domain.pendingintent.SavePendingIntentUseCase
+import com.example.appfunctions.agent.llm.configuration.ProviderProfile
+import com.example.appfunctions.agent.llm.configuration.ProviderResolver
+import com.example.appfunctions.agent.llm.configuration.toReasoningEffort
 import com.example.appfunctions.agent.llm.core.AssistantPart
 import com.example.appfunctions.agent.llm.core.ConversationItem
 import com.example.appfunctions.agent.llm.core.GenerationOptions
@@ -49,6 +52,7 @@ import com.example.appfunctions.agent.llm.core.GenerationParameter
 import com.example.appfunctions.agent.llm.core.LlmProvider
 import com.example.appfunctions.agent.llm.core.LlmRequest
 import com.example.appfunctions.agent.llm.core.LlmResponse
+import com.example.appfunctions.agent.llm.core.chatStreamed
 import com.example.appfunctions.agent.llm.core.isSupported
 import com.example.appfunctions.agent.llm.mapping.toLlmResponsePart
 import com.example.appfunctions.agent.llm.mapping.toToolResults
@@ -78,6 +82,7 @@ class AgentOrchestrator
         private val updateMessageUseCase: UpdateMessageUseCase,
         private val manageConversationUseCase: ManageConversationUseCase,
         private val llmProviderFactory: LlmProviderFactory,
+        private val providerResolver: ProviderResolver,
         private val settingsRepository: SettingsRepository,
         private val getAppFunctionsUseCase: GetAppFunctionsUseCase,
         private val resolveRemoteFileToLocalUriUseCase: ResolveRemoteFileToLocalUriUseCase,
@@ -117,17 +122,27 @@ class AgentOrchestrator
             _status.value = AgentStatus.Thinking
 
             try {
-                val provider = thread.llmModel.providerName
-                val llmProvider = llmProviderFactory.getProvider(provider)
-                if (llmProvider == null) {
+                // The profile and settings the thread is bound to are read once here; a rebind, edit or
+                // credential change made while this message runs applies from the next message.
+                val snapshot = thread.providerSnapshot ?: bindLegacyThread(thread)
+                if (snapshot == null) {
                     completeMessageWithError(
                         message.messageId,
                         message.threadId,
-                        "${provider.displayName} is not configured. Check its settings.",
+                        "${thread.llmModel.providerName.displayName} is not configured. Check its settings.",
                     )
                     _status.value = AgentStatus.Idle
                     return
                 }
+                val llmProvider =
+                    when (val result = llmProviderFactory.getProvider(snapshot)) {
+                        is ProviderResult.Ready -> result.provider
+                        is ProviderResult.Unavailable -> {
+                            completeMessageWithError(message.messageId, message.threadId, result.message)
+                            _status.value = AgentStatus.Idle
+                            return
+                        }
+                    }
 
                 val targetPackage = message.targetPackageName
                 val targetPackageNames =
@@ -162,6 +177,7 @@ class AgentOrchestrator
                 runInteractionLoop(
                     message = message,
                     thread = thread,
+                    profile = snapshot,
                     llmProvider = llmProvider,
                     tools = tools,
                     progressiveToolDisclosure = progressiveToolDisclosure,
@@ -183,21 +199,34 @@ class AgentOrchestrator
             }
         }
 
+        /** Binds a thread from before profiles existed to the profile its provider type falls back to, and returns it. */
+        private suspend fun bindLegacyThread(thread: ThreadEntity): ProviderProfile? {
+            val profile = providerResolver.profileFor(thread.llmModel.providerName) ?: return null
+            manageThreadsUseCase.rebindThread(thread.threadId, profile, thread.llmModel)
+            return profile
+        }
+
         private suspend fun runInteractionLoop(
             message: MessageEntity,
             thread: ThreadEntity,
+            profile: ProviderProfile,
             llmProvider: LlmProvider,
             tools: List<AppFunctionMetadata>,
             progressiveToolDisclosure: Boolean,
             initialInput: String,
         ) {
             val modelName = thread.llmModel.modelName
+            val capabilities = llmProvider.capabilitiesFor(modelName)
             val options =
                 GenerationOptions(
-                    serviceTier =
-                        settingsRepository.serviceTier.first()
-                            .takeIf { llmProvider.capabilitiesFor(modelName).supports(GenerationParameter.SERVICE_TIER) },
+                    temperature = profile.temperature,
+                    topP = profile.topP,
+                    maxOutputTokens = profile.maxOutputTokens,
+                    reasoningEffort = profile.reasoningEffort.toReasoningEffort(),
+                    serviceTier = settingsRepository.serviceTier.first().takeIf { capabilities.supports(GenerationParameter.SERVICE_TIER) },
+                    parallelToolCalls = profile.toolCalling.parallelToolCalls,
                 )
+            val streamResponses = profile.streaming && capabilities.streaming.isSupported
 
             val conversation = manageConversationUseCase.load(thread).toMutableList()
             val userItem = ConversationItem.UserMessage(initialInput)
@@ -216,16 +245,15 @@ class AgentOrchestrator
             }
 
             while (continueLoop) {
-                val response =
-                    llmProvider.chat(
-                        LlmRequest(
-                            model = modelName,
-                            systemInstruction = AgentSystemInstruction.build(),
-                            conversation = conversation.toList(),
-                            tools = activeTools.toList(),
-                            options = options,
-                        ),
+                val request =
+                    LlmRequest(
+                        model = modelName,
+                        systemInstruction = AgentSystemInstruction.build(),
+                        conversation = conversation.toList(),
+                        tools = activeTools.toList(),
+                        options = options,
                     )
+                val response = if (streamResponses) llmProvider.chatStreamed(request) else llmProvider.chat(request)
 
                 when (
                     val handleResult =

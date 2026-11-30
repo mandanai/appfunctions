@@ -156,6 +156,49 @@ class GeminiChatProviderTest {
         return tool
     }
 
+    private fun geminiFrom(
+        profileId: String?,
+        interactionId: String,
+    ) = AssistantTurn(
+        listOf(AssistantPart.Text("answer")),
+        ProviderOrigin(
+            LlmProviderName.GEMINI,
+            "gemini-3-flash",
+            buildJsonObject { put(GEMINI_INTERACTION_ID_KEY, JsonPrimitive(interactionId)) },
+            profileId,
+        ),
+    )
+
+    @Test
+    fun `a produced assistant turn records the profile that produced it`() =
+        runTest {
+            val response = provider().chat(request(listOf(UserMessage("hi")))) as LlmResponse.Success
+
+            assertEquals(ProviderProfile.DEFAULT_GEMINI_ID, response.turn.origin?.profileId)
+        }
+
+    @Test
+    fun `an interaction of the same profile anchors the next message`() =
+        runTest {
+            provider().chat(request(listOf(UserMessage("old"), geminiFrom(ProviderProfile.DEFAULT_GEMINI_ID, "i1"), UserMessage("new"))))
+
+            assertEquals("i1", body()["previous_interaction_id"]!!.jsonPrimitive.content)
+            assertEquals("new", body()["input"]!!.jsonPrimitive.content)
+        }
+
+    @Test
+    fun `an interaction of another Gemini profile never anchors, since its key may be another account`() =
+        runTest {
+            provider().chat(request(listOf(UserMessage("old"), geminiFrom("work-gemini", "i-work"), UserMessage("new"))))
+
+            val body = body()
+            assertFalse("previous_interaction_id" in body)
+            val input = body["input"]!!.jsonPrimitive.content
+            assertTrue(input.contains("old"))
+            assertTrue(input.contains("answer"))
+            assertTrue(input.contains("new"))
+        }
+
     @Test
     fun `profile timeouts reach the request`() =
         runTest {

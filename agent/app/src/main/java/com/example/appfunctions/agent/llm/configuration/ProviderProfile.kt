@@ -16,6 +16,7 @@
 package com.example.appfunctions.agent.llm.configuration
 
 import com.example.appfunctions.agent.data.LlmProviderName
+import com.example.appfunctions.agent.llm.core.ReasoningEffort
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -42,6 +43,15 @@ sealed interface AuthHeader {
 /** The profile-level reasoning choice; [DEFAULT] sends nothing so the server's own default applies. */
 @Serializable
 enum class ReasoningEffortSetting { DEFAULT, LOW, MEDIUM, HIGH }
+
+/** The wire-level effort for this setting, or null for [ReasoningEffortSetting.DEFAULT] so nothing is sent. */
+fun ReasoningEffortSetting.toReasoningEffort(): ReasoningEffort? =
+    when (this) {
+        ReasoningEffortSetting.DEFAULT -> null
+        ReasoningEffortSetting.LOW -> ReasoningEffort.LOW
+        ReasoningEffortSetting.MEDIUM -> ReasoningEffort.MEDIUM
+        ReasoningEffortSetting.HIGH -> ReasoningEffort.HIGH
+    }
 
 /** Which JSON field carries the output limit; [AUTO] follows the endpoint (`max_completion_tokens` only on OpenAI). */
 @Serializable

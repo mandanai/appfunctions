@@ -138,8 +138,9 @@ class GeminiChatProvider(
     )
 
     /**
-     * The anchor is the newest assistant turn, and only when Gemini produced it: a later turn from
-     * another provider isn't in the server's state, so then the whole history is sent as text.
+     * The anchor is the newest assistant turn, and only when this profile produced it: a later turn
+     * from another provider, or another Gemini profile whose key may belong to a different account,
+     * isn't in the server's state for this key, so then the whole history is sent as text.
      */
     private fun buildInput(conversation: List<ConversationItem>): GeminiInput? {
         val last = conversation.lastOrNull() ?: return null
@@ -147,7 +148,7 @@ class GeminiChatProvider(
         val anchorId =
             (earlier.lastOrNull { it is ConversationItem.AssistantTurn } as? ConversationItem.AssistantTurn)
                 ?.origin
-                ?.takeIf { it.providerType == LlmProviderName.GEMINI }
+                ?.takeIf { it.isFrom(LlmProviderName.GEMINI, profile.id) }
                 ?.raw
                 ?.get(GEMINI_INTERACTION_ID_KEY)
                 ?.let { it as? JsonPrimitive }
@@ -219,7 +220,7 @@ class GeminiChatProvider(
             turn =
                 ConversationItem.AssistantTurn(
                     parts = neutralParts,
-                    origin = ProviderOrigin(LlmProviderName.GEMINI, model, interactionOrigin(interactionId)),
+                    origin = ProviderOrigin(LlmProviderName.GEMINI, model, interactionOrigin(interactionId), profile.id),
                 ),
             finishReason = if (neutralParts.any { it is AssistantPart.ToolCall }) FinishReason.TOOL_CALLS else FinishReason.STOP,
             warnings = dropped,

@@ -124,6 +124,7 @@ class LiveAgentOrchestratorTest {
                         threadId = "thread-1",
                         createdAt = 1L,
                         llmModel = LlmModel(LlmProviderName.GEMINI, "gemini-2.5-flash"),
+                        providerSnapshot = ProviderProfile.defaultGemini(),
                     ),
                 )
             every { launchPendingIntentUseCase(any()) } returns Result.success(Unit)
@@ -201,7 +202,7 @@ class LiveAgentOrchestratorTest {
             assertEquals(
                 listOf(
                     LiveAgentStatus.Connecting,
-                    LiveAgentStatus.Error("API key is missing for GEMINI"),
+                    LiveAgentStatus.Error(MISSING_CREDENTIAL),
                 ),
                 statuses,
             )
@@ -209,10 +210,52 @@ class LiveAgentOrchestratorTest {
                 sendMessageUseCase(
                     threadId = "thread-1",
                     role = MessageRole.ASSISTANT,
-                    textContent = "API key is missing for GEMINI",
+                    textContent = MISSING_CREDENTIAL,
                     processingStatus = MessageProcessingStatus.FAILED,
                 )
             }
+        }
+
+    @Test
+    fun `runSession connects with the credential of the profile the thread is bound to`() =
+        runTest {
+            val orchestrator = createOrchestrator()
+            val work = ProviderProfile.defaultGemini().copy(id = "g2", displayName = "Work Gemini", credentialRef = CredentialRef("g2"))
+            credentials.put(CredentialRef("g2"), Secret("work-key"))
+            every { manageThreadsUseCase.getThread("thread-1") } returns
+                flowOf(
+                    ThreadEntity("thread-1", 1L, LlmModel(LlmProviderName.GEMINI, "gemini-2.5-flash"), providerSnapshot = work),
+                )
+            val events = Channel<LiveLlmEvent>(Channel.UNLIMITED).apply { close() }
+            var connectedWith: String? = null
+            coEvery { liveLlmProvider.connect(any(), any(), any()) } coAnswers {
+                connectedWith = firstArg()
+                FakeLiveLlmSession(events.receiveAsFlow())
+            }
+
+            val job = launch(UnconfinedTestDispatcher(testScheduler)) { orchestrator.runSession("thread-1").toList(mutableListOf()) }
+            advanceUntilIdle()
+            job.join()
+
+            assertEquals("work-key", connectedWith)
+        }
+
+    @Test
+    fun `runSession binds a thread from before profiles existed and names the missing credential`() =
+        runTest {
+            val orchestrator = createOrchestrator()
+            val legacy = ThreadEntity("thread-1", 1L, LlmModel(LlmProviderName.GEMINI, "gemini-2.5-flash"))
+            every { manageThreadsUseCase.getThread("thread-1") } returns flowOf(legacy)
+            coEvery { manageThreadsUseCase.rebindThread(any(), any(), any()) } returns Unit
+            credentials.delete(geminiRef)
+
+            val statuses = mutableListOf<LiveAgentStatus>()
+            val job = launch(UnconfinedTestDispatcher(testScheduler)) { orchestrator.runSession("thread-1").toList(statuses) }
+            advanceUntilIdle()
+            job.join()
+
+            coVerify(exactly = 1) { manageThreadsUseCase.rebindThread("thread-1", ProviderProfile.defaultGemini(), legacy.llmModel) }
+            assertEquals(listOf(LiveAgentStatus.Connecting, LiveAgentStatus.Error(MISSING_CREDENTIAL)), statuses)
         }
 
     @Test
@@ -878,4 +921,10 @@ class LiveAgentOrchestratorTest {
             deprecation = null,
             packageMetadata = packageMetadata,
         )
+
+    private companion object {
+        const val MISSING_CREDENTIAL =
+            "Gemini has no stored credential. Add one in its settings, " +
+                "or pick another model for this conversation."
+    }
 }

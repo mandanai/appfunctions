@@ -18,6 +18,7 @@ package com.example.appfunctions.agent.data
 import com.example.appfunctions.agent.data.db.entities.MessageEntity
 import com.example.appfunctions.agent.data.db.entities.MessageProcessingStatus
 import com.example.appfunctions.agent.data.db.entities.ThreadEntity
+import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import kotlinx.coroutines.flow.Flow
 
 /** Repository to manage chat history and threads. */
@@ -37,10 +38,11 @@ interface ChatRepository {
     /** Creates a new thread. */
     suspend fun createThread(thread: ThreadEntity)
 
-    /** Updates the model of a thread. */
-    suspend fun updateThreadModel(
+    /** Binds a thread to [providerSnapshot] and [llmModel]; it applies from the thread's next message. */
+    suspend fun updateThreadBinding(
         threadId: String,
         llmModel: LlmModel,
+        providerSnapshot: ProviderProfile,
     )
 
     /** Returns a flow of all threads. */

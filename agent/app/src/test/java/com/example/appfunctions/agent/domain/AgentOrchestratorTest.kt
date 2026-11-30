@@ -58,13 +58,21 @@ import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
 import com.example.appfunctions.agent.domain.chat.UpdateMessageParams
 import com.example.appfunctions.agent.domain.chat.UpdateMessageUseCase
 import com.example.appfunctions.agent.domain.pendingintent.SavePendingIntentUseCase
+import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
+import com.example.appfunctions.agent.llm.configuration.ProviderProfile
+import com.example.appfunctions.agent.llm.configuration.ProviderResolver
+import com.example.appfunctions.agent.llm.configuration.ReasoningEffortSetting
+import com.example.appfunctions.agent.llm.configuration.Secret
+import com.example.appfunctions.agent.llm.configuration.ToolCallingSettings
 import com.example.appfunctions.agent.llm.core.AssistantPart
 import com.example.appfunctions.agent.llm.core.ConversationItem
+import com.example.appfunctions.agent.llm.core.GenerationOptions
 import com.example.appfunctions.agent.llm.core.LlmError
 import com.example.appfunctions.agent.llm.core.LlmProvider
 import com.example.appfunctions.agent.llm.core.LlmRequest
 import com.example.appfunctions.agent.llm.core.LlmResponse
 import com.example.appfunctions.agent.llm.core.ProviderOrigin
+import com.example.appfunctions.agent.llm.core.ReasoningEffort
 import com.example.appfunctions.agent.llm.core.Support
 import com.example.appfunctions.agent.llm.gemini.GEMINI_INTERACTION_ID_KEY
 import com.example.appfunctions.agent.llm.mapping.toJsonElement
@@ -73,6 +81,7 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -99,6 +108,15 @@ class AgentOrchestratorTest {
     private val manageThreadsUseCase: ManageThreadsUseCase = mockk(relaxed = true)
     private val settingsRepository: SettingsRepository = mockk()
     private val llmProviderFactory: LlmProviderFactory = mockk()
+    private val providerResolver: ProviderResolver = mockk()
+    private val geminiProfile = ProviderProfile.defaultGemini()
+    private val openAiProfile =
+        ProviderProfile(
+            id = "openai",
+            displayName = "OpenAI",
+            providerType = LlmProviderName.OPENAI_COMPATIBLE,
+            baseUrl = "https://api.openai.com/v1",
+        )
     private val getAppFunctionsUseCase: GetAppFunctionsUseCase = mockk()
     private val resolveRemoteFileToLocalUriUseCase: ResolveRemoteFileToLocalUriUseCase = mockk()
     private val convertInputToAppFunctionDataUseCase: ConvertInputToAppFunctionDataUseCase = mockk()
@@ -122,6 +140,7 @@ class AgentOrchestratorTest {
                 updateMessageUseCase = updateMessageUseCase,
                 manageConversationUseCase = ManageConversationUseCase(conversationRepository, chatRepository),
                 llmProviderFactory = llmProviderFactory,
+                providerResolver = providerResolver,
                 settingsRepository = settingsRepository,
                 getAppFunctionsUseCase = getAppFunctionsUseCase,
                 resolveRemoteFileToLocalUriUseCase = resolveRemoteFileToLocalUriUseCase,
@@ -153,7 +172,9 @@ class AgentOrchestratorTest {
                 sendMessageUseCase(
                     threadId = threadId,
                     role = MessageRole.ASSISTANT,
-                    textContent = "Gemini is not configured. Check its settings.",
+                    textContent =
+                        "Gemini has no stored credential. Add one in its settings, " +
+                            "or pick another model for this conversation.",
                     processingStatus = MessageProcessingStatus.FAILED,
                 )
             }
@@ -1081,6 +1102,203 @@ class AgentOrchestratorTest {
         }
 
     @Test
+    fun `generation options come from the profile snapshot the thread is bound to`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "hello")
+            val profile =
+                geminiProfile.copy(
+                    temperature = 0.4,
+                    topP = 0.8,
+                    maxOutputTokens = 256,
+                    reasoningEffort = ReasoningEffortSetting.HIGH,
+                    toolCalling = ToolCallingSettings(parallelToolCalls = false),
+                )
+            val fake = FakeLlmProvider()
+            setupDefaultMocks(threadId, message, createThread(threadId, snapshot = profile), llmProvider = fake, stubCapabilities = false)
+            fake.enqueueResponse(textTurn("i1", "hi"))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            val options = fake.requests.single().options
+            assertEquals(0.4, options.temperature)
+            assertEquals(0.8, options.topP)
+            assertEquals(256, options.maxOutputTokens)
+            assertEquals(ReasoningEffort.HIGH, options.reasoningEffort)
+            assertEquals(false, options.parallelToolCalls)
+            coVerify { llmProviderFactory.getProvider(profile) }
+        }
+
+    @Test
+    fun `default profile settings send no generation parameters`() =
+        runTest {
+            val threadId = "thread_1"
+            val fake = FakeLlmProvider()
+            setupDefaultMocks(
+                threadId,
+                createUserMessage(threadId, "hello"),
+                createThread(threadId),
+                llmProvider = fake,
+                stubCapabilities = false,
+            )
+            fake.enqueueResponse(textTurn("i1", "hi"))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(GenerationOptions(serviceTier = ServiceTier.STANDARD), fake.requests.single().options)
+        }
+
+    @Test
+    fun `a thread from before profiles existed is bound to its provider's fallback profile on its next message`() =
+        runTest {
+            val threadId = "thread_1"
+            val thread = createThread(threadId, snapshot = null)
+            val fake = FakeLlmProvider()
+            setupDefaultMocks(threadId, createUserMessage(threadId, "hello"), thread, llmProvider = fake, stubCapabilities = false)
+            coEvery { providerResolver.profileFor(LlmProviderName.GEMINI) } returns geminiProfile
+            fake.enqueueResponse(textTurn("i1", "hi"))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            coVerify(exactly = 1) { manageThreadsUseCase.rebindThread(threadId, geminiProfile, thread.llmModel) }
+            coVerify { llmProviderFactory.getProvider(geminiProfile) }
+            assertEquals(1, fake.requests.size)
+        }
+
+    @Test
+    fun `a legacy thread whose provider has no profile fails with a not configured message`() =
+        runTest {
+            val threadId = "thread_1"
+            val thread = createThread(threadId, snapshot = null)
+            setupDefaultMocks(
+                threadId,
+                createUserMessage(threadId, "hello"),
+                thread,
+                llmProvider = FakeLlmProvider(),
+                stubCapabilities = false,
+            )
+            coEvery { providerResolver.profileFor(LlmProviderName.GEMINI) } returns null
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            coVerify(exactly = 0) { manageThreadsUseCase.rebindThread(any(), any(), any()) }
+            coVerify {
+                sendMessageUseCase(
+                    threadId = threadId,
+                    role = MessageRole.ASSISTANT,
+                    textContent = "Gemini is not configured. Check its settings.",
+                    processingStatus = MessageProcessingStatus.FAILED,
+                )
+            }
+        }
+
+    @Test
+    fun `a profile with streaming on is called through stream and otherwise through chat`() =
+        runTest {
+            val threadId = "thread_1"
+            val streaming = FakeLlmProvider()
+            setupDefaultMocks(
+                threadId,
+                createUserMessage(threadId, "hello"),
+                createThread(threadId, snapshot = geminiProfile.copy(streaming = true)),
+                llmProvider = streaming,
+                stubCapabilities = false,
+            )
+            streaming.enqueueResponse(textTurn("i1", "hi"))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(1, streaming.streamRequests.size)
+            assertEquals(0, streaming.requests.size)
+        }
+
+    @Test
+    fun `streaming is skipped when the provider cannot stream`() =
+        runTest {
+            val threadId = "thread_1"
+            val fake = FakeLlmProvider().apply { capabilities = FULL_TEST_CAPABILITIES.copy(streaming = Support.Unsupported("no")) }
+            setupDefaultMocks(
+                threadId,
+                createUserMessage(threadId, "hello"),
+                createThread(threadId, snapshot = geminiProfile.copy(streaming = true)),
+                llmProvider = fake,
+                stubCapabilities = false,
+            )
+            fake.enqueueResponse(textTurn("i1", "hi"))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(0, fake.streamRequests.size)
+            assertEquals(1, fake.requests.size)
+        }
+
+    @Test
+    fun `a rebind or credential change during a running loop waits for the next message`() =
+        runTest {
+            val threadId = "thread_1"
+            val first = createUserMessage(threadId, "make a note", messageId = "m1")
+            val second = createUserMessage(threadId, "again", messageId = "m2")
+            val original = createThread(threadId)
+            val workProfile = geminiProfile.copy(id = "g2", displayName = "Work Gemini")
+            val rebound = original.copy(providerSnapshot = workProfile)
+            val threadUpdates = Channel<ThreadEntity>(Channel.UNLIMITED)
+            val fake = FakeLlmProvider()
+            mockAppFunctions(listOf(createMockTool(NOTES_PKG, CREATE_NOTE)))
+            setupDefaultMocks(threadId, first, original, llmProvider = fake, stubCapabilities = false)
+            // The database emits the rebound thread while the loop runs; closing the channel ends the flow so the scope can finish.
+            coEvery { manageThreadsUseCase.getThread(threadId) } returns
+                flow {
+                    emit(original)
+                    for (update in threadUpdates) emit(update)
+                }
+            var credentialCleared = false
+            val missingWorkCredential =
+                "Work Gemini has no stored credential. Add one in its settings, " +
+                    "or pick another model for this conversation."
+            coEvery { llmProviderFactory.getProvider(any<ProviderProfile>()) } coAnswers {
+                if (credentialCleared) {
+                    ProviderResult.Unavailable(missingWorkCredential)
+                } else {
+                    ProviderResult.Ready(fake, ProviderConfiguration.Gemini(firstArg(), Secret("k")))
+                }
+            }
+            fake.enqueueResponse(geminiTurn("i1", listOf(LlmResponsePart.ToolCall(NOTES_PKG, CREATE_NOTE, mapOf("title" to "x"), "c1"))))
+            fake.enqueueResponse(textTurn("i2", "Done"))
+            every { convertInputToAppFunctionDataUseCase(any(), any(), any()) } returns Result.success(AppFunctionData.EMPTY)
+            coEvery { executeAppFunctionUseCase(any(), any(), any()) } coAnswers {
+                threadUpdates.trySend(rebound)
+                threadUpdates.close()
+                credentialCleared = true
+                ExecuteAppFunctionResult.Data(AppFunctionData.EMPTY, """{"ok":true}""")
+            }
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals("the loop finishes on the provider it started with", 2, fake.requests.size)
+            coVerify(exactly = 1) { llmProviderFactory.getProvider(geminiProfile) }
+            coVerify(exactly = 0) { llmProviderFactory.getProvider(workProfile) }
+
+            coEvery { manageThreadsUseCase.getThread(threadId) } returns flowOf(rebound)
+            coEvery { observePendingMessagesUseCase(threadId) } returns
+                flow {
+                    delay(10)
+                    emit(second)
+                }
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            coVerify(exactly = 1) { llmProviderFactory.getProvider(workProfile) }
+            assertEquals("the next message never reaches the model", 2, fake.requests.size)
+            coVerify {
+                sendMessageUseCase(
+                    threadId = threadId,
+                    role = MessageRole.ASSISTANT,
+                    textContent = missingWorkCredential,
+                    processingStatus = MessageProcessingStatus.FAILED,
+                )
+            }
+        }
+
+    @Test
     fun `a provider with tool calling turned off gets no tools at all`() =
         runTest {
             val threadId = "thread_1"
@@ -1106,7 +1324,7 @@ class AgentOrchestratorTest {
             val first = createUserMessage(threadId, "first", messageId = "m1")
             val second = createUserMessage(threadId, "second", messageId = "m2")
             setupDefaultMocks(threadId, first, thread, llmProvider = fake, stubCapabilities = false)
-            coEvery { llmProviderFactory.getProvider(LlmProviderName.OPENAI_COMPATIBLE) } returns fake
+            coEvery { llmProviderFactory.getProvider(openAiProfile) } returns readyOpenAi(fake)
             fake.enqueueResponse(textTurn("i1", "reply one"))
             fake.enqueueResponse(textTurn("i2", "reply two"))
 
@@ -1396,12 +1614,17 @@ class AgentOrchestratorTest {
         threadId: String,
         llmModel: LlmModel = LlmModel(LlmProviderName.GEMINI, "gemini-2.5-flash"),
         latestInteractionId: String? = null,
+        snapshot: ProviderProfile? = if (llmModel.providerName == LlmProviderName.GEMINI) geminiProfile else openAiProfile,
     ) = ThreadEntity(
         threadId = threadId,
         createdAt = System.currentTimeMillis(),
         llmModel = llmModel,
         latestInteractionId = latestInteractionId,
+        providerSnapshot = snapshot,
     )
+
+    private fun readyOpenAi(provider: LlmProvider) =
+        ProviderResult.Ready(provider, ProviderConfiguration.OpenAiCompatible(openAiProfile, "https://api.openai.com/v1", Secret("sk")))
 
     private fun createMockTool(
         packageName: String,
@@ -1475,7 +1698,14 @@ class AgentOrchestratorTest {
         coEvery { settingsRepository.serviceTier } returns flowOf(ServiceTier.STANDARD)
         coEvery { settingsRepository.progressiveToolDisclosure } returns
             flowOf(progressiveToolDisclosure)
-        coEvery { llmProviderFactory.getProvider(LlmProviderName.GEMINI) } returns llmProvider.takeIf { apiKey != null }
+        coEvery { llmProviderFactory.getProvider(any<ProviderProfile>()) } returns
+            if (apiKey != null) {
+                ProviderResult.Ready(llmProvider, ProviderConfiguration.Gemini(geminiProfile, Secret(apiKey)))
+            } else {
+                ProviderResult.Unavailable(
+                    "Gemini has no stored credential. Add one in its settings, " + "or pick another model for this conversation.",
+                )
+            }
     }
 
     private fun setupTwoStepToolCallAndExecution(
