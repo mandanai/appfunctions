@@ -20,6 +20,7 @@ import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.configuration.ProviderProfileRepository
 import com.example.appfunctions.agent.llm.configuration.ProviderProfileValidator
 import com.example.appfunctions.agent.llm.configuration.ProviderResolver
+import com.example.appfunctions.agent.security.TransportPolicy
 import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 
@@ -29,6 +30,7 @@ class ValidateProviderProfileUseCase
     constructor(
         private val profiles: ProviderProfileRepository,
         private val resolver: ProviderResolver,
+        private val transportPolicy: TransportPolicy = TransportPolicy(),
     ) {
         /**
          * @param hasNewCredential a credential was typed and will be stored on save
@@ -41,6 +43,11 @@ class ValidateProviderProfileUseCase
         ): ProfileValidation {
             val hasStored = resolver.credentialFor(draft) != null
             val otherNames = profiles.profiles.first().filter { it.id != draft.id }.map { it.displayName }
-            return ProviderProfileValidator.validate(draft, hasNewCredential || (hasStored && !clearCredential), otherNames)
+            return ProviderProfileValidator.validate(
+                draft,
+                hasNewCredential || (hasStored && !clearCredential),
+                otherNames,
+                transportPolicy,
+            )
         }
     }

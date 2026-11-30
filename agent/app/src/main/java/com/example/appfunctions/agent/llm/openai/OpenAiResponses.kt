@@ -63,14 +63,56 @@ internal fun JsonObject.toTokenUsage(): TokenUsage? {
     )
 }
 
-/** Turns an assistant [message] (as the server sent it, or as assembled from a stream) into the neutral turn. */
+/**
+ * Fills what servers leave out or send in another shape: `content` as an array of text parts becomes a
+ * string, and tool calls with a missing, blank or repeated id get a unique one. The result is what is
+ * kept as the provider's own message, so a verbatim replay agrees with the tool results saved for it.
+ */
+internal fun normalizeAssistantMessage(message: JsonObject): JsonObject {
+    val content = message["content"]
+    val calls = message["tool_calls"] as? JsonArray
+    if (content !is JsonArray && calls == null) return message
+    val normalized = message.toMutableMap()
+    if (content is JsonArray) {
+        val text =
+            content.mapNotNull { part ->
+                when (part) {
+                    is JsonPrimitive -> part.contentOrNull
+                    is JsonObject -> part.string("text")
+                    else -> null
+                }
+            }.joinToString("")
+        normalized["content"] = if (text.isEmpty()) JsonNull else JsonPrimitive(text)
+    }
+    if (calls != null) {
+        val used = mutableSetOf<String>()
+        normalized["tool_calls"] =
+            JsonArray(
+                calls.mapIndexed { index, element ->
+                    val call = element as? JsonObject ?: return@mapIndexed element
+                    val given = call.string("id")?.takeIf { it.isNotBlank() }
+                    val id =
+                        given?.takeIf {
+                            used.add(
+                                it,
+                            )
+                        } ?: generateSequence(index) { it + calls.size }.map { "call_$it" }.first { used.add(it) }
+                    JsonObject(call + ("id" to JsonPrimitive(id)))
+                },
+            )
+    }
+    return JsonObject(normalized)
+}
+
+/** Turns an assistant message (as the server sent it, or as assembled from a stream) into the neutral turn. */
 internal fun parseAssistantMessage(
-    message: JsonObject,
+    rawMessage: JsonObject,
     model: String,
     profileId: String,
     tools: List<AppFunctionMetadata>,
     toolConverter: OpenAiToolConverter,
 ): ConversationItem.AssistantTurn {
+    val message = normalizeAssistantMessage(rawMessage)
     val parts = mutableListOf<AssistantPart>()
     REASONING_KEYS.firstNotNullOfOrNull { message.string(it)?.takeIf(String::isNotEmpty) }
         ?.let { parts += AssistantPart.Reasoning(it) }

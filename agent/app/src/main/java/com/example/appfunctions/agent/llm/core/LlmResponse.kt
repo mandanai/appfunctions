@@ -44,6 +44,8 @@ data class DroppedParameter(
     val reason: String,
 )
 
+enum class NetworkFailureKind { DNS, TLS, CONNECT, SOCKET_TIMEOUT, REQUEST_TIMEOUT, OTHER }
+
 sealed interface LlmError {
     val message: String
 
@@ -61,11 +63,13 @@ sealed interface LlmError {
     data class Server(
         val status: Int,
         override val message: String,
+        val retryAfterSeconds: Long? = null,
     ) : LlmError
 
     data class Network(
         override val message: String,
         val cause: Throwable? = null,
+        val kind: NetworkFailureKind = NetworkFailureKind.OTHER,
     ) : LlmError
 
     data class Unsupported(val capability: String) : LlmError {

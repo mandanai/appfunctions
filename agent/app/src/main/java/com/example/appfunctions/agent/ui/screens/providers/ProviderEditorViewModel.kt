@@ -82,6 +82,7 @@ class ProviderEditorViewModel
                     phase = EditorPhase.READY,
                     isNew = isNew,
                     isBuiltIn = profile.isBuiltIn,
+                    cleartextAvailable = manageProfiles.cleartextAvailable,
                     providerType = profile.providerType,
                     form = profile.toForm(),
                     credential = CredentialUiState(state = manageProfiles.credentialState(profile)),

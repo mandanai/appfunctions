@@ -21,7 +21,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class BaseUrlValidatorTest {
-    private fun problem(url: String): Problem? = (BaseUrlValidator.validate(url) as? Result.Invalid)?.problem
+    private fun problem(
+        url: String,
+        allowCleartext: Boolean = false,
+    ): Problem? = (BaseUrlValidator.validate(url, allowCleartext) as? Result.Invalid)?.problem
 
     @Test
     fun `https URLs are valid and a trailing slash is removed`() {
@@ -36,13 +39,20 @@ class BaseUrlValidatorTest {
     }
 
     @Test
-    fun `plain http is allowed for local hosts only`() {
+    fun `plain http is allowed for local hosts only and only when cleartext is enabled`() {
         listOf("localhost", "127.0.0.1", "10.0.2.2").forEach {
-            assertEquals(null, problem("http://$it:11434/v1"))
+            assertEquals(null, problem("http://$it:11434/v1", allowCleartext = true))
         }
-        assertEquals(Problem.CLEARTEXT_NOT_ALLOWED, problem("http://192.168.1.5:11434/v1"))
-        assertEquals(Problem.CLEARTEXT_NOT_ALLOWED, problem("http://api.openai.com/v1"))
-        assertEquals(Problem.CLEARTEXT_NOT_ALLOWED, problem("http://localhost.evil.com/v1"))
+        listOf("http://192.168.1.5:11434/v1", "http://api.openai.com/v1", "http://localhost.evil.com/v1").forEach {
+            assertEquals(Problem.CLEARTEXT_NOT_ALLOWED, problem(it, allowCleartext = true))
+            assertEquals(Problem.CLEARTEXT_NOT_ALLOWED, problem(it))
+        }
+    }
+
+    @Test
+    fun `plain http to a local host needs development mode`() {
+        assertEquals(Problem.CLEARTEXT_REQUIRES_DEV_MODE, problem("http://localhost:11434/v1"))
+        assertEquals(null, problem("https://localhost:11434/v1"))
     }
 
     @Test

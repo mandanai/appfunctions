@@ -16,6 +16,7 @@
 package com.example.appfunctions.agent.domain.providers
 
 import com.example.appfunctions.agent.data.LlmProviderName
+import com.example.appfunctions.agent.llm.configuration.AuthHeader
 import com.example.appfunctions.agent.llm.configuration.BuiltInGeminiKey
 import com.example.appfunctions.agent.llm.configuration.CredentialRef
 import com.example.appfunctions.agent.llm.configuration.DefaultProviderResolver
@@ -25,6 +26,7 @@ import com.example.appfunctions.agent.llm.configuration.ProfileProblem
 import com.example.appfunctions.agent.llm.configuration.ProfileValidation
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.configuration.Secret
+import com.example.appfunctions.agent.security.TransportPolicy
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -37,10 +39,17 @@ class ValidateProviderProfileUseCaseTest {
             displayName = "Other",
             providerType = LlmProviderName.OPENAI_COMPATIBLE,
             baseUrl = "http://localhost:11434/v1",
+            authHeader = AuthHeader.None,
+            allowCleartextHttp = true,
         )
     private val profiles = FakeProviderProfileRepository(listOf(other))
+    private val devPolicy = TransportPolicy(cleartextAvailable = true)
     private val validate =
-        ValidateProviderProfileUseCase(profiles, DefaultProviderResolver(profiles, credentials, BuiltInGeminiKey(null)))
+        ValidateProviderProfileUseCase(
+            profiles,
+            DefaultProviderResolver(profiles, credentials, BuiltInGeminiKey(null), devPolicy),
+            devPolicy,
+        )
 
     @Test
     fun aNameTakenByAnotherProfile_isADuplicate_butItsOwnNameIsNot() =

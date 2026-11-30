@@ -183,4 +183,21 @@ class ProviderFormTest {
         assertEquals(gemini.id, profile.id)
         assertEquals(gemini.credentialRef, profile.credentialRef)
     }
+
+    @Test
+    fun everyAuthStyle_roundTripsThroughTheForm() {
+        listOf(AuthHeader.Bearer, AuthHeader.None, AuthHeader.Named("api-key"), AuthHeader.Custom("x-token", "Token ")).forEach { auth ->
+            val profile = openAi.copy(authHeader = auth)
+            assertEquals(profile, profile.toForm().toProfile(profile).profile)
+        }
+    }
+
+    @Test
+    fun cleartextAndToolChoiceSettings_roundTripThroughTheForm() {
+        val profile = openAi.copy(allowCleartextHttp = true, toolCalling = ToolCallingSettings(sendToolChoice = false))
+        val form = profile.toForm()
+        assertEquals(true, form.allowCleartextHttp)
+        assertEquals(false, form.sendToolChoice)
+        assertEquals(profile, form.toProfile(profile).profile)
+    }
 }

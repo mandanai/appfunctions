@@ -16,6 +16,7 @@
 package com.example.appfunctions.agent.llm.configuration
 
 import com.example.appfunctions.agent.data.LlmProviderName
+import com.example.appfunctions.agent.security.TransportPolicy
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -44,7 +45,12 @@ class ProviderResolverTest {
         profiles: FakeProviderProfileRepository = FakeProviderProfileRepository(),
         builtIn: String? = null,
         retail: Boolean = false,
-    ) = DefaultProviderResolver(profiles, credentials, BuiltInGeminiKey(builtIn, overridesStored = retail))
+    ) = DefaultProviderResolver(
+        profiles,
+        credentials,
+        BuiltInGeminiKey(builtIn, overridesStored = retail),
+        TransportPolicy(cleartextAvailable = true),
+    )
 
     @Test
     fun gemini_withStoredCredential_isReady() =

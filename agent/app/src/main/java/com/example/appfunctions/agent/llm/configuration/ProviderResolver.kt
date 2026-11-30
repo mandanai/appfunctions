@@ -18,6 +18,7 @@ package com.example.appfunctions.agent.llm.configuration
 import com.example.appfunctions.agent.BuildConfig
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.security.BaseUrlValidator
+import com.example.appfunctions.agent.security.TransportPolicy
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -85,7 +86,8 @@ private fun ProfileProblem.describe(): String =
         ProfileProblem.NonPositiveTimeout -> "timeouts must be positive"
         ProfileProblem.RequestTimeoutBelowReadTimeout -> "the request timeout is shorter than the read timeout"
         is ProfileProblem.InvalidHeaderName -> "'$name' is not a valid header name"
-        is ProfileProblem.ReservedHeaderName -> "the header '$name' is reserved for credentials"
+        is ProfileProblem.ReservedHeaderName -> "the header '$name' is reserved"
+        is ProfileProblem.InvalidHeaderValue -> "the value for header '$name' contains invalid characters"
         is ProfileProblem.ReservedBodyKey -> "the body field '$key' is set by the app"
     }
 
@@ -122,22 +124,25 @@ class DefaultProviderResolver
         private val profiles: ProviderProfileRepository,
         private val credentials: CredentialRepository,
         private val builtInGeminiKey: BuiltInGeminiKey,
+        private val transportPolicy: TransportPolicy = TransportPolicy(),
     ) : ProviderResolver {
         override suspend fun resolve(profile: ProviderProfile): ProviderResolution {
             val secret = secretFor(profile)
+            val effective = ProviderProfileUpgrade.apply(profile, hasCredential = secret != null, policy = transportPolicy)
             val problems =
                 (
                     ProviderProfileValidator.validate(
-                        profile,
+                        effective,
                         hasCredential = secret != null,
+                        policy = transportPolicy,
                     ) as? ProfileValidation.Invalid
                 )?.problems
             val otherProblems = problems.orEmpty().filterNot { it == ProfileProblem.MissingCredential }
             return when {
-                otherProblems.isNotEmpty() -> ProviderResolution.Invalid(profile.displayName, otherProblems)
-                secret == null && (problems != null || profile.credentialRef != null) ->
-                    ProviderResolution.CredentialMissing(profile.displayName, profileDeleted = profiles.get(profile.id) == null)
-                else -> ProviderResolution.Ready(configurationFor(profile, secret))
+                otherProblems.isNotEmpty() -> ProviderResolution.Invalid(effective.displayName, otherProblems)
+                secret == null && (problems != null || effective.credentialRef != null) ->
+                    ProviderResolution.CredentialMissing(effective.displayName, profileDeleted = profiles.get(effective.id) == null)
+                else -> ProviderResolution.Ready(configurationFor(effective, secret))
             }
         }
 
@@ -185,7 +190,11 @@ class DefaultProviderResolver
             when (profile.providerType) {
                 LlmProviderName.GEMINI -> ProviderConfiguration.Gemini(profile, requireNotNull(secret))
                 LlmProviderName.OPENAI_COMPATIBLE -> {
-                    val url = BaseUrlValidator.validate(profile.baseUrl.orEmpty()) as BaseUrlValidator.Result.Valid
+                    val url =
+                        BaseUrlValidator.validate(
+                            profile.baseUrl.orEmpty(),
+                            allowCleartext = transportPolicy.cleartextAvailable && profile.allowCleartextHttp,
+                        ) as BaseUrlValidator.Result.Valid
                     ProviderConfiguration.OpenAiCompatible(profile, url.normalizedUrl, secret)
                 }
             }

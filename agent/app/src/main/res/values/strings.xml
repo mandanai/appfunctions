@@ -143,7 +143,15 @@
     <string name="provider_credential_keep">Keep current</string>
     <string name="provider_auth_style">Send the key as</string>
     <string name="provider_auth_bearer">Authorization: Bearer</string>
-    <string name="provider_auth_named_header">A custom header</string>
+    <string name="provider_auth_named_header">API key header (key only)</string>
+    <string name="provider_auth_custom_header">Custom header with a prefix</string>
+    <string name="provider_auth_none">No authentication</string>
+    <string name="provider_auth_none_description">No credential is sent, even if one is stored. Use this only for servers that need none.</string>
+    <string name="provider_auth_value_prefix">Value prefix (for example Token )</string>
+    <string name="provider_allow_cleartext">Allow http:// (development only)</string>
+    <string name="provider_allow_cleartext_description">Lets this profile reach localhost, 127.0.0.1 and 10.0.2.2 without TLS. Debug builds only.</string>
+    <string name="provider_send_tool_choice">Send tool_choice</string>
+    <string name="provider_send_tool_choice_description">Asks the server to choose tools itself. Turn off for servers that reject the field.</string>
     <string name="provider_auth_header_name">Header name</string>
     <string name="provider_reasoning_effort">Reasoning effort</string>
     <string name="provider_reasoning_default">Server default</string>
@@ -185,6 +193,7 @@
     <string name="provider_problem_url_host">The URL has no host.</string>
     <string name="provider_problem_url_user_info">Remove the user name and password from the URL.</string>
     <string name="provider_problem_url_cleartext">Plain http:// is only allowed for localhost, 127.0.0.1 and 10.0.2.2.</string>
+    <string name="provider_problem_url_cleartext_dev">Plain http:// works only in debug builds, and only after you allow it for this profile. Use https://.</string>
     <string name="provider_problem_missing_credential">This provider needs an API key.</string>
     <string name="provider_problem_temperature">Temperature must be between 0 and 2.</string>
     <string name="provider_problem_top_p">Top P must be above 0 and at most 1.</string>
@@ -193,7 +202,8 @@
     <string name="provider_problem_timeout_positive">Timeouts must be above 0.</string>
     <string name="provider_problem_timeout_order">The request timeout must not be shorter than the read timeout.</string>
     <string name="provider_problem_header_name">%1$s is not a valid header name.</string>
-    <string name="provider_problem_header_reserved">%1$s carries credentials; use the key field instead.</string>
+    <string name="provider_problem_header_reserved">%1$s is reserved for credentials or the connection itself and can\'t be set here.</string>
+    <string name="provider_problem_header_value">The value of %1$s contains characters that can\'t be sent in a header.</string>
     <string name="provider_problem_body_reserved">%1$s is set by the app and cannot be overridden.</string>
     <string name="provider_problem_number">Enter a number.</string>
     <string name="provider_problem_whole_number">Enter a whole number.</string>

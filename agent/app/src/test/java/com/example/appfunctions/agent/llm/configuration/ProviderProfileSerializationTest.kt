@@ -72,4 +72,31 @@ class ProviderProfileSerializationTest {
         val json = ProviderProfileJson.encodeToString(ProviderProfile.defaultGemini())
         assertFalse(json.contains("apiKey", ignoreCase = true))
     }
+
+    @Test
+    fun authHeaderStyles_andNewSettings_roundTrip() {
+        listOf(AuthHeader.Bearer, AuthHeader.None, AuthHeader.Named("api-key"), AuthHeader.Custom("x-token", "Token ")).forEach { auth ->
+            val profile =
+                ProviderProfile(
+                    id = "p1",
+                    displayName = "Server",
+                    providerType = LlmProviderName.OPENAI_COMPATIBLE,
+                    authHeader = auth,
+                    allowCleartextHttp = true,
+                    toolCalling = ToolCallingSettings(sendToolChoice = false),
+                )
+            val json = ProviderProfileJson.encodeToString(profile)
+            assertEquals(profile, ProviderProfileJson.decodeFromString<ProviderProfile>(json))
+        }
+    }
+
+    @Test
+    fun profilesSavedBeforeThoseSettingsDecodeWithSafeDefaults() {
+        val old =
+            """{"id":"p1","displayName":"Old","providerType":"OPENAI_COMPATIBLE","authHeader":{"type":"named","headerName":"api-key"},"toolCalling":{"mode":"AUTO"}}"""
+        val decoded = ProviderProfileJson.decodeFromString<ProviderProfile>(old)
+        assertEquals(AuthHeader.Named("api-key"), decoded.authHeader)
+        assertEquals(false, decoded.allowCleartextHttp)
+        assertEquals(true, decoded.toolCalling.sendToolChoice)
+    }
 }

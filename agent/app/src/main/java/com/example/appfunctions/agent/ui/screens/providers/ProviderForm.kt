@@ -26,7 +26,7 @@ import com.example.appfunctions.agent.llm.configuration.ToolCallingMode
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonObject
 
-enum class AuthStyle { BEARER, NAMED_HEADER }
+enum class AuthStyle { BEARER, NAMED_HEADER, CUSTOM_HEADER, NONE }
 
 enum class ParallelToolCallsSetting { SERVER_DEFAULT, ON, OFF }
 
@@ -50,6 +50,9 @@ data class ProviderForm(
     val modelId: String = "",
     val authStyle: AuthStyle = AuthStyle.BEARER,
     val authHeaderName: String = "",
+    val authValuePrefix: String = "",
+    val allowCleartextHttp: Boolean = false,
+    val sendToolChoice: Boolean = true,
     val reasoningEffort: ReasoningEffortSetting = ReasoningEffortSetting.DEFAULT,
     val temperature: String = "",
     val topP: String = "",
@@ -80,8 +83,22 @@ fun ProviderProfile.toForm(): ProviderForm =
         displayName = displayName,
         baseUrl = baseUrl.orEmpty(),
         modelId = modelId.orEmpty(),
-        authStyle = if (authHeader is AuthHeader.Named) AuthStyle.NAMED_HEADER else AuthStyle.BEARER,
-        authHeaderName = (authHeader as? AuthHeader.Named)?.headerName.orEmpty(),
+        authStyle =
+            when (authHeader) {
+                AuthHeader.Bearer -> AuthStyle.BEARER
+                is AuthHeader.Named -> AuthStyle.NAMED_HEADER
+                is AuthHeader.Custom -> AuthStyle.CUSTOM_HEADER
+                AuthHeader.None -> AuthStyle.NONE
+            },
+        authHeaderName =
+            when (authHeader) {
+                is AuthHeader.Named -> authHeader.headerName
+                is AuthHeader.Custom -> authHeader.headerName
+                AuthHeader.Bearer, AuthHeader.None -> ""
+            },
+        authValuePrefix = (authHeader as? AuthHeader.Custom)?.valuePrefix.orEmpty(),
+        allowCleartextHttp = allowCleartextHttp,
+        sendToolChoice = toolCalling.sendToolChoice,
         reasoningEffort = reasoningEffort,
         temperature = temperature?.toString().orEmpty(),
         topP = topP?.toString().orEmpty(),
@@ -163,7 +180,14 @@ fun ProviderForm.toProfile(base: ProviderProfile): ParsedForm {
     val profile =
         shared.copy(
             baseUrl = baseUrl.trim(),
-            authHeader = if (authStyle == AuthStyle.NAMED_HEADER) AuthHeader.Named(authHeaderName.trim()) else AuthHeader.Bearer,
+            authHeader =
+                when (authStyle) {
+                    AuthStyle.BEARER -> AuthHeader.Bearer
+                    AuthStyle.NAMED_HEADER -> AuthHeader.Named(authHeaderName.trim())
+                    AuthStyle.CUSTOM_HEADER -> AuthHeader.Custom(authHeaderName.trim(), authValuePrefix)
+                    AuthStyle.NONE -> AuthHeader.None
+                },
+            allowCleartextHttp = allowCleartextHttp,
             reasoningEffort = reasoningEffort,
             temperature = decimal(temperature, FormField.TEMPERATURE),
             topP = decimal(topP, FormField.TOP_P),
@@ -172,6 +196,7 @@ fun ProviderForm.toProfile(base: ProviderProfile): ParsedForm {
             streaming = streaming,
             toolCalling =
                 shared.toolCalling.copy(
+                    sendToolChoice = sendToolChoice,
                     parallelToolCalls =
                         when (parallelToolCalls) {
                             ParallelToolCallsSetting.SERVER_DEFAULT -> null

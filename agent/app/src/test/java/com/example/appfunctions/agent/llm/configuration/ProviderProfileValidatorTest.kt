@@ -17,6 +17,7 @@ package com.example.appfunctions.agent.llm.configuration
 
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.security.BaseUrlValidator
+import com.example.appfunctions.agent.security.TransportPolicy
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
@@ -31,18 +32,25 @@ class ProviderProfileValidatorTest {
             displayName = "Local server",
             providerType = LlmProviderName.OPENAI_COMPATIBLE,
             baseUrl = "http://localhost:11434/v1",
+            authHeader = AuthHeader.None,
+            allowCleartextHttp = true,
         )
+
+    private fun validate(
+        profile: ProviderProfile,
+        hasCredential: Boolean,
+        otherNames: List<String> = emptyList(),
+    ) = ProviderProfileValidator.validate(profile, hasCredential, otherNames, TransportPolicy(cleartextAvailable = true))
 
     private fun problems(
         profile: ProviderProfile,
         hasCredential: Boolean = true,
         otherNames: List<String> = emptyList(),
-    ): List<ProfileProblem> =
-        (ProviderProfileValidator.validate(profile, hasCredential, otherNames) as? ProfileValidation.Invalid)?.problems.orEmpty()
+    ): List<ProfileProblem> = (validate(profile, hasCredential, otherNames) as? ProfileValidation.Invalid)?.problems.orEmpty()
 
     @Test
     fun geminiWithCredential_isValid() {
-        assertEquals(ProfileValidation.Valid, ProviderProfileValidator.validate(gemini, hasCredential = true))
+        assertEquals(ProfileValidation.Valid, validate(gemini, hasCredential = true))
     }
 
     @Test
@@ -52,12 +60,12 @@ class ProviderProfileValidatorTest {
 
     @Test
     fun localOpenAiCompatibleWithoutCredentialOrModel_isValid() {
-        assertEquals(ProfileValidation.Valid, ProviderProfileValidator.validate(openAi, hasCredential = false))
+        assertEquals(ProfileValidation.Valid, validate(openAi, hasCredential = false))
     }
 
     @Test
     fun openAiHostWithoutCredential_isMissingCredential() {
-        val profile = openAi.copy(baseUrl = ProviderProfile.OPENAI_BASE_URL)
+        val profile = openAi.copy(baseUrl = ProviderProfile.OPENAI_BASE_URL, authHeader = AuthHeader.Bearer)
         assertEquals(listOf(ProfileProblem.MissingCredential), problems(profile, hasCredential = false))
     }
 
@@ -85,7 +93,7 @@ class ProviderProfileValidatorTest {
 
     @Test
     fun geminiIgnoresBaseUrl() {
-        assertEquals(ProfileValidation.Valid, ProviderProfileValidator.validate(gemini.copy(baseUrl = "not a url"), hasCredential = true))
+        assertEquals(ProfileValidation.Valid, validate(gemini.copy(baseUrl = "not a url"), hasCredential = true))
     }
 
     @Test
@@ -96,7 +104,7 @@ class ProviderProfileValidatorTest {
         assertEquals(listOf(ProfileProblem.TopPOutOfRange), problems(openAi.copy(topP = 1.5)))
         assertEquals(listOf(ProfileProblem.NonPositiveMaxOutputTokens), problems(openAi.copy(maxOutputTokens = 0)))
         assertEquals(listOf(ProfileProblem.NonPositiveContextWindow), problems(openAi.copy(contextWindowHint = -1)))
-        assertEquals(ProfileValidation.Valid, ProviderProfileValidator.validate(openAi.copy(temperature = 0.0, topP = 1.0), false))
+        assertEquals(ProfileValidation.Valid, validate(openAi.copy(temperature = 0.0, topP = 1.0), false))
     }
 
     @Test
@@ -136,7 +144,7 @@ class ProviderProfileValidatorTest {
         )
         assertEquals(
             ProfileValidation.Valid,
-            ProviderProfileValidator.validate(openAi.copy(authHeader = AuthHeader.Named("api-key")), false),
+            validate(openAi.copy(authHeader = AuthHeader.Named("api-key")), true),
         )
     }
 
@@ -153,5 +161,77 @@ class ProviderProfileValidatorTest {
             problems(openAi.copy(extraBody = body)),
         )
         assertTrue(problems(openAi.copy(extraBody = buildJsonObject { put("top_k", 40) })).isEmpty())
+    }
+
+    @Test
+    fun everyAuthStyleButNone_needsACredentialOnAnyHost() {
+        listOf(AuthHeader.Bearer, AuthHeader.Named("api-key"), AuthHeader.Custom("x-token", "Token ")).forEach { auth ->
+            assertEquals(listOf(ProfileProblem.MissingCredential), problems(openAi.copy(authHeader = auth), hasCredential = false))
+            assertEquals(emptyList<ProfileProblem>(), problems(openAi.copy(authHeader = auth), hasCredential = true))
+        }
+        val remote = openAi.copy(baseUrl = "https://gateway.example.com/v1", authHeader = AuthHeader.None)
+        assertEquals(emptyList<ProfileProblem>(), problems(remote, hasCredential = false))
+    }
+
+    @Test
+    fun headerValues_withLineBreaksOrControlCharacters_areRejected() {
+        listOf("a\r\nX-Evil: 1", "a\nb", "a\u0000b", "a\u007fb").forEach { value ->
+            assertEquals(
+                listOf(ProfileProblem.InvalidHeaderValue("X-Trace")),
+                problems(openAi.copy(customHeaders = mapOf("X-Trace" to value))),
+            )
+        }
+        assertEquals(emptyList<ProfileProblem>(), problems(openAi.copy(customHeaders = mapOf("X-Trace" to "a\tb"))))
+        assertEquals(
+            listOf(ProfileProblem.InvalidHeaderValue("X-Trace")),
+            problems(openAi.copy(customHeaders = mapOf("X-Trace" to "x".repeat(9000)))),
+        )
+    }
+
+    @Test
+    fun customAuthPrefix_withControlCharacters_isRejected() {
+        val profile = openAi.copy(authHeader = AuthHeader.Custom("x-token", "Token\r\n"))
+        assertEquals(listOf(ProfileProblem.InvalidHeaderValue("x-token")), problems(profile))
+    }
+
+    @Test
+    fun transportHeaders_cannotBeCustomOrAuthHeaders() {
+        listOf(
+            "Host",
+            "content-length",
+            "Content-Type",
+            "Transfer-Encoding",
+            "Connection",
+            "TE",
+            "Upgrade",
+            "Expect",
+            "Accept-Encoding",
+            "Proxy-Foo",
+        ).forEach {
+                name ->
+            assertEquals(
+                listOf(ProfileProblem.ReservedHeaderName(name)),
+                problems(openAi.copy(customHeaders = mapOf(name to "v"))),
+            )
+            assertEquals(
+                listOf(ProfileProblem.ReservedHeaderName(name)),
+                problems(openAi.copy(authHeader = AuthHeader.Custom(name, ""))),
+            )
+        }
+    }
+
+    @Test
+    fun cleartext_needsBothTheBuildAndTheProfile() {
+        val http = openAi.copy(allowCleartextHttp = false)
+        assertEquals(
+            listOf(ProfileProblem.BaseUrl(BaseUrlValidator.Problem.CLEARTEXT_REQUIRES_DEV_MODE)),
+            problems(http),
+        )
+        val releasePolicy = TransportPolicy(cleartextAvailable = false)
+        assertEquals(
+            (ProviderProfileValidator.validate(openAi, true, emptyList(), releasePolicy) as ProfileValidation.Invalid).problems,
+            listOf(ProfileProblem.BaseUrl(BaseUrlValidator.Problem.CLEARTEXT_REQUIRES_DEV_MODE)),
+        )
+        assertEquals(ProfileValidation.Valid, validate(openAi, true))
     }
 }

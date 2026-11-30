@@ -15,6 +15,7 @@
  */
 package com.example.appfunctions.agent.data
 
+import com.example.appfunctions.agent.di.OpenAiHttpClient
 import com.example.appfunctions.agent.domain.LiveLlmProvider
 import com.example.appfunctions.agent.domain.LlmProviderFactory
 import com.example.appfunctions.agent.domain.ProviderResult
@@ -39,7 +40,7 @@ class LlmProviderFactoryImpl
         private val resolver: ProviderResolver,
         private val geminiEngine: GeminiProviderImpl,
         private val geminiLiveProvider: GeminiLiveProviderImpl,
-        private val httpClient: HttpClient,
+        @OpenAiHttpClient private val httpClient: HttpClient,
         private val openAiToolConverter: OpenAiToolConverter,
     ) : LlmProviderFactory {
         override suspend fun getProvider(profile: ProviderProfile): ProviderResult =

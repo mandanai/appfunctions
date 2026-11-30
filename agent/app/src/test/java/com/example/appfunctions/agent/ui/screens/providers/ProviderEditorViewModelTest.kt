@@ -22,6 +22,7 @@ import com.example.appfunctions.agent.domain.LlmProviderFactory
 import com.example.appfunctions.agent.domain.providers.CredentialState
 import com.example.appfunctions.agent.domain.providers.ManageProviderProfilesUseCase
 import com.example.appfunctions.agent.domain.providers.ValidateProviderProfileUseCase
+import com.example.appfunctions.agent.llm.configuration.AuthHeader
 import com.example.appfunctions.agent.llm.configuration.BuiltInGeminiKey
 import com.example.appfunctions.agent.llm.configuration.CredentialRef
 import com.example.appfunctions.agent.llm.configuration.DefaultProviderResolver
@@ -33,6 +34,7 @@ import com.example.appfunctions.agent.llm.configuration.Secret
 import com.example.appfunctions.agent.llm.core.ConnectionTestResult
 import com.example.appfunctions.agent.llm.core.LlmError
 import com.example.appfunctions.agent.llm.core.LlmProvider
+import com.example.appfunctions.agent.security.TransportPolicy
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
@@ -67,6 +69,8 @@ class ProviderEditorViewModelTest {
             providerType = LlmProviderName.OPENAI_COMPATIBLE,
             baseUrl = "http://localhost:11434/v1",
             modelId = "llama3",
+            authHeader = AuthHeader.None,
+            allowCleartextHttp = true,
         )
     private val other = local.copy(id = "other", displayName = "Other")
 
@@ -77,9 +81,10 @@ class ProviderEditorViewModelTest {
         credentials = FakeCredentialRepository()
         factory = mockk()
         val builtIn = BuiltInGeminiKey(null)
-        val resolver = DefaultProviderResolver(profiles, credentials, builtIn)
-        manage = ManageProviderProfilesUseCase(profiles, credentials, resolver, factory, builtIn)
-        validate = ValidateProviderProfileUseCase(profiles, resolver)
+        val devPolicy = TransportPolicy(cleartextAvailable = true)
+        val resolver = DefaultProviderResolver(profiles, credentials, builtIn, devPolicy)
+        manage = ManageProviderProfilesUseCase(profiles, credentials, resolver, factory, builtIn, devPolicy)
+        validate = ValidateProviderProfileUseCase(profiles, resolver, devPolicy)
     }
 
     @After

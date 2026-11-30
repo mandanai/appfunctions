@@ -23,14 +23,18 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.example.appfunctions.agent.data.security.FakeSecretCipher
 import com.example.appfunctions.agent.data.security.KeystoreCredentialRepository
+import com.example.appfunctions.agent.llm.configuration.AuthHeader
 import com.example.appfunctions.agent.llm.configuration.CredentialRef
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
+import com.example.appfunctions.agent.llm.configuration.ProviderProfileJson
 import com.example.appfunctions.agent.llm.configuration.Secret
+import com.example.appfunctions.agent.security.TransportPolicy
 import io.mockk.every
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.encodeToString
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -301,4 +305,50 @@ class DataStoreProviderProfileRepositoryTest {
     private companion object {
         val LEGACY_KEYS = setOf("gemini_api_key", "openai_api_key", "openai_base_url", "openai_default_model", "selected_provider")
     }
+
+    @Test
+    fun storedKeylessProfiles_becomeExplicitNoAuth_andLoopbackHttpOptsIn_onceInADebugBuild() =
+        runTest {
+            val legacy = openAiProfile(id = "legacy", name = "Legacy").copy(credentialRef = null)
+            val keyed = openAiProfile(id = "keyed", name = "Keyed").copy(credentialRef = CredentialRef("keyed"))
+            credentials.put(CredentialRef("keyed"), Secret("k"))
+            settings.edit {
+                it[ProviderProfileKeys.PROFILES] =
+                    ProviderProfileJson.encodeToString(
+                        listOf(ProviderProfile.defaultGemini(), legacy, keyed),
+                    )
+            }
+            val dev = TransportPolicy(cleartextAvailable = true)
+            val upgrading =
+                DataStoreProviderProfileRepository(settings, credentials, LegacyProviderSettingsMigration(settings, credentials, dev))
+
+            val profiles = upgrading.profiles.first().associateBy { it.id }
+
+            assertEquals(AuthHeader.None, profiles.getValue("legacy").authHeader)
+            assertEquals(true, profiles.getValue("legacy").allowCleartextHttp)
+            assertEquals(AuthHeader.Bearer, profiles.getValue("keyed").authHeader)
+        }
+
+    @Test
+    fun theCleartextOptIn_waitsForABuildThatAllowsIt() =
+        runTest {
+            settings.edit {
+                it[ProviderProfileKeys.PROFILES] =
+                    ProviderProfileJson.encodeToString(
+                        listOf(ProviderProfile.defaultGemini(), openAiProfile().copy(credentialRef = null)),
+                    )
+            }
+            val release =
+                DataStoreProviderProfileRepository(settings, credentials, LegacyProviderSettingsMigration(settings, credentials))
+            assertEquals(false, release.get("p1")?.allowCleartextHttp)
+            assertEquals(AuthHeader.None, release.get("p1")?.authHeader)
+
+            val dev =
+                DataStoreProviderProfileRepository(
+                    settings,
+                    credentials,
+                    LegacyProviderSettingsMigration(settings, credentials, TransportPolicy(cleartextAvailable = true)),
+                )
+            assertEquals(true, dev.get("p1")?.allowCleartextHttp)
+        }
 }

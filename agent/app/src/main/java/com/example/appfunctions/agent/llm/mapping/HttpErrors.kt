@@ -16,17 +16,34 @@
 package com.example.appfunctions.agent.llm.mapping
 
 import com.example.appfunctions.agent.llm.core.LlmError
+import com.example.appfunctions.agent.llm.core.NetworkFailureKind
+import com.example.appfunctions.agent.llm.transport.parseRetryAfter
+import java.net.URI
 
-/** Maps a non-2xx response to the provider-neutral error; [detail] is the provider's own error text. */
+/**
+ * Maps a non-2xx response to the provider-neutral error; [detail] is the provider's own error text.
+ * [locationHeader] is only read for redirects, and only its host is reported.
+ */
 fun llmErrorForStatus(
     status: Int,
     detail: String,
     retryAfterHeader: String? = null,
-): LlmError =
-    when (status) {
+    locationHeader: String? = null,
+): LlmError {
+    val retryAfterSeconds = parseRetryAfter(retryAfterHeader)?.seconds
+    return when (status) {
         401, 403 -> LlmError.Authentication(detail)
-        429 -> LlmError.RateLimited(detail, retryAfterHeader?.trim()?.toLongOrNull())
-        in 500..599 -> LlmError.Server(status, detail)
+        408 -> LlmError.Network(detail, kind = NetworkFailureKind.REQUEST_TIMEOUT)
+        413 -> LlmError.InvalidRequest("$detail (the conversation or tool list is too large for this server)")
+        429 -> LlmError.RateLimited(detail, retryAfterSeconds)
+        in 300..399 -> LlmError.InvalidRequest(redirectMessage(locationHeader))
         in 400..499 -> LlmError.InvalidRequest(detail)
-        else -> LlmError.Server(status, detail)
+        else -> LlmError.Server(status, detail, retryAfterSeconds)
     }
+}
+
+private fun redirectMessage(location: String?): String {
+    val host = location?.let { runCatching { URI(it).host }.getOrNull() }
+    val target = host?.let { " to $it" }.orEmpty()
+    return "The server redirected$target. Redirects are not followed; update the base URL."
+}

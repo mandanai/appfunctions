@@ -21,6 +21,7 @@ import com.example.appfunctions.agent.data.ServiceTier
 import com.example.appfunctions.agent.domain.LlmProviderFactory
 import com.example.appfunctions.agent.domain.providers.ManageProviderProfilesUseCase
 import com.example.appfunctions.agent.domain.providers.ProfileStatus
+import com.example.appfunctions.agent.llm.configuration.AuthHeader
 import com.example.appfunctions.agent.llm.configuration.BuiltInGeminiKey
 import com.example.appfunctions.agent.llm.configuration.CredentialRef
 import com.example.appfunctions.agent.llm.configuration.DefaultProviderResolver
@@ -28,6 +29,7 @@ import com.example.appfunctions.agent.llm.configuration.FakeCredentialRepository
 import com.example.appfunctions.agent.llm.configuration.FakeProviderProfileRepository
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.configuration.Secret
+import com.example.appfunctions.agent.security.TransportPolicy
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -59,6 +61,8 @@ class SettingsViewModelTest {
             providerType = LlmProviderName.OPENAI_COMPATIBLE,
             baseUrl = "http://localhost:11434/v1",
             modelId = "llama3",
+            authHeader = AuthHeader.None,
+            allowCleartextHttp = true,
         )
 
     @Before
@@ -67,10 +71,14 @@ class SettingsViewModelTest {
         settings = FakeSettingsRepository()
         profiles = FakeProviderProfileRepository()
         credentials = FakeCredentialRepository()
-        val resolver = DefaultProviderResolver(profiles, credentials, BuiltInGeminiKey(null))
+        val devPolicy = TransportPolicy(cleartextAvailable = true)
+        val resolver = DefaultProviderResolver(profiles, credentials, BuiltInGeminiKey(null), devPolicy)
         val factory: LlmProviderFactory = mockk()
         viewModel =
-            SettingsViewModel(settings, ManageProviderProfilesUseCase(profiles, credentials, resolver, factory, BuiltInGeminiKey(null)))
+            SettingsViewModel(
+                settings,
+                ManageProviderProfilesUseCase(profiles, credentials, resolver, factory, BuiltInGeminiKey(null), devPolicy),
+            )
     }
 
     @After

@@ -61,6 +61,7 @@ data class ProviderEditorUiState(
     val phase: EditorPhase = EditorPhase.LOADING,
     val isNew: Boolean = false,
     val isBuiltIn: Boolean = false,
+    val cleartextAvailable: Boolean = false,
     val providerType: LlmProviderName = LlmProviderName.GEMINI,
     val form: ProviderForm = ProviderForm(),
     val credential: CredentialUiState = CredentialUiState(),

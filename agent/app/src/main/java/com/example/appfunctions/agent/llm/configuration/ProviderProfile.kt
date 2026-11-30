@@ -38,6 +38,19 @@ sealed interface AuthHeader {
     @Serializable
     @SerialName("named")
     data class Named(val headerName: String) : AuthHeader
+
+    /** Sends [valuePrefix] followed by the credential under [headerName], for gateways with their own scheme. */
+    @Serializable
+    @SerialName("custom")
+    data class Custom(
+        val headerName: String,
+        val valuePrefix: String = "",
+    ) : AuthHeader
+
+    /** Sends no credential at all, even if one is stored; chosen explicitly for gateways that need none. */
+    @Serializable
+    @SerialName("none")
+    data object None : AuthHeader
 }
 
 /** The profile-level reasoning choice; [DEFAULT] sends nothing so the server's own default applies. */
@@ -68,6 +81,7 @@ enum class ToolCallingMode { AUTO, DISABLED }
 data class ToolCallingSettings(
     val mode: ToolCallingMode = ToolCallingMode.AUTO,
     val parallelToolCalls: Boolean? = null,
+    val sendToolChoice: Boolean = true,
 )
 
 @Serializable
@@ -108,6 +122,7 @@ data class ProviderProfile(
     val toolCalling: ToolCallingSettings = ToolCallingSettings(),
     val customHeaders: Map<String, String> = emptyMap(),
     val extraBody: JsonObject? = null,
+    val allowCleartextHttp: Boolean = false,
 ) {
     val isBuiltIn: Boolean get() = id == DEFAULT_GEMINI_ID
 

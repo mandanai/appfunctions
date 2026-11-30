@@ -244,7 +244,18 @@ class AgentOrchestrator
                 _status.value = AgentStatus.CheckingCapabilities
             }
 
+            var rounds = 0
             while (continueLoop) {
+                if (++rounds > MAX_MODEL_ROUNDS) {
+                    Log.w(TAG, "Stopping after $MAX_MODEL_ROUNDS model calls in one turn")
+                    completeMessageWithError(
+                        message.messageId,
+                        message.threadId,
+                        "Stopped after $MAX_MODEL_ROUNDS model calls without a final answer.",
+                    )
+                    _status.value = AgentStatus.Idle
+                    break
+                }
                 val request =
                     LlmRequest(
                         model = modelName,
@@ -682,5 +693,6 @@ class AgentOrchestrator
 
         private companion object {
             const val TAG = "AgentOrchestrator"
+            const val MAX_MODEL_ROUNDS = 25
         }
     }

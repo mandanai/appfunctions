@@ -32,6 +32,7 @@ import com.example.appfunctions.agent.llm.configuration.effectiveCredentialRef
 import com.example.appfunctions.agent.llm.core.ConnectionTestResult
 import com.example.appfunctions.agent.llm.core.LlmError
 import com.example.appfunctions.agent.security.BaseUrlValidator
+import com.example.appfunctions.agent.security.TransportPolicy
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -69,7 +70,10 @@ class ManageProviderProfilesUseCase
         private val resolver: ProviderResolver,
         private val providerFactory: LlmProviderFactory,
         private val builtInGeminiKey: BuiltInGeminiKey,
+        private val transportPolicy: TransportPolicy = TransportPolicy(),
     ) {
+        val cleartextAvailable: Boolean get() = transportPolicy.cleartextAvailable
+
         /** Every profile with its current status; emits again when a profile, the active choice or a credential changes. */
         fun observeItems(): Flow<List<ProviderProfileItem>> =
             combine(profiles.profiles, profiles.activeProfile, credentials.versions()) { all, active, _ ->
@@ -142,14 +146,24 @@ class ManageProviderProfilesUseCase
             typedSecret: Secret?,
         ): ConnectionTestOutcome {
             val secret = typedSecret ?: resolver.credentialFor(draft)
-            (ProviderProfileValidator.validate(draft, hasCredential = secret != null) as? ProfileValidation.Invalid)?.let {
+            (
+                ProviderProfileValidator.validate(
+                    draft,
+                    hasCredential = secret != null,
+                    policy = transportPolicy,
+                ) as? ProfileValidation.Invalid
+            )?.let {
                 return ConnectionTestOutcome.Invalid(it.problems)
             }
             val configuration =
                 when (draft.providerType) {
                     LlmProviderName.GEMINI -> ProviderConfiguration.Gemini(draft, requireNotNull(secret))
                     LlmProviderName.OPENAI_COMPATIBLE -> {
-                        val url = BaseUrlValidator.validate(draft.baseUrl.orEmpty()) as BaseUrlValidator.Result.Valid
+                        val url =
+                            BaseUrlValidator.validate(
+                                draft.baseUrl.orEmpty(),
+                                allowCleartext = transportPolicy.cleartextAvailable && draft.allowCleartextHttp,
+                            ) as BaseUrlValidator.Result.Valid
                         ProviderConfiguration.OpenAiCompatible(draft, url.normalizedUrl, secret)
                     }
                 }

@@ -71,6 +71,7 @@ import com.example.appfunctions.agent.llm.core.LlmError
 import com.example.appfunctions.agent.llm.core.LlmProvider
 import com.example.appfunctions.agent.llm.core.LlmRequest
 import com.example.appfunctions.agent.llm.core.LlmResponse
+import com.example.appfunctions.agent.llm.core.NetworkFailureKind
 import com.example.appfunctions.agent.llm.core.ProviderOrigin
 import com.example.appfunctions.agent.llm.core.ReasoningEffort
 import com.example.appfunctions.agent.llm.core.Support
@@ -333,6 +334,63 @@ class AgentOrchestratorTest {
                                 "run geo code address for n1c4ag",
                             ) && it.tools == listOf(tool1, tool2)
                     },
+                )
+            }
+        }
+
+    @Test
+    fun `a failed follow-up request ends the message as failed and never runs the tool again`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "make a note")
+            val thread = createThread(threadId)
+            val fake = FakeLlmProvider()
+            val noteTool = createMockTool(NOTES_PKG, CREATE_NOTE)
+            mockAppFunctions(listOf(noteTool))
+            setupDefaultMocks(threadId, message, thread, llmProvider = fake, stubCapabilities = false)
+            fake.enqueueResponse(geminiTurn("i1", listOf(LlmResponsePart.ToolCall(NOTES_PKG, CREATE_NOTE, mapOf("title" to "x"), "c1"))))
+            fake.enqueueResponse(LlmResponse.Failure(LlmError.Network("Host not found", kind = NetworkFailureKind.DNS)))
+            stubToolExecution()
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            coVerify(exactly = 1) { executeAppFunctionUseCase(any(), any(), any()) }
+            assertEquals(2, fake.requests.size)
+            coVerify {
+                sendMessageUseCase(
+                    threadId = threadId,
+                    role = MessageRole.ASSISTANT,
+                    textContent = "Host not found",
+                    processingStatus = MessageProcessingStatus.FAILED,
+                )
+            }
+            assertEquals(AgentStatus.Idle, agentOrchestrator.status.value)
+        }
+
+    @Test
+    fun `a model that keeps calling tools is stopped after a bounded number of requests`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "loop")
+            val thread = createThread(threadId)
+            val fake = FakeLlmProvider()
+            val noteTool = createMockTool(NOTES_PKG, CREATE_NOTE)
+            mockAppFunctions(listOf(noteTool))
+            setupDefaultMocks(threadId, message, thread, llmProvider = fake, stubCapabilities = false)
+            fake.responseToReturn =
+                geminiTurn("i", listOf(LlmResponsePart.ToolCall(NOTES_PKG, CREATE_NOTE, mapOf("title" to "x"), "c1")))
+            stubToolExecution()
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(25, fake.requests.size)
+            coVerify(exactly = 25) { executeAppFunctionUseCase(any(), any(), any()) }
+            coVerify {
+                sendMessageUseCase(
+                    threadId = threadId,
+                    role = MessageRole.ASSISTANT,
+                    textContent = "Stopped after 25 model calls without a final answer.",
+                    processingStatus = MessageProcessingStatus.FAILED,
                 )
             }
         }

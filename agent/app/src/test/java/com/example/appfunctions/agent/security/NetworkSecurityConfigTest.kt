@@ -22,31 +22,50 @@ import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
 
 class NetworkSecurityConfigTest {
-    private val config: Element =
+    private fun load(path: String): Element =
         DocumentBuilderFactory.newInstance()
             .newDocumentBuilder()
-            .parse(File("src/main/res/xml/network_security_config.xml"))
+            .parse(File(path))
             .documentElement
+
+    private val release = load("src/main/res/xml/network_security_config.xml")
+    private val debug = load("src/debug/res/xml/network_security_config.xml")
 
     private fun Element.children(tag: String): List<Element> =
         (0 until getElementsByTagName(tag).length).map {
             getElementsByTagName(tag).item(it) as Element
         }
 
-    @Test
-    fun `cleartext is permitted for exactly the hosts the validator allows`() {
-        val cleartextDomains =
-            config.children("domain-config")
-                .filter { it.getAttribute("cleartextTrafficPermitted") == "true" }
-                .flatMap { it.children("domain") }
-                .map { it.textContent.trim() }
-                .toSet()
+    private fun Element.cleartextDomains(): Set<String> =
+        children("domain-config")
+            .filter { it.getAttribute("cleartextTrafficPermitted") == "true" }
+            .flatMap { it.children("domain") }
+            .map { it.textContent.trim() }
+            .toSet()
 
-        assertEquals(BaseUrlValidator.CLEARTEXT_HOSTS, cleartextDomains)
+    private fun Element.trustSources(): Set<String> = children("certificates").map { it.getAttribute("src") }.toSet()
+
+    @Test
+    fun `release permits cleartext for no host`() {
+        assertEquals(emptySet<String>(), release.cleartextDomains())
     }
 
     @Test
-    fun `the base configuration forbids cleartext`() {
-        assertEquals("false", config.children("base-config").single().getAttribute("cleartextTrafficPermitted"))
+    fun `debug permits cleartext for exactly the hosts the validator allows`() {
+        assertEquals(BaseUrlValidator.CLEARTEXT_HOSTS, debug.cleartextDomains())
+    }
+
+    @Test
+    fun `both base configurations forbid cleartext`() {
+        listOf(release, debug).forEach {
+            assertEquals("false", it.children("base-config").single().getAttribute("cleartextTrafficPermitted"))
+        }
+    }
+
+    @Test
+    fun `both trust the system and user certificate stores and never disable verification`() {
+        listOf(release, debug).forEach {
+            assertEquals(setOf("system", "user"), it.trustSources())
+        }
     }
 }

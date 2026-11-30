@@ -18,17 +18,23 @@ package com.example.appfunctions.agent.data
 import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.example.appfunctions.agent.llm.configuration.CredentialRef
 import com.example.appfunctions.agent.llm.configuration.CredentialRepository
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.configuration.ProviderProfileJson
+import com.example.appfunctions.agent.llm.configuration.ProviderProfileUpgrade
 import com.example.appfunctions.agent.llm.configuration.Secret
+import com.example.appfunctions.agent.llm.configuration.effectiveCredentialRef
+import com.example.appfunctions.agent.security.TransportPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -46,6 +52,7 @@ class LegacyProviderSettingsMigration
     constructor(
         private val dataStore: DataStore<Preferences>,
         private val credentials: CredentialRepository,
+        private val transportPolicy: TransportPolicy = TransportPolicy(),
     ) {
         private val mutex = Mutex()
 
@@ -56,7 +63,53 @@ class LegacyProviderSettingsMigration
             mutex.withLock {
                 if (done) return
                 val preferences = dataStore.data.first()
-                done = preferences[ProviderProfileKeys.PROFILES] != null || migrate(preferences)
+                val moved = preferences[ProviderProfileKeys.PROFILES] != null || migrate(preferences)
+                if (moved) upgradeProfiles()
+                done = moved
+            }
+        }
+
+        /**
+         * One-time rewrites of stored profiles for rules added after they were saved: keyless profiles
+         * become explicit "no authentication", and loopback http profiles opt in to cleartext where this
+         * build allows it. The cleartext step is retried until a build that allows it has run.
+         */
+        private suspend fun upgradeProfiles() {
+            val preferences = dataStore.data.first()
+            val authDone = preferences[AUTH_UPGRADED] == true
+            val cleartextDone = preferences[CLEARTEXT_UPGRADED] == true
+            val runCleartext = !cleartextDone && transportPolicy.cleartextAvailable
+            if (authDone && !runCleartext) return
+            val json = preferences[ProviderProfileKeys.PROFILES] ?: return
+            val stored =
+                try {
+                    ProviderProfileJson.decodeFromString<List<ProviderProfile>>(json)
+                } catch (e: SerializationException) {
+                    return
+                } catch (e: IllegalArgumentException) {
+                    return
+                }
+            val upgraded =
+                stored.map { profile ->
+                    var result = profile
+                    if (!authDone) {
+                        val hasCredential =
+                            try {
+                                credentials.get(profile.effectiveCredentialRef) != null
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                false
+                            }
+                        result = ProviderProfileUpgrade.withExplicitNoAuth(result, hasCredential)
+                    }
+                    if (runCleartext) result = ProviderProfileUpgrade.withCleartextOptIn(result, transportPolicy)
+                    result
+                }
+            dataStore.edit { edited ->
+                if (upgraded != stored) edited[ProviderProfileKeys.PROFILES] = ProviderProfileJson.encodeToString(upgraded)
+                edited[AUTH_UPGRADED] = true
+                if (runCleartext) edited[CLEARTEXT_UPGRADED] = true
             }
         }
 
@@ -130,5 +183,7 @@ class LegacyProviderSettingsMigration
             val OPENAI_BASE_URL = stringPreferencesKey("openai_base_url")
             val OPENAI_DEFAULT_MODEL = stringPreferencesKey("openai_default_model")
             val SELECTED_PROVIDER = stringPreferencesKey("selected_provider")
+            val AUTH_UPGRADED = booleanPreferencesKey("provider_profiles_auth_upgraded")
+            val CLEARTEXT_UPGRADED = booleanPreferencesKey("provider_profiles_cleartext_upgraded")
         }
     }

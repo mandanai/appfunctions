@@ -17,6 +17,7 @@ package com.example.appfunctions.agent.llm.configuration
 
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.security.BaseUrlValidator
+import com.example.appfunctions.agent.security.TransportPolicy
 
 sealed interface ProfileProblem {
     data object BlankName : ProfileProblem
@@ -43,6 +44,8 @@ sealed interface ProfileProblem {
 
     data class ReservedHeaderName(val name: String) : ProfileProblem
 
+    data class InvalidHeaderValue(val name: String) : ProfileProblem
+
     data class ReservedBodyKey(val key: String) : ProfileProblem
 }
 
@@ -59,6 +62,30 @@ object ProviderProfileValidator {
     /** Header names that carry credentials; their values would be stored unencrypted as custom headers. */
     val AUTH_LIKE_HEADERS: Set<String> =
         setOf("authorization", "proxy-authorization", "api-key", "x-api-key", "x-goog-api-key", "cookie", "set-cookie")
+
+    /** Headers that govern framing, routing and connection handling; a custom value could corrupt or redirect the request. */
+    val TRANSPORT_HEADERS: Set<String> =
+        setOf(
+            "host",
+            "content-length",
+            "content-type",
+            "transfer-encoding",
+            "connection",
+            "keep-alive",
+            "te",
+            "trailer",
+            "upgrade",
+            "expect",
+            "accept-encoding",
+        )
+
+    fun isValidHeaderName(name: String): Boolean = HEADER_TOKEN.matches(name)
+
+    fun isTransportHeader(name: String): Boolean = name.lowercase().let { it in TRANSPORT_HEADERS || it.startsWith("proxy-") }
+
+    /** Whether [value] is safe to send: no line breaks, NUL or other control characters (tab is allowed), and not huge. */
+    fun isValidHeaderValue(value: String): Boolean =
+        value.length <= MAX_HEADER_VALUE_LENGTH && value.none { it != '\t' && (it.isISOControl() || it == '\u007f') }
 
     /** Body keys the request builder sets itself; extensions may not override them. */
     val RESERVED_BODY_KEYS: Set<String> =
@@ -87,6 +114,7 @@ object ProviderProfileValidator {
         profile: ProviderProfile,
         hasCredential: Boolean,
         otherProfileNames: Collection<String> = emptyList(),
+        policy: TransportPolicy = TransportPolicy(),
     ): ProfileValidation {
         val problems = mutableListOf<ProfileProblem>()
         val name = profile.displayName.trim()
@@ -98,7 +126,7 @@ object ProviderProfileValidator {
 
         when (profile.providerType) {
             LlmProviderName.GEMINI -> if (!hasCredential) problems += ProfileProblem.MissingCredential
-            LlmProviderName.OPENAI_COMPATIBLE -> validateOpenAiCompatible(profile, hasCredential, problems)
+            LlmProviderName.OPENAI_COMPATIBLE -> validateOpenAiCompatible(profile, hasCredential, policy, problems)
         }
 
         profile.temperature?.let { if (it.isNaN() || it < 0.0 || it > MAX_TEMPERATURE) problems += ProfileProblem.TemperatureOutOfRange }
@@ -122,34 +150,46 @@ object ProviderProfileValidator {
     private fun validateOpenAiCompatible(
         profile: ProviderProfile,
         hasCredential: Boolean,
+        policy: TransportPolicy,
         problems: MutableList<ProfileProblem>,
     ) {
-        when (val url = BaseUrlValidator.validate(profile.baseUrl.orEmpty())) {
+        val allowCleartext = policy.cleartextAvailable && profile.allowCleartextHttp
+        when (val url = BaseUrlValidator.validate(profile.baseUrl.orEmpty(), allowCleartext)) {
             is BaseUrlValidator.Result.Invalid -> problems += ProfileProblem.BaseUrl(url.problem)
-            is BaseUrlValidator.Result.Valid ->
-                if (url.host == ProviderProfile.OPENAI_HOST && !hasCredential) problems += ProfileProblem.MissingCredential
+            is BaseUrlValidator.Result.Valid -> Unit
         }
+        if (profile.authHeader != AuthHeader.None && !hasCredential) problems += ProfileProblem.MissingCredential
     }
 
     private fun validateHeaders(
         profile: ProviderProfile,
         problems: MutableList<ProfileProblem>,
     ) {
-        profile.customHeaders.keys.forEach { name ->
+        profile.customHeaders.forEach { (name, value) ->
             when {
                 !HEADER_TOKEN.matches(name) -> problems += ProfileProblem.InvalidHeaderName(name)
-                name.lowercase() in AUTH_LIKE_HEADERS -> problems += ProfileProblem.ReservedHeaderName(name)
+                name.lowercase() in AUTH_LIKE_HEADERS || isTransportHeader(name) -> problems += ProfileProblem.ReservedHeaderName(name)
+            }
+            if (!isValidHeaderValue(value)) problems += ProfileProblem.InvalidHeaderValue(name)
+        }
+        val authName =
+            when (val auth = profile.authHeader) {
+                is AuthHeader.Named -> auth.headerName
+                is AuthHeader.Custom -> auth.headerName
+                AuthHeader.Bearer, AuthHeader.None -> null
+            }
+        if (authName != null) {
+            when {
+                !HEADER_TOKEN.matches(authName) -> problems += ProfileProblem.InvalidHeaderName(authName)
+                isTransportHeader(authName) || profile.customHeaders.keys.any { it.equals(authName, ignoreCase = true) } ->
+                    problems += ProfileProblem.ReservedHeaderName(authName)
             }
         }
-        val authHeader = profile.authHeader
-        if (authHeader is AuthHeader.Named) {
-            val name = authHeader.headerName
-            when {
-                !HEADER_TOKEN.matches(name) -> problems += ProfileProblem.InvalidHeaderName(name)
-                profile.customHeaders.keys.any { it.equals(name, ignoreCase = true) } -> problems += ProfileProblem.ReservedHeaderName(name)
-            }
+        (profile.authHeader as? AuthHeader.Custom)?.let { custom ->
+            if (!isValidHeaderValue(custom.valuePrefix)) problems += ProfileProblem.InvalidHeaderValue(custom.headerName)
         }
     }
 
     private const val MAX_TEMPERATURE = 2.0
+    private const val MAX_HEADER_VALUE_LENGTH = 8 * 1024
 }

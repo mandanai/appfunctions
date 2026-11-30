@@ -18,6 +18,7 @@ package com.example.appfunctions.agent.domain.providers
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.domain.FakeLlmProvider
 import com.example.appfunctions.agent.domain.LlmProviderFactory
+import com.example.appfunctions.agent.llm.configuration.AuthHeader
 import com.example.appfunctions.agent.llm.configuration.BuiltInGeminiKey
 import com.example.appfunctions.agent.llm.configuration.CredentialRef
 import com.example.appfunctions.agent.llm.configuration.DefaultProviderResolver
@@ -29,6 +30,7 @@ import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.configuration.Secret
 import com.example.appfunctions.agent.llm.core.ConnectionTestResult
 import com.example.appfunctions.agent.llm.core.LlmError
+import com.example.appfunctions.agent.security.TransportPolicy
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
@@ -55,10 +57,21 @@ class ManageProviderProfilesUseCaseTest {
             displayName = "Local",
             providerType = LlmProviderName.OPENAI_COMPATIBLE,
             baseUrl = "http://localhost:11434/v1/",
+            authHeader = AuthHeader.None,
+            allowCleartextHttp = true,
         )
 
+    private val devPolicy = TransportPolicy(cleartextAvailable = true)
+
     private fun useCase(builtIn: BuiltInGeminiKey = BuiltInGeminiKey(null)) =
-        ManageProviderProfilesUseCase(profiles, credentials, DefaultProviderResolver(profiles, credentials, builtIn), factory, builtIn)
+        ManageProviderProfilesUseCase(
+            profiles,
+            credentials,
+            DefaultProviderResolver(profiles, credentials, builtIn, devPolicy),
+            factory,
+            builtIn,
+            devPolicy,
+        )
 
     @Test
     fun newDraft_isAnUnsavedProfileWithAFreshIdAndAUniqueName() =

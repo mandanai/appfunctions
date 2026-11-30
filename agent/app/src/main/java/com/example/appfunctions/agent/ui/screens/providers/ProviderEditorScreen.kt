@@ -203,10 +203,20 @@ private fun EditorSections(
             KeyboardType.Uri,
         )
     }
+    if (openAi && state.cleartextAvailable) {
+        SwitchRow(R.string.provider_allow_cleartext, R.string.provider_allow_cleartext_description, form.allowCleartextHttp) {
+            update { copy(allowCleartextHttp = it) }
+        }
+    }
     EditorTextField(form.modelId, { update { copy(modelId = it) } }, R.string.provider_field_model)
 
+    val sendsCredential = !openAi || form.authStyle != AuthStyle.NONE
     SectionTitle(R.string.provider_section_credential)
-    CredentialSection(state, requiredKey = !openAi, errors = errors.of(ProblemTarget.CREDENTIAL), actions = actions)
+    if (sendsCredential) {
+        CredentialSection(state, requiredKey = true, errors = errors.of(ProblemTarget.CREDENTIAL), actions = actions)
+    } else {
+        StatusText(R.string.provider_auth_none_description)
+    }
     if (openAi) {
         OptionDropdown(
             label = stringResource(R.string.provider_auth_style),
@@ -215,13 +225,16 @@ private fun EditorSections(
             labelOf = { stringResource(it.labelRes()) },
             onSelected = { update { copy(authStyle = it) } },
         )
-        if (form.authStyle == AuthStyle.NAMED_HEADER) {
+        if (form.authStyle == AuthStyle.NAMED_HEADER || form.authStyle == AuthStyle.CUSTOM_HEADER) {
             EditorTextField(
                 form.authHeaderName,
                 { update { copy(authHeaderName = it) } },
                 R.string.provider_auth_header_name,
                 errors.of(ProblemTarget.AUTH_HEADER),
             )
+        }
+        if (form.authStyle == AuthStyle.CUSTOM_HEADER) {
+            EditorTextField(form.authValuePrefix, { update { copy(authValuePrefix = it) } }, R.string.provider_auth_value_prefix)
         }
         GenerationSection(form, errors, ::update)
     }
@@ -234,6 +247,9 @@ private fun EditorSections(
         update { copy(toolCallingEnabled = it) }
     }
     if (openAi && form.toolCallingEnabled) {
+        SwitchRow(R.string.provider_send_tool_choice, R.string.provider_send_tool_choice_description, form.sendToolChoice) {
+            update { copy(sendToolChoice = it) }
+        }
         OptionDropdown(
             label = stringResource(R.string.provider_parallel_tool_calls),
             selected = form.parallelToolCalls,
@@ -606,6 +622,7 @@ private fun ProfileProblem.target(form: ProviderForm): ProblemTarget =
         ProfileProblem.NonPositiveTimeout, ProfileProblem.RequestTimeoutBelowReadTimeout -> ProblemTarget.TIMEOUTS
         is ProfileProblem.InvalidHeaderName -> headerTarget(name, form)
         is ProfileProblem.ReservedHeaderName -> headerTarget(name, form)
+        is ProfileProblem.InvalidHeaderValue -> headerTarget(name, form)
         is ProfileProblem.ReservedBodyKey -> ProblemTarget.EXTRA_BODY
     }
 
@@ -613,7 +630,7 @@ private fun headerTarget(
     name: String,
     form: ProviderForm,
 ): ProblemTarget =
-    if (form.authStyle == AuthStyle.NAMED_HEADER && name == form.authHeaderName.trim()) {
+    if ((form.authStyle == AuthStyle.NAMED_HEADER || form.authStyle == AuthStyle.CUSTOM_HEADER) && name == form.authHeaderName.trim()) {
         ProblemTarget.AUTH_HEADER
     } else {
         ProblemTarget.CUSTOM_HEADERS
@@ -634,6 +651,7 @@ private fun ProfileProblem.message(): String =
         ProfileProblem.RequestTimeoutBelowReadTimeout -> stringResource(R.string.provider_problem_timeout_order)
         is ProfileProblem.InvalidHeaderName -> stringResource(R.string.provider_problem_header_name, name)
         is ProfileProblem.ReservedHeaderName -> stringResource(R.string.provider_problem_header_reserved, name)
+        is ProfileProblem.InvalidHeaderValue -> stringResource(R.string.provider_problem_header_value, name)
         is ProfileProblem.ReservedBodyKey -> stringResource(R.string.provider_problem_body_reserved, key)
     }
 
@@ -646,6 +664,7 @@ private fun BaseUrlValidator.Problem.messageRes(): Int =
         BaseUrlValidator.Problem.MISSING_HOST -> R.string.provider_problem_url_host
         BaseUrlValidator.Problem.HAS_USER_INFO -> R.string.provider_problem_url_user_info
         BaseUrlValidator.Problem.CLEARTEXT_NOT_ALLOWED -> R.string.provider_problem_url_cleartext
+        BaseUrlValidator.Problem.CLEARTEXT_REQUIRES_DEV_MODE -> R.string.provider_problem_url_cleartext_dev
     }
 
 @StringRes
@@ -653,6 +672,8 @@ private fun AuthStyle.labelRes(): Int =
     when (this) {
         AuthStyle.BEARER -> R.string.provider_auth_bearer
         AuthStyle.NAMED_HEADER -> R.string.provider_auth_named_header
+        AuthStyle.CUSTOM_HEADER -> R.string.provider_auth_custom_header
+        AuthStyle.NONE -> R.string.provider_auth_none
     }
 
 @StringRes

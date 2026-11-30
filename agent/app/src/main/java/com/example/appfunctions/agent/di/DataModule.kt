@@ -21,6 +21,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.room.Room
+import com.example.appfunctions.agent.BuildConfig
 import com.example.appfunctions.agent.data.AndroidLiveAudioSession
 import com.example.appfunctions.agent.data.AppInteractionSessionRepository
 import com.example.appfunctions.agent.data.ChatRepository
@@ -54,6 +55,7 @@ import com.example.appfunctions.agent.llm.configuration.CredentialRepository
 import com.example.appfunctions.agent.llm.configuration.DefaultProviderResolver
 import com.example.appfunctions.agent.llm.configuration.ProviderProfileRepository
 import com.example.appfunctions.agent.llm.configuration.ProviderResolver
+import com.example.appfunctions.agent.security.TransportPolicy
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -67,7 +69,13 @@ import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.json.Json
+import javax.inject.Qualifier
 import javax.inject.Singleton
+
+/** The HTTP client for OpenAI-compatible servers, as opposed to the shared one. */
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class OpenAiHttpClient
 
 val Context.settingsDataStore: DataStore<Preferences> by
     preferencesDataStore(name = "settings")
@@ -192,6 +200,33 @@ abstract class DataModule {
                 install(WebSockets) { pingIntervalMillis = WEBSOCKET_PING_INTERVAL_MS }
             }
         }
+
+        /**
+         * The client for OpenAI-compatible servers. Redirects are never followed (a server could send
+         * the request, and its credential, somewhere else) and OkHttp's own connection retry is off, so
+         * the provider's bounded retry is the only one.
+         */
+        @Provides
+        @Singleton
+        @OpenAiHttpClient
+        fun provideOpenAiHttpClient(): HttpClient {
+            return HttpClient(OkHttp) {
+                followRedirects = false
+                expectSuccess = false
+                install(HttpTimeout)
+                engine {
+                    config {
+                        followRedirects(false)
+                        followSslRedirects(false)
+                        retryOnConnectionFailure(false)
+                    }
+                }
+            }
+        }
+
+        @Provides
+        @Singleton
+        fun provideTransportPolicy(): TransportPolicy = TransportPolicy(cleartextAvailable = BuildConfig.DEBUG)
 
         @Provides
         @Singleton

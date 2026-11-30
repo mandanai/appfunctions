@@ -20,10 +20,18 @@ import java.net.URISyntaxException
 
 /** Validates the base URL of an OpenAI-compatible server before any request or credential is sent to it. */
 object BaseUrlValidator {
-    /** Hosts reachable over plain HTTP; mirrors `res/xml/network_security_config.xml`. */
+    /** Hosts reachable over plain HTTP in builds that allow it; mirrors `src/debug/res/xml/network_security_config.xml`. */
     val CLEARTEXT_HOSTS: Set<String> = setOf("localhost", "127.0.0.1", "10.0.2.2")
 
-    enum class Problem { BLANK, MALFORMED, UNSUPPORTED_SCHEME, MISSING_HOST, HAS_USER_INFO, CLEARTEXT_NOT_ALLOWED }
+    enum class Problem {
+        BLANK,
+        MALFORMED,
+        UNSUPPORTED_SCHEME,
+        MISSING_HOST,
+        HAS_USER_INFO,
+        CLEARTEXT_NOT_ALLOWED,
+        CLEARTEXT_REQUIRES_DEV_MODE,
+    }
 
     sealed interface Result {
         data class Valid(val normalizedUrl: String, val host: String) : Result
@@ -31,7 +39,11 @@ object BaseUrlValidator {
         data class Invalid(val problem: Problem) : Result
     }
 
-    fun validate(input: String): Result {
+    /** [allowCleartext] is true only when the build permits cleartext and the profile explicitly asks for it. */
+    fun validate(
+        input: String,
+        allowCleartext: Boolean = false,
+    ): Result {
         val trimmed = input.trim()
         if (trimmed.isEmpty()) return Result.Invalid(Problem.BLANK)
         val uri =
@@ -45,7 +57,10 @@ object BaseUrlValidator {
         val host = uri.host?.lowercase() ?: return Result.Invalid(Problem.MISSING_HOST)
         if (uri.userInfo != null) return Result.Invalid(Problem.HAS_USER_INFO)
         if (uri.query != null || uri.fragment != null) return Result.Invalid(Problem.MALFORMED)
-        if (scheme == "http" && host !in CLEARTEXT_HOSTS) return Result.Invalid(Problem.CLEARTEXT_NOT_ALLOWED)
+        if (scheme == "http") {
+            if (host !in CLEARTEXT_HOSTS) return Result.Invalid(Problem.CLEARTEXT_NOT_ALLOWED)
+            if (!allowCleartext) return Result.Invalid(Problem.CLEARTEXT_REQUIRES_DEV_MODE)
+        }
         val port = if (uri.port == -1) "" else ":${uri.port}"
         return Result.Valid(normalizedUrl = "$scheme://$host$port${uri.rawPath.orEmpty().trimEnd('/')}", host = host)
     }
