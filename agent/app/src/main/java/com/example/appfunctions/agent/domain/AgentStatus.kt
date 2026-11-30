@@ -37,4 +37,7 @@ sealed class AgentStatus {
     ) : AgentStatus()
 
     data class InvokingTool(val functionId: String, val packageName: String) : AgentStatus()
+
+    /** A call needs the person's approval before it runs. */
+    data class AwaitingConfirmation(val functionId: String, val packageName: String) : AgentStatus()
 }

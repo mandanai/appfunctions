@@ -28,6 +28,7 @@ import com.example.appfunctions.agent.domain.tools.ToolBudget
 import com.example.appfunctions.agent.domain.tools.ToolExposureMode
 import com.example.appfunctions.agent.domain.tools.ToolExposureSettings
 import com.example.appfunctions.agent.domain.tools.ToolInspection
+import com.example.appfunctions.agent.domain.tools.ToolPolicy
 import com.example.appfunctions.agent.domain.tools.ToolRef
 import com.example.appfunctions.agent.domain.tools.ToolUsage
 
@@ -54,6 +55,8 @@ private val send =
         declarationJson = SEND_JSON,
         sizeChars = 412,
         strict = StrictStatus.Eligible,
+        policy = ToolPolicy(requiresConfirmation = true, idempotencyKeyParameter = "clientRequestId"),
+        keyParameters = listOf("recipient", "clientRequestId"),
     )
 private val search =
     InspectedFunction(
@@ -148,6 +151,7 @@ private fun Screen(
         onAllowlistOnlyChange = {},
         onPackageAllowedChange = { _, _ -> },
         onFunctionOfferedChange = { _, _ -> },
+        onPolicyChange = { _, _ -> },
         onProfileSelected = {},
         onToggleExpanded = {},
         onRefresh = {},

@@ -52,6 +52,8 @@ data class InspectedFunction(
     val sizeChars: Int? = null,
     val warnings: List<String> = emptyList(),
     val strict: StrictStatus = StrictStatus.NotRequested,
+    val policy: ToolPolicy = ToolPolicy.DEFAULT,
+    val keyParameters: List<String> = emptyList(),
 )
 
 data class InspectedApp(

@@ -387,6 +387,35 @@ class OpenAiCompatibleProviderTest {
         }
 
     @Test
+    fun `earlier exchanges are left out of a request over the context limit and the model is told`() =
+        runTest {
+            val conversation =
+                listOf(
+                    ConversationItem.UserMessage("old question ".repeat(20)),
+                    ConversationItem.AssistantTurn(listOf(AssistantPart.Text("old answer ".repeat(20)))),
+                    ConversationItem.UserMessage("new question"),
+                )
+            provider { json(textCompletion) }.chat(request(conversation = conversation).copy(maxContextChars = 200))
+
+            val messages = body()["messages"]!!.jsonArray
+            assertEquals(2, messages.size)
+            assertEquals("new question", messages[1].jsonObject["content"]!!.jsonPrimitive.content)
+            assertTrue(messages[0].jsonObject["content"]!!.jsonPrimitive.content.contains("left out to fit the context limit"))
+        }
+
+    @Test
+    fun `a request whose current exchange alone is over the limit is refused without being sent`() =
+        runTest {
+            val response =
+                provider { json(textCompletion) }.chat(
+                    request(conversation = listOf(ConversationItem.UserMessage("x".repeat(500)))).copy(maxContextChars = 100),
+                )
+
+            assertTrue((response as LlmResponse.Failure).error is LlmError.InvalidRequest)
+            assertEquals(0, captured.size)
+        }
+
+    @Test
     fun `system prompt and user message are sent as messages`() =
         runTest {
             provider { json(textCompletion) }.chat(request())

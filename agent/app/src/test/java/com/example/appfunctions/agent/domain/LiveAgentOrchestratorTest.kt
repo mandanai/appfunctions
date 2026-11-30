@@ -25,6 +25,8 @@ import androidx.appfunctions.metadata.AppFunctionPackageMetadata
 import androidx.appfunctions.metadata.AppFunctionParameterMetadata
 import androidx.appfunctions.metadata.AppFunctionResponseMetadata
 import androidx.appfunctions.metadata.AppFunctionStringTypeMetadata
+import com.example.appfunctions.agent.data.FakeResultImageReader
+import com.example.appfunctions.agent.data.FakeToolExecutionJournal
 import com.example.appfunctions.agent.data.LlmModel
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.db.entities.MessageAttachment
@@ -36,10 +38,17 @@ import com.example.appfunctions.agent.domain.appfunction.ExecuteAppFunctionResul
 import com.example.appfunctions.agent.domain.appfunction.ExecuteAppFunctionUseCase
 import com.example.appfunctions.agent.domain.appfunction.GetAppFunctionsParams
 import com.example.appfunctions.agent.domain.appfunction.GetAppFunctionsUseCase
+import com.example.appfunctions.agent.domain.appfunction.LoadResultImagesUseCase
 import com.example.appfunctions.agent.domain.appfunction.ResolveRemoteFileToLocalUriUseCase
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
+import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
+import com.example.appfunctions.agent.domain.execution.AgentLoopLimitsProvider
+import com.example.appfunctions.agent.domain.execution.ToolCallExecutor
+import com.example.appfunctions.agent.domain.execution.ToolFailureReason
 import com.example.appfunctions.agent.domain.pendingintent.LaunchPendingIntentUseCase
+import com.example.appfunctions.agent.domain.tools.ToolPolicy
+import com.example.appfunctions.agent.domain.tools.ToolRef
 import com.example.appfunctions.agent.domain.tools.buildToolSetUseCase
 import com.example.appfunctions.agent.llm.configuration.BuiltInGeminiKey
 import com.example.appfunctions.agent.llm.configuration.CredentialRef
@@ -48,6 +57,7 @@ import com.example.appfunctions.agent.llm.configuration.FakeCredentialRepository
 import com.example.appfunctions.agent.llm.configuration.FakeProviderProfileRepository
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.configuration.Secret
+import com.example.appfunctions.agent.llm.core.ToolOutcome
 import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveVoice
 import com.example.appfunctions.agent.ui.screens.agentdemo.FakeSettingsRepository
 import io.mockk.coEvery
@@ -146,9 +156,16 @@ class LiveAgentOrchestratorTest {
             providerResolver = DefaultProviderResolver(FakeProviderProfileRepository(), credentials, BuiltInGeminiKey(null)),
             getAppFunctionsUseCase = getAppFunctionsUseCase,
             buildToolSetUseCase = buildToolSetUseCase(),
-            resolveRemoteFileToLocalUriUseCase = resolveRemoteFileToLocalUriUseCase,
-            convertInputToAppFunctionDataUseCase = convertInputToAppFunctionDataUseCase,
-            executeAppFunctionUseCase = executeAppFunctionUseCase,
+            toolCallExecutor =
+                ToolCallExecutor(
+                    resolveRemoteFileToLocalUriUseCase = resolveRemoteFileToLocalUriUseCase,
+                    convertInputToAppFunctionDataUseCase = convertInputToAppFunctionDataUseCase,
+                    executeAppFunctionUseCase = executeAppFunctionUseCase,
+                    loadResultImagesUseCase = LoadResultImagesUseCase(FakeResultImageReader()),
+                    buildToolSetUseCase = buildToolSetUseCase(),
+                    toolExecutionJournal = FakeToolExecutionJournal(),
+                ),
+            loopLimitsProvider = AgentLoopLimitsProvider { AgentLoopLimits() },
             launchPendingIntentUseCase = launchPendingIntentUseCase,
             sendMessageUseCase = sendMessageUseCase,
             audioSessionFactory = LiveAudioSessionFactory { config -> currentAudioFactory(config) },
@@ -737,8 +754,40 @@ class LiveAgentOrchestratorTest {
                 fakeSession.sentToolOutputs
                     .single()[1]
                     .result
-                    .contains("\"status\":\"launched\""),
+                    .contains("not completed yet"),
             )
+        }
+
+    @Test
+    fun `ToolCallRequest does not run a call that needs the person's approval, and says so`() =
+        runTest {
+            val orchestrator = createOrchestrator()
+            val pkg = AppFunctionPackageMetadata(packageName = "com.example.chat", components = AppFunctionComponentsMetadata())
+            val sendTool = createSampleTool(pkg, "send")
+            every { getAppFunctionsUseCase(any()) } returns flowOf(mapOf(pkg to listOf(sendTool)))
+            settingsRepository.setToolPolicy(ToolRef("com.example.chat", "send"), ToolPolicy(requiresConfirmation = true))
+            val call = LlmResponsePart.ToolCall("com.example.chat", "send", emptyMap(), "call-1")
+
+            val mockAudio =
+                mockk<LiveAudioSession>(relaxed = true).apply { every { listenToRecording() } returns emptyFlow() }
+            currentAudioFactory = { mockAudio }
+            val eventChannel = Channel<LiveLlmEvent>(Channel.UNLIMITED)
+            val fakeSession =
+                stubLiveConnection(events = eventChannel.receiveAsFlow(), onToolResponses = { eventChannel.close() })
+
+            val job =
+                launch(UnconfinedTestDispatcher(testScheduler)) {
+                    orchestrator.runSession("thread-1", targetPackageName = "com.example.chat").toList(mutableListOf())
+                }
+            runCurrent()
+            eventChannel.trySend(LiveLlmEvent.ToolCallRequest(listOf(call)))
+            advanceUntilIdle()
+            job.join()
+
+            coVerify(exactly = 0) { executeAppFunctionUseCase(any(), any(), any()) }
+            val output = fakeSession.sentToolOutputs.single().single()
+            assertEquals(ToolOutcome.NOT_EXECUTED, output.status)
+            assertEquals(ToolFailureReason.CONFIRMATION_UNAVAILABLE, output.reason)
         }
 
     @Test

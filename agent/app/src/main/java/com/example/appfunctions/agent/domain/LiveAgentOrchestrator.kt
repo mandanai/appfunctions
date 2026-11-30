@@ -16,30 +16,32 @@
 package com.example.appfunctions.agent.domain
 
 import android.Manifest
+import android.app.PendingIntent
 import android.util.Log
 import androidx.annotation.RequiresPermission
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.SettingsRepository
 import com.example.appfunctions.agent.data.currentExposurePolicy
-import com.example.appfunctions.agent.data.db.entities.MessageAttachment
 import com.example.appfunctions.agent.data.db.entities.MessageProcessingStatus
 import com.example.appfunctions.agent.data.db.entities.MessageRole
 import com.example.appfunctions.agent.data.db.entities.ThreadEntity
-import com.example.appfunctions.agent.domain.appfunction.AppFunctionExceptionFormatter
-import com.example.appfunctions.agent.domain.appfunction.ConvertInputToAppFunctionDataUseCase
-import com.example.appfunctions.agent.domain.appfunction.ExecuteAppFunctionResult
-import com.example.appfunctions.agent.domain.appfunction.ExecuteAppFunctionUseCase
 import com.example.appfunctions.agent.domain.appfunction.GetAppFunctionsParams
 import com.example.appfunctions.agent.domain.appfunction.GetAppFunctionsUseCase
-import com.example.appfunctions.agent.domain.appfunction.ResolveRemoteFileToLocalUriUseCase
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
+import com.example.appfunctions.agent.domain.execution.ActiveTools
+import com.example.appfunctions.agent.domain.execution.AgentLoopLimitsProvider
+import com.example.appfunctions.agent.domain.execution.ToolCallExecutor
+import com.example.appfunctions.agent.domain.execution.ToolExecutionContext
+import com.example.appfunctions.agent.domain.execution.ToolFailureReason
+import com.example.appfunctions.agent.domain.execution.ToolResultEnvelope
+import com.example.appfunctions.agent.domain.execution.TurnLedger
 import com.example.appfunctions.agent.domain.pendingintent.LaunchPendingIntentUseCase
 import com.example.appfunctions.agent.domain.tools.BuildToolSetUseCase
 import com.example.appfunctions.agent.domain.tools.ToolBudget
 import com.example.appfunctions.agent.domain.tools.ToolNamingPolicy
+import com.example.appfunctions.agent.domain.tools.ToolPolicyResolver
 import com.example.appfunctions.agent.domain.tools.ToolPriority
-import com.example.appfunctions.agent.domain.tools.ToolRef
 import com.example.appfunctions.agent.domain.tools.ToolSet
 import com.example.appfunctions.agent.domain.tools.ToolSetOptions
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
@@ -47,6 +49,7 @@ import com.example.appfunctions.agent.llm.configuration.ProviderResolution
 import com.example.appfunctions.agent.llm.configuration.ProviderResolver
 import com.example.appfunctions.agent.llm.configuration.ToolCallingSettings
 import com.example.appfunctions.agent.llm.configuration.failureMessage
+import com.example.appfunctions.agent.llm.core.ToolOutcome
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
@@ -84,9 +87,8 @@ class LiveAgentOrchestrator
         private val providerResolver: ProviderResolver,
         private val getAppFunctionsUseCase: GetAppFunctionsUseCase,
         private val buildToolSetUseCase: BuildToolSetUseCase,
-        private val resolveRemoteFileToLocalUriUseCase: ResolveRemoteFileToLocalUriUseCase,
-        private val convertInputToAppFunctionDataUseCase: ConvertInputToAppFunctionDataUseCase,
-        private val executeAppFunctionUseCase: ExecuteAppFunctionUseCase,
+        private val toolCallExecutor: ToolCallExecutor,
+        private val loopLimitsProvider: AgentLoopLimitsProvider,
         private val launchPendingIntentUseCase: LaunchPendingIntentUseCase,
         private val sendMessageUseCase: SendMessageUseCase,
         private val audioSessionFactory: LiveAudioSessionFactory,
@@ -413,190 +415,95 @@ class LiveAgentOrchestrator
             }
         }
 
+        /**
+         * Runs the calls of one tool-call event the way the chat does, with one difference: a call that needs the
+         * person's approval is not run, because a voice session has no place to ask. A pending intent is opened
+         * at once and the session carries on.
+         */
         private suspend fun executeLiveToolCalls(
             statusSink: suspend (LiveAgentStatus) -> Unit,
             threadId: String,
             toolCalls: List<LlmResponsePart.ToolCall>,
             toolSet: ToolSet,
         ): List<ToolOutput> {
-            val outputs = mutableListOf<ToolOutput>()
-            val capturedAttachments = mutableListOf<MessageAttachment>()
             try {
-                for (toolCall in toolCalls) {
-                    statusSink(
-                        LiveAgentStatus.InvokingTool(toolCall.functionId, toolCall.packageName),
+                val limits = loopLimitsProvider.current()
+                val batch =
+                    toolCallExecutor.execute(
+                        toolCalls,
+                        ToolExecutionContext(
+                            threadId = threadId,
+                            activeTools = ActiveTools(toolSet, ToolSetOptions()),
+                            progressiveToolDisclosure = false,
+                            limits = limits,
+                            ledger = TurnLedger(limits),
+                            policies = ToolPolicyResolver(settingsRepository.toolPolicies.first()),
+                            stopsAfterPendingIntent = false,
+                            onInvokingTool = { functionId, packageName ->
+                                statusSink(LiveAgentStatus.InvokingTool(functionId, packageName))
+                            },
+                        ),
                     )
-                    val matchingTool =
-                        toolSet.registry.declarationFor(ToolRef(toolCall.packageName, toolCall.functionId))?.source
-                    if (matchingTool == null) {
-                        outputs.add(
-                            ToolOutput(
-                                functionId = toolCall.functionId,
-                                callId = toolCall.callId,
-                                result = "Tool not found: ${toolCall.functionId}",
-                            ),
-                        )
-                        continue
-                    }
-
-                    val inputs = toolCall.arguments.filterNotNullValues()
-                    val convertedLocalFileInput =
-                        try {
-                            resolveRemoteFileToLocalUriUseCase(
-                                parameters = matchingTool.parameters,
-                                components = matchingTool.components,
-                                inputs = inputs,
-                            )
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            outputs.add(
-                                ToolOutput(
-                                    functionId = toolCall.functionId,
-                                    callId = toolCall.callId,
-                                    result =
-                                        "Failed to convert arguments for ${toolCall.functionId}\n $e",
-                                ),
-                            )
-                            continue
-                        }
-                    val appFunctionDataResult =
-                        convertInputToAppFunctionDataUseCase(
-                            parameters = matchingTool.parameters,
-                            components = matchingTool.components,
-                            inputs = convertedLocalFileInput,
-                        )
-                    if (appFunctionDataResult.isFailure) {
-                        val exception = appFunctionDataResult.exceptionOrNull()
-                        if (exception is CancellationException) {
-                            throw exception
-                        }
-                        outputs.add(
-                            ToolOutput(
-                                functionId = toolCall.functionId,
-                                callId = toolCall.callId,
-                                result =
-                                    "Failed to convert arguments for ${toolCall.functionId}\n $exception",
-                            ),
-                        )
-                        continue
-                    }
-
-                    when (
-                        val executionResult =
-                            executeAppFunctionUseCase(
-                                function = matchingTool,
-                                parameters = appFunctionDataResult.getOrThrow(),
-                                threadId = threadId,
-                            )
-                    ) {
-                        is ExecuteAppFunctionResult.Data -> {
-                            outputs.add(
-                                ToolOutput(
-                                    functionId = toolCall.functionId,
-                                    callId = toolCall.callId,
-                                    result = executionResult.formattedJson,
-                                ),
-                            )
-                            val attachment = executionResult.toAttachment()
-                            if (attachment != null) {
-                                capturedAttachments.add(attachment)
-                            }
-                        }
-
-                        is ExecuteAppFunctionResult.ToolsDiscovered -> {
-                            outputs.add(
-                                ToolOutput(
-                                    functionId = toolCall.functionId,
-                                    callId = toolCall.callId,
-                                    result = executionResult.formattedJson,
-                                ),
-                            )
-                        }
-
-                        is ExecuteAppFunctionResult.PendingIntentAction -> {
-                            val shortName = toolCall.functionId.toShortFunctionName()
-                            val launchResult =
-                                launchPendingIntentUseCase(executionResult.pendingIntent)
-                            if (launchResult.isSuccess) {
-                                sendMessageUseCase(
-                                    threadId = threadId,
-                                    role = MessageRole.ASSISTANT,
-                                    textContent =
-                                        "Launched $shortName (${toolCall.packageName})",
-                                    processingStatus = MessageProcessingStatus.PROCESSED,
-                                )
-                                outputs.add(
-                                    ToolOutput(
-                                        functionId = toolCall.functionId,
-                                        callId = toolCall.callId,
-                                        result = PENDING_INTENT_LAUNCHED_RESULT,
-                                    ),
-                                )
-                            } else {
-                                val reason =
-                                    launchResult.exceptionOrNull()?.message
-                                        ?: "PendingIntent canceled"
-                                sendMessageUseCase(
-                                    threadId = threadId,
-                                    role = MessageRole.ASSISTANT,
-                                    textContent =
-                                        "Failed to launch $shortName (${toolCall.packageName}): $reason",
-                                    processingStatus = MessageProcessingStatus.FAILED,
-                                )
-                                outputs.add(
-                                    ToolOutput(
-                                        functionId = toolCall.functionId,
-                                        callId = toolCall.callId,
-                                        result =
-                                            "Tool execution failed for ${toolCall.functionId}: $reason",
-                                    ),
-                                )
-                            }
-                        }
-
-                        is ExecuteAppFunctionResult.Error -> {
-                            val exception = executionResult.exception
-                            if (exception is CancellationException) {
-                                throw exception
-                            }
-                            val appFunctionException =
-                                AppFunctionExceptionFormatter.getAppFunctionException(exception)
-                            val errorResult =
-                                if (appFunctionException != null) {
-                                    AppFunctionExceptionFormatter.format(
-                                        appFunctionException,
-                                        toolCall.functionId,
-                                    )
-                                } else {
-                                    "Tool execution failed for ${toolCall.functionId}: ${exception.message}"
-                                }
-                            outputs.add(
-                                ToolOutput(
-                                    functionId = toolCall.functionId,
-                                    callId = toolCall.callId,
-                                    result = errorResult,
-                                ),
-                            )
-                        }
-                    }
+                val outputs = batch.outputs.toMutableList()
+                for (action in batch.pendingIntents) {
+                    val call = toolCalls.firstOrNull { it.callId == action.callId } ?: continue
+                    val index = outputs.indexOfFirst { it.callId == call.callId }
+                    outputs[index] = launchPendingIntent(threadId, call, action.intent)
                 }
-
-                if (capturedAttachments.isNotEmpty()) {
+                if (batch.attachments.isNotEmpty()) {
                     sendMessageUseCase(
                         threadId = threadId,
                         role = MessageRole.ASSISTANT,
                         textContent = "",
                         processingStatus = MessageProcessingStatus.PROCESSED,
-                        attachments = capturedAttachments,
+                        attachments = batch.attachments,
                     )
                 }
+                return outputs
             } finally {
                 if (currentCoroutineContext().isActive) {
                     statusSink(LiveAgentStatus.Listening)
                 }
             }
-            return outputs
+        }
+
+        private suspend fun launchPendingIntent(
+            threadId: String,
+            toolCall: LlmResponsePart.ToolCall,
+            pendingIntent: PendingIntent,
+        ): ToolOutput {
+            val shortName = toolCall.functionId.toShortFunctionName()
+            val launchResult = launchPendingIntentUseCase(pendingIntent)
+            if (launchResult.isSuccess) {
+                sendMessageUseCase(
+                    threadId = threadId,
+                    role = MessageRole.ASSISTANT,
+                    textContent = "Launched $shortName (${toolCall.packageName})",
+                    processingStatus = MessageProcessingStatus.PROCESSED,
+                )
+                return ToolOutput(
+                    functionId = toolCall.functionId,
+                    callId = toolCall.callId,
+                    result = PENDING_INTENT_LAUNCHED_RESULT,
+                    status = ToolOutcome.UNCERTAIN,
+                    reason = ToolFailureReason.AWAITING_USER,
+                )
+            }
+            val reason = launchResult.exceptionOrNull()?.message ?: "PendingIntent canceled"
+            sendMessageUseCase(
+                threadId = threadId,
+                role = MessageRole.ASSISTANT,
+                textContent = "Failed to launch $shortName (${toolCall.packageName}): $reason",
+                processingStatus = MessageProcessingStatus.FAILED,
+            )
+            return ToolResultEnvelope.output(
+                functionId = toolCall.functionId,
+                callId = toolCall.callId,
+                status = ToolOutcome.FAILED,
+                reason = ToolFailureReason.EXECUTION_ERROR,
+                message = "Tool execution failed for ${toolCall.functionId}: $reason",
+                packageName = toolCall.packageName,
+            )
         }
 
         // TODO: Bridge voice turn transcripts into subsequent typed turns. BidiGenerateContent does
@@ -633,6 +540,6 @@ class LiveAgentOrchestrator
             private const val EVENT_BUFFER_CAPACITY = 64
             internal const val ERROR_SESSION_ALREADY_ACTIVE = "Another live session is active"
             private const val PENDING_INTENT_LAUNCHED_RESULT =
-                """{"status":"launched","message":"The action was executed and the target app UI was opened."}"""
+                """{"pending_user_action":"The app's screen was opened for the user to finish the action. It is not completed yet."}"""
         }
     }

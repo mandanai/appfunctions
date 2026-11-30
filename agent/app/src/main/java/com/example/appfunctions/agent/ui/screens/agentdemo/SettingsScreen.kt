@@ -69,6 +69,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.appfunctions.agent.R
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.ServiceTier
+import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
+import com.example.appfunctions.agent.domain.execution.LimitField
 import com.example.appfunctions.agent.domain.providers.ProviderProfileItem
 import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveVoice
 import com.example.appfunctions.agent.ui.screens.providers.ProvidersSection
@@ -104,6 +106,9 @@ fun SettingsScreen(
         onProgressiveToolDisclosureChange = viewModel::setProgressiveToolDisclosure,
         geminiLiveVoice = uiState.geminiLiveVoice,
         onGeminiLiveVoiceSelected = viewModel::setGeminiLiveVoice,
+        agentLoopLimits = uiState.agentLoopLimits,
+        onAgentLoopLimitChange = viewModel::setAgentLoopLimit,
+        onRestoreAgentLoopLimits = viewModel::restoreAgentLoopLimits,
         onOpenLicenses = onOpenLicensesClick,
         onNavigateToConnectedApps = onNavigateToConnectedApps,
         onNavigateToToolExposure = onNavigateToToolExposure,
@@ -129,6 +134,9 @@ fun SettingsScreenContent(
     onAddProvider: (LlmProviderName) -> Unit = {},
     onRestoreDefaultGemini: () -> Unit = {},
     onClearCredentials: () -> Unit = {},
+    agentLoopLimits: AgentLoopLimits = AgentLoopLimits(),
+    onAgentLoopLimitChange: (LimitField, Long) -> Unit = { _, _ -> },
+    onRestoreAgentLoopLimits: () -> Unit = {},
 ) {
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -277,6 +285,17 @@ fun SettingsScreenContent(
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 modifier =
                     Modifier.clickable(role = Role.Button) { onNavigateToToolExposure() },
+            )
+
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 8.dp),
+                color = MaterialTheme.colorScheme.outlineVariant,
+            )
+
+            SafeguardsSection(
+                limits = agentLoopLimits,
+                onLimitChange = onAgentLoopLimitChange,
+                onRestoreDefaults = onRestoreAgentLoopLimits,
             )
 
             HorizontalDivider(

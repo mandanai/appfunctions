@@ -50,6 +50,8 @@ data class MessageEntity(
     val pendingIntentId: String? = null,
     val targetPackageName: String? = null,
     val attachments: List<MessageAttachment> = emptyList(),
+    /** An ID that matches a confirmation of the agent's in this process; null for any other message. */
+    val confirmationId: String? = null,
 )
 
 @Serializable

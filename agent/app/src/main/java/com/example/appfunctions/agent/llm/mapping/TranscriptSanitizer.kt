@@ -15,13 +15,22 @@
  */
 package com.example.appfunctions.agent.llm.mapping
 
+import com.example.appfunctions.agent.domain.execution.ToolFailureReason
+import com.example.appfunctions.agent.domain.execution.ToolResultEnvelope
 import com.example.appfunctions.agent.llm.core.ConversationItem
 import com.example.appfunctions.agent.llm.core.ConversationItem.AssistantTurn
 import com.example.appfunctions.agent.llm.core.ConversationItem.ToolResults
+import com.example.appfunctions.agent.llm.core.ToolOutcome
 import com.example.appfunctions.agent.llm.core.ToolResult
 
 object TranscriptSanitizer {
-    const val UNANSWERED_CALL_RESULT = """{"error":"The call was interrupted before it produced a result."}"""
+    /** A call with no recorded result may have run, so the model is told its outcome is unknown. */
+    val UNANSWERED_CALL_RESULT =
+        ToolResultEnvelope.content(
+            ToolOutcome.UNCERTAIN,
+            ToolFailureReason.INTERRUPTED,
+            "No result was recorded for this call. It is not known whether it took effect.",
+        )
 
     /**
      * Makes every tool call answered by exactly the results that follow it, for providers that
@@ -52,6 +61,8 @@ object TranscriptSanitizer {
                                             wireName = call.wireName,
                                             functionId = call.functionId ?: call.wireName,
                                             result = UNANSWERED_CALL_RESULT,
+                                            status = ToolOutcome.UNCERTAIN,
+                                            reason = ToolFailureReason.INTERRUPTED,
                                         )
                                 },
                             ),

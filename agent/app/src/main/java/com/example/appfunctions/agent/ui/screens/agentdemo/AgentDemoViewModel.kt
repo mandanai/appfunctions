@@ -35,6 +35,9 @@ import com.example.appfunctions.agent.domain.appfunction.GetInstalledAppsUseCase
 import com.example.appfunctions.agent.domain.chat.GetChatHistoryUseCase
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
+import com.example.appfunctions.agent.domain.execution.ConfirmationState
+import com.example.appfunctions.agent.domain.execution.ObserveConfirmationsUseCase
+import com.example.appfunctions.agent.domain.execution.ResolveConfirmationUseCase
 import com.example.appfunctions.agent.domain.live.CheckAudioPermissionUseCase
 import com.example.appfunctions.agent.domain.live.CheckVoiceServiceActiveUseCase
 import com.example.appfunctions.agent.domain.liveProviderFor
@@ -79,6 +82,8 @@ class AgentDemoViewModel
         private val consumePendingIntentUseCase: ConsumePendingIntentUseCase,
         private val getInstalledAppsUseCase: GetInstalledAppsUseCase,
         private val getAppFunctionsUseCase: GetAppFunctionsUseCase,
+        private val observeConfirmationsUseCase: ObserveConfirmationsUseCase,
+        private val resolveConfirmationUseCase: ResolveConfirmationUseCase,
     ) : ViewModel() {
         private val _uiState = MutableStateFlow<AgentUiState>(AgentUiState.Loading)
         val uiState: StateFlow<AgentUiState> = _uiState.asStateFlow()
@@ -137,6 +142,15 @@ class AgentDemoViewModel
                             getInstalledAppsUseCase().filter { it.packageName in packagesWithTools }
                         }
                     installedApps.value = filteredApps
+                }
+            }
+
+            viewModelScope.launch {
+                observeConfirmationsUseCase().collect { confirmations ->
+                    val currentState = _uiState.value
+                    if (currentState is AgentUiState.Loaded) {
+                        _uiState.value = currentState.copy(confirmations = confirmations)
+                    }
                 }
             }
 
@@ -228,6 +242,7 @@ class AgentDemoViewModel
                                 threads = config.threads,
                                 activePendingActionIds =
                                     currentLoadedState?.activePendingActionIds ?: emptySet(),
+                                confirmations = currentLoadedState?.confirmations ?: ConfirmationState(),
                                 installedApps = config.installedApps,
                                 availableModels = config.modelChoices.availableModels,
                                 defaultModel = config.modelChoices.defaultModel,
@@ -304,6 +319,12 @@ class AgentDemoViewModel
                     if (pendingIntent != null) {
                         launchPendingIntentUseCase(pendingIntent)
                     }
+                }
+                is AgentUiEvent.OnAnswerConfirmation -> {
+                    resolveConfirmationUseCase(event.confirmationId, event.decision)
+                }
+                is AgentUiEvent.OnStopAgent -> {
+                    (currentState as? AgentUiState.Loaded)?.currentThread?.let { agentOrchestrator.cancelCurrentTurn(it.threadId) }
                 }
                 is AgentUiEvent.OnStartLiveSession -> {
                     tryStartLiveSession(event.targetPackageName)

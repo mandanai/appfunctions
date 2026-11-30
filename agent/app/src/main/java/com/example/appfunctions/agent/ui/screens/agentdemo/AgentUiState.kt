@@ -21,6 +21,8 @@ import com.example.appfunctions.agent.data.db.entities.ThreadEntity
 import com.example.appfunctions.agent.domain.AgentStatus
 import com.example.appfunctions.agent.domain.LiveAgentStatus
 import com.example.appfunctions.agent.domain.appfunction.AppInfo
+import com.example.appfunctions.agent.domain.execution.ConfirmationDecision
+import com.example.appfunctions.agent.domain.execution.ConfirmationState
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 
 /** A model offered by one profile; the same model name can be offered by several profiles. */
@@ -47,6 +49,7 @@ sealed class AgentUiState {
         val liveSetupPrompt: LiveSetupPrompt? = null,
         val threads: List<ThreadEntity> = emptyList(),
         val activePendingActionIds: Set<String> = emptySet(),
+        val confirmations: ConfirmationState = ConfirmationState(),
         val installedApps: List<AppInfo> = emptyList(),
         val availableModels: List<ModelChoice> = emptyList(),
         /** The choice for new threads among [availableModels]: the active profile's default model. */
@@ -101,6 +104,13 @@ sealed class AgentUiEvent {
     data class OnThreadSelected(val threadId: String) : AgentUiEvent()
 
     data class OnConfirmAction(val pendingIntentId: String) : AgentUiEvent()
+
+    data class OnAnswerConfirmation(
+        val confirmationId: String,
+        val decision: ConfirmationDecision,
+    ) : AgentUiEvent()
+
+    data object OnStopAgent : AgentUiEvent()
 
     data class OnStartLiveSession(val targetPackageName: String? = null) : AgentUiEvent()
 

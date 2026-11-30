@@ -19,6 +19,8 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -37,6 +39,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -66,10 +69,12 @@ import com.example.appfunctions.agent.R
 import com.example.appfunctions.agent.domain.tools.ExclusionReason
 import com.example.appfunctions.agent.domain.tools.InspectedApp
 import com.example.appfunctions.agent.domain.tools.InspectedFunction
+import com.example.appfunctions.agent.domain.tools.SideEffect
 import com.example.appfunctions.agent.domain.tools.StrictStatus
 import com.example.appfunctions.agent.domain.tools.ToolAvailability
 import com.example.appfunctions.agent.domain.tools.ToolExposureMode
 import com.example.appfunctions.agent.domain.tools.ToolInspection
+import com.example.appfunctions.agent.domain.tools.ToolPolicy
 import com.example.appfunctions.agent.domain.tools.ToolRef
 import java.text.DateFormat
 import java.util.Date
@@ -87,6 +92,7 @@ fun ToolExposureScreen(
         onAllowlistOnlyChange = viewModel::onAllowlistOnlyChange,
         onPackageAllowedChange = viewModel::onPackageAllowedChange,
         onFunctionOfferedChange = viewModel::onFunctionOfferedChange,
+        onPolicyChange = viewModel::onPolicyChange,
         onProfileSelected = viewModel::onProfileSelected,
         onToggleExpanded = viewModel::onToggleExpanded,
         onRefresh = viewModel::onRefresh,
@@ -101,6 +107,7 @@ fun ToolExposureScreenContent(
     onAllowlistOnlyChange: (Boolean) -> Unit,
     onPackageAllowedChange: (String, Boolean) -> Unit,
     onFunctionOfferedChange: (ToolRef, Boolean) -> Unit,
+    onPolicyChange: (ToolRef, ToolPolicy) -> Unit,
     onProfileSelected: (String) -> Unit,
     onToggleExpanded: (ToolRef) -> Unit,
     onRefresh: () -> Unit,
@@ -149,6 +156,7 @@ fun ToolExposureScreenContent(
                     expanded = uiState.expanded,
                     onPackageAllowedChange = onPackageAllowedChange,
                     onFunctionOfferedChange = onFunctionOfferedChange,
+                    onPolicyChange = onPolicyChange,
                     onToggleExpanded = onToggleExpanded,
                 )
             }
@@ -285,6 +293,7 @@ private fun AppSection(
     expanded: Set<ToolRef>,
     onPackageAllowedChange: (String, Boolean) -> Unit,
     onFunctionOfferedChange: (ToolRef, Boolean) -> Unit,
+    onPolicyChange: (ToolRef, ToolPolicy) -> Unit,
     onToggleExpanded: (ToolRef) -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
@@ -319,6 +328,8 @@ private fun AppSection(
                 canToggle = !app.isAgentTools && function.availability.canBeOffered(),
                 isExpanded = function.ref in expanded,
                 onOfferedChange = { onFunctionOfferedChange(function.ref, it) },
+                onPolicyChange = { onPolicyChange(function.ref, it) },
+                canSetPolicy = !app.isAgentTools,
                 onToggleExpanded = { onToggleExpanded(function.ref) },
             )
         }
@@ -331,6 +342,8 @@ private fun FunctionRow(
     canToggle: Boolean,
     isExpanded: Boolean,
     onOfferedChange: (Boolean) -> Unit,
+    onPolicyChange: (ToolPolicy) -> Unit,
+    canSetPolicy: Boolean,
     onToggleExpanded: () -> Unit,
 ) {
     val detailsLabel = stringResource(if (isExpanded) R.string.tool_exposure_hide_details else R.string.tool_exposure_show_details)
@@ -356,7 +369,73 @@ private fun FunctionRow(
                 )
             }
         }
-        if (isExpanded) FunctionDetails(function)
+        if (isExpanded) {
+            if (canSetPolicy) PolicyControls(function, onPolicyChange)
+            FunctionDetails(function)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PolicyControls(
+    function: InspectedFunction,
+    onPolicyChange: (ToolPolicy) -> Unit,
+) {
+    val policy = function.policy
+    val readOnly = policy.sideEffect == SideEffect.READ_ONLY
+    Column(modifier = Modifier.fillMaxWidth().padding(start = 8.dp, top = 4.dp)) {
+        SubHeading(R.string.tool_policy_heading)
+        PolicySwitch(R.string.tool_policy_read_only, R.string.tool_policy_read_only_hint, readOnly, true) {
+            onPolicyChange(policy.copy(sideEffect = if (it) SideEffect.READ_ONLY else SideEffect.SIDE_EFFECTING))
+        }
+        PolicySwitch(R.string.tool_policy_parallel, R.string.tool_policy_parallel_hint, policy.parallelSafe, readOnly) {
+            onPolicyChange(policy.copy(parallelSafe = it))
+        }
+        PolicySwitch(R.string.tool_policy_confirm, R.string.tool_policy_confirm_hint, policy.requiresConfirmation, true) {
+            onPolicyChange(policy.copy(requiresConfirmation = it))
+        }
+        if (function.keyParameters.isNotEmpty()) {
+            Text(stringResource(R.string.tool_policy_idempotency), style = MaterialTheme.typography.bodyMedium)
+            Caption(stringResource(R.string.tool_policy_idempotency_hint))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = policy.idempotencyKeyParameter == null,
+                    onClick = { onPolicyChange(policy.copy(idempotencyKeyParameter = null)) },
+                    label = { Text(stringResource(R.string.tool_policy_idempotency_none)) },
+                )
+                function.keyParameters.forEach { parameter ->
+                    FilterChip(
+                        selected = policy.idempotencyKeyParameter == parameter,
+                        onClick = { onPolicyChange(policy.copy(idempotencyKeyParameter = parameter)) },
+                        label = { Text(parameter) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PolicySwitch(
+    @StringRes label: Int,
+    @StringRes hint: Int,
+    checked: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val title = stringResource(label)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium)
+            Caption(stringResource(hint))
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled,
+            modifier = Modifier.semantics { contentDescription = title },
+        )
     }
 }
 

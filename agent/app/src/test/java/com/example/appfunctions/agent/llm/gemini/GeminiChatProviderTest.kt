@@ -289,14 +289,18 @@ class GeminiChatProviderTest {
         }
 
     @Test
-    fun `unanswered calls of an aborted turn do not change what is sent`() =
+    fun `a new message after a turn whose calls were never answered to the server starts a new interaction with the history as text`() =
         runTest {
             val dangling = AssistantPart.ToolCall("lost", "t", "{}", "p", "f")
+            val interrupted = ConversationItem.ToolResults(listOf(ToolResult("lost", "t", "f", "interrupted")))
 
-            provider().chat(request(listOf(UserMessage("hi"), gemini("i1", dangling), UserMessage("never mind"))))
+            provider().chat(request(listOf(UserMessage("hi"), gemini("i1", dangling), interrupted, UserMessage("never mind"))))
 
-            assertEquals("i1", body()["previous_interaction_id"]!!.jsonPrimitive.content)
-            assertEquals("never mind", body()["input"]!!.jsonPrimitive.content)
+            val body = body()
+            assertFalse("previous_interaction_id" in body)
+            val input = body["input"]!!.jsonPrimitive.content
+            assertTrue(input.contains("Tool t returned: interrupted"))
+            assertTrue(input.endsWith("New message:\nnever mind"))
         }
 
     @Test

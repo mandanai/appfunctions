@@ -20,11 +20,13 @@ import androidx.appfunctions.AppFunctionData
 import androidx.appfunctions.AppFunctionName
 import androidx.appfunctions.AppFunctionUriGrant
 import androidx.appfunctions.ExecuteAppFunctionResponse.Success.Companion.PROPERTY_RETURN_VALUE
+import androidx.appfunctions.metadata.AppFunctionArrayTypeMetadata
 import androidx.appfunctions.metadata.AppFunctionComponentsMetadata
 import androidx.appfunctions.metadata.AppFunctionIntTypeMetadata
 import androidx.appfunctions.metadata.AppFunctionMetadata
 import androidx.appfunctions.metadata.AppFunctionObjectTypeMetadata
 import androidx.appfunctions.metadata.AppFunctionPackageMetadata
+import androidx.appfunctions.metadata.AppFunctionParameterMetadata
 import androidx.appfunctions.metadata.AppFunctionResponseMetadata
 import androidx.appfunctions.metadata.AppFunctionStringTypeMetadata
 import androidx.core.net.toUri
@@ -34,6 +36,7 @@ import com.example.appfunctions.agent.data.AgentInternalTools.Companion.EXPAND_T
 import com.example.appfunctions.agent.data.ChatRepository
 import com.example.appfunctions.agent.data.FakeConversationRepository
 import com.example.appfunctions.agent.data.FakeResultImageReader
+import com.example.appfunctions.agent.data.FakeToolExecutionJournal
 import com.example.appfunctions.agent.data.LlmModel
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.ServiceTier
@@ -57,8 +60,20 @@ import com.example.appfunctions.agent.domain.chat.ObservePendingMessagesUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
 import com.example.appfunctions.agent.domain.chat.UpdateMessageParams
 import com.example.appfunctions.agent.domain.chat.UpdateMessageUseCase
+import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
+import com.example.appfunctions.agent.domain.execution.AgentLoopLimitsProvider
+import com.example.appfunctions.agent.domain.execution.ConfirmationDecision
+import com.example.appfunctions.agent.domain.execution.ConfirmationGate
+import com.example.appfunctions.agent.domain.execution.ConfirmationReason
+import com.example.appfunctions.agent.domain.execution.ConfirmationRequest
+import com.example.appfunctions.agent.domain.execution.ToolCallExecutor
+import com.example.appfunctions.agent.domain.execution.ToolFailureReason
+import com.example.appfunctions.agent.domain.execution.TurnClock
 import com.example.appfunctions.agent.domain.pendingintent.SavePendingIntentUseCase
+import com.example.appfunctions.agent.domain.tools.SideEffect
 import com.example.appfunctions.agent.domain.tools.ToolExposureSettings
+import com.example.appfunctions.agent.domain.tools.ToolPolicy
+import com.example.appfunctions.agent.domain.tools.ToolPolicySettings
 import com.example.appfunctions.agent.domain.tools.ToolRef
 import com.example.appfunctions.agent.domain.tools.buildToolSetUseCase
 import com.example.appfunctions.agent.domain.tools.sources
@@ -79,6 +94,8 @@ import com.example.appfunctions.agent.llm.core.NetworkFailureKind
 import com.example.appfunctions.agent.llm.core.ProviderOrigin
 import com.example.appfunctions.agent.llm.core.ReasoningEffort
 import com.example.appfunctions.agent.llm.core.Support
+import com.example.appfunctions.agent.llm.core.ToolOutcome
+import com.example.appfunctions.agent.llm.core.ToolResult
 import com.example.appfunctions.agent.llm.gemini.GEMINI_INTERACTION_ID_KEY
 import com.example.appfunctions.agent.llm.mapping.toJsonElement
 import io.mockk.coEvery
@@ -86,11 +103,17 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -105,6 +128,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.concurrent.atomic.AtomicBoolean
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -133,31 +157,58 @@ class AgentOrchestratorTest {
     private val sendMessageUseCase: SendMessageUseCase = mockk(relaxed = true)
     private val savePendingIntentUseCase: SavePendingIntentUseCase = mockk(relaxed = true)
 
+    private val journal = FakeToolExecutionJournal()
+    private var decision = ConfirmationDecision.CONFIRMED
+    private val gateRequests = mutableListOf<ConfirmationRequest>()
+    private var limits = AgentLoopLimits()
+    private var nowMillis = 0L
+    private val limitsProvider = AgentLoopLimitsProvider { limits }
+    private val turnClock =
+        object : TurnClock() {
+            override fun nowMillis() = nowMillis
+        }
+
     private lateinit var agentOrchestrator: AgentOrchestrator
+
+    private val recordingGate =
+        ConfirmationGate {
+            gateRequests += it
+            decision
+        }
+
+    private fun orchestratorWith(gate: ConfirmationGate) =
+        AgentOrchestrator(
+            manageThreadsUseCase = manageThreadsUseCase,
+            observePendingMessagesUseCase = observePendingMessagesUseCase,
+            sendMessageUseCase = sendMessageUseCase,
+            updateMessageUseCase = updateMessageUseCase,
+            manageConversationUseCase = ManageConversationUseCase(conversationRepository, chatRepository, journal),
+            llmProviderFactory = llmProviderFactory,
+            providerResolver = providerResolver,
+            settingsRepository = settingsRepository,
+            getAppFunctionsUseCase = getAppFunctionsUseCase,
+            buildToolSetUseCase = buildToolSetUseCase(),
+            toolCallExecutor =
+                ToolCallExecutor(
+                    resolveRemoteFileToLocalUriUseCase = resolveRemoteFileToLocalUriUseCase,
+                    convertInputToAppFunctionDataUseCase = convertInputToAppFunctionDataUseCase,
+                    executeAppFunctionUseCase = executeAppFunctionUseCase,
+                    loadResultImagesUseCase = LoadResultImagesUseCase(resultImageReader),
+                    buildToolSetUseCase = buildToolSetUseCase(),
+                    toolExecutionJournal = journal,
+                ),
+            savePendingIntentUseCase = savePendingIntentUseCase,
+            loopLimitsProvider = limitsProvider,
+            turnClock = turnClock,
+            confirmationGate = gate,
+        )
 
     @Before
     fun setUp() {
         every { getAppFunctionsUseCase(any()) } returns flowOf(emptyMap())
         coEvery { resolveRemoteFileToLocalUriUseCase(any(), any(), any()) } answers { thirdArg() }
 
-        agentOrchestrator =
-            AgentOrchestrator(
-                manageThreadsUseCase = manageThreadsUseCase,
-                observePendingMessagesUseCase = observePendingMessagesUseCase,
-                sendMessageUseCase = sendMessageUseCase,
-                updateMessageUseCase = updateMessageUseCase,
-                manageConversationUseCase = ManageConversationUseCase(conversationRepository, chatRepository),
-                llmProviderFactory = llmProviderFactory,
-                providerResolver = providerResolver,
-                settingsRepository = settingsRepository,
-                getAppFunctionsUseCase = getAppFunctionsUseCase,
-                buildToolSetUseCase = buildToolSetUseCase(),
-                resolveRemoteFileToLocalUriUseCase = resolveRemoteFileToLocalUriUseCase,
-                convertInputToAppFunctionDataUseCase = convertInputToAppFunctionDataUseCase,
-                executeAppFunctionUseCase = executeAppFunctionUseCase,
-                loadResultImagesUseCase = LoadResultImagesUseCase(resultImageReader),
-                savePendingIntentUseCase = savePendingIntentUseCase,
-            )
+        agentOrchestrator = orchestratorWith(recordingGate)
     }
 
     @Test
@@ -387,8 +438,12 @@ class AgentOrchestratorTest {
             val noteTool = createMockTool(NOTES_PKG, CREATE_NOTE)
             mockAppFunctions(listOf(noteTool))
             setupDefaultMocks(threadId, message, thread, llmProvider = fake, stubCapabilities = false)
-            fake.responseToReturn =
-                geminiTurn("i", listOf(LlmResponsePart.ToolCall(NOTES_PKG, CREATE_NOTE, mapOf("title" to "x"), "c1")))
+            limits = AgentLoopLimits(maxToolCallsPerTurn = 100)
+            repeat(25) { round ->
+                fake.enqueueResponse(
+                    geminiTurn("i$round", listOf(LlmResponsePart.ToolCall(NOTES_PKG, CREATE_NOTE, mapOf("title" to "x$round"), "c$round"))),
+                )
+            }
             stubToolExecution()
 
             agentOrchestrator.observeAndProcessMessages(threadId)
@@ -399,7 +454,12 @@ class AgentOrchestratorTest {
                 sendMessageUseCase(
                     threadId = threadId,
                     role = MessageRole.ASSISTANT,
-                    textContent = "Stopped after 25 model calls without a final answer.",
+                    textContent =
+                        match {
+                            it.startsWith(
+                                "Stopped after 25 model calls without a final answer.",
+                            ) && "createNote: succeeded" in it
+                        },
                     processingStatus = MessageProcessingStatus.FAILED,
                 )
             }
@@ -1690,7 +1750,7 @@ class AgentOrchestratorTest {
     private fun threeCallTurn() =
         geminiTurn(
             "i1",
-            listOf("c1", "c2", "c3").map { LlmResponsePart.ToolCall(NOTES_PKG, CREATE_NOTE, emptyMap(), it) },
+            listOf("c1", "c2", "c3").map { LlmResponsePart.ToolCall(NOTES_PKG, CREATE_NOTE, mapOf("title" to "note $it"), it) },
         )
 
     private suspend fun resultsOf(threadId: String) =
@@ -1725,15 +1785,17 @@ class AgentOrchestratorTest {
                 conversationRepository.getItems(threadId).map { it::class.simpleName },
             )
             val results = resultsOf(threadId)
-            assertEquals(listOf("c1", "c2"), results.map { it.callId })
+            assertEquals(listOf("c1", "c2", "c3"), results.map { it.callId })
             assertEquals("""{"sent":true}""", results[0].result)
             assertTrue(results[1].result.contains("action for the user to complete"))
+            assertEquals(ToolOutcome.NOT_EXECUTED, results[2].status)
+            assertEquals(ToolFailureReason.TURN_HANDED_TO_USER, results[2].reason)
             coVerify(exactly = 2) { executeAppFunctionUseCase(any(), any(), any()) }
             coVerify(exactly = 1) { savePendingIntentUseCase(any(), any()) }
         }
 
     @Test
-    fun `a pending intent on the first call still answers that call`() =
+    fun `a pending intent on the first call answers every call of the message`() =
         runTest {
             val threadId = "thread_1"
             val fake = FakeLlmProvider()
@@ -1750,11 +1812,13 @@ class AgentOrchestratorTest {
 
             agentOrchestrator.observeAndProcessMessages(threadId)
 
-            assertEquals(listOf("c1"), resultsOf(threadId).map { it.callId })
+            val results = resultsOf(threadId)
+            assertEquals(listOf("c1", "c2", "c3"), results.map { it.callId })
+            assertEquals(listOf(ToolOutcome.NOT_EXECUTED, ToolOutcome.NOT_EXECUTED), results.drop(1).map { it.status })
         }
 
     @Test
-    fun `an unexpected tool failure keeps the earlier results and reports the failed call`() =
+    fun `an unexpected tool failure is reported to the model and the other calls still run`() =
         runTest {
             val threadId = "thread_1"
             val fake = FakeLlmProvider()
@@ -1777,10 +1841,560 @@ class AgentOrchestratorTest {
             agentOrchestrator.observeAndProcessMessages(threadId)
 
             val results = resultsOf(threadId)
-            assertEquals(listOf("c1", "c2"), results.map { it.callId })
+            assertEquals(listOf("c1", "c2", "c3"), results.map { it.callId })
             assertEquals("""{"sent":true}""", results[0].result)
+            assertEquals(ToolOutcome.FAILED, results[1].status)
             assertTrue(results[1].result.contains("boom"))
+        }
+
+    private suspend fun arrangeTurn(fake: FakeLlmProvider): String {
+        val threadId = "thread_1"
+        mockAppFunctions(listOf(createMockTool(NOTES_PKG, CREATE_NOTE)))
+        setupDefaultMocks(
+            threadId,
+            createUserMessage(threadId, "note"),
+            createThread(threadId),
+            llmProvider = fake,
+            stubCapabilities = false,
+        )
+        return threadId
+    }
+
+    private fun noteCall(
+        callId: String,
+        title: String = "t",
+        extra: Map<String, Any?> = emptyMap(),
+    ) = LlmResponsePart.ToolCall(NOTES_PKG, CREATE_NOTE, mapOf("title" to title) + extra, callId)
+
+    private suspend fun allToolResults(threadId: String) =
+        conversationRepository.getItems(threadId).filterIsInstance<ConversationItem.ToolResults>().map { it.results }
+
+    @Test
+    fun `the same call made again and again is refused the third time`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            (1..3).forEach { fake.enqueueResponse(geminiTurn("i$it", listOf(noteCall("c$it")))) }
+            fake.enqueueResponse(textTurn("i4", "done"))
+            stubToolExecution()
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            coVerify(exactly = 2) { executeAppFunctionUseCase(any(), any(), any()) }
+            val third = allToolResults(threadId)[2].single()
+            assertEquals(ToolOutcome.REJECTED, third.status)
+            assertEquals(ToolFailureReason.REPEATED_CALL, third.reason)
+            assertEquals(4, fake.requests.size)
+        }
+
+    @Test
+    fun `identical side-effecting calls in one message run once`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1"), noteCall("c2"))))
+            fake.enqueueResponse(textTurn("i2", "done"))
+            stubToolExecution()
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            coVerify(exactly = 1) { executeAppFunctionUseCase(any(), any(), any()) }
+            val results = allToolResults(threadId).single()
+            assertEquals(listOf("c1", "c2"), results.map { it.callId })
+            assertEquals(ToolOutcome.SUCCEEDED, results[0].status)
+            assertEquals(ToolFailureReason.DUPLICATE_EXECUTION, results[1].reason)
+        }
+
+    @Test
+    fun `arguments that do not match the schema are refused before anything runs and the model can correct them`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1", extra = mapOf("priority" to "high")))))
+            fake.enqueueResponse(textTurn("i2", "sorry"))
+            stubToolExecution()
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            coVerify(exactly = 0) { executeAppFunctionUseCase(any(), any(), any()) }
+            val result = allToolResults(threadId).single().single()
+            assertEquals(ToolOutcome.REJECTED, result.status)
+            assertEquals(ToolFailureReason.INVALID_ARGUMENTS, result.reason)
+            assertTrue(result.result.contains("'priority' is not a parameter"))
+            assertEquals(2, fake.requests.size)
+        }
+
+    @Test
+    fun `calls beyond the per-turn cap are not executed but still answered`() =
+        runTest {
+            limits = AgentLoopLimits(maxToolCallsPerTurn = 2)
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1", "a"), noteCall("c2", "b"), noteCall("c3", "c"))))
+            fake.enqueueResponse(textTurn("i2", "done"))
+            stubToolExecution()
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            coVerify(exactly = 2) { executeAppFunctionUseCase(any(), any(), any()) }
+            val results = allToolResults(threadId).single()
+            assertEquals(listOf("c1", "c2", "c3"), results.map { it.callId })
+            assertEquals(ToolOutcome.NOT_EXECUTED, results[2].status)
+            assertEquals(ToolFailureReason.LIMIT_TOOL_CALLS, results[2].reason)
+        }
+
+    @Test
+    fun `a result over the size limit reaches the model as valid JSON marked truncated`() =
+        runTest {
+            limits = AgentLoopLimits(maxToolResultChars = 20)
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1"))))
+            fake.enqueueResponse(textTurn("i2", "done"))
+            val long = """{"text":"${"x".repeat(100)}"}"""
+            stubToolExecution(ExecuteAppFunctionResult.Data(AppFunctionData.EMPTY, long))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            val json = Json.parseToJsonElement(allToolResults(threadId).single().single().result).jsonObject
+            assertEquals("true", json["truncated"]!!.jsonPrimitive.content)
+            assertEquals(long.length.toString(), json["original_chars"]!!.jsonPrimitive.content)
+            assertEquals(long.take(20), json["content_prefix"]!!.jsonPrimitive.content)
+        }
+
+    @Test
+    fun `a turn that outlasts its deadline stops and reports what the calls did`() =
+        runTest {
+            limits = AgentLoopLimits(maxTurnDurationMillis = 1_000)
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1"))))
+            fake.enqueueResponse(textTurn("i2", "never reached"))
+            every { convertInputToAppFunctionDataUseCase(any(), any(), any()) } returns Result.success(AppFunctionData.EMPTY)
+            coEvery { executeAppFunctionUseCase(any(), any(), any()) } coAnswers {
+                nowMillis += 2_000
+                ExecuteAppFunctionResult.Data(AppFunctionData.EMPTY, """{"ok":true}""")
+            }
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
             assertEquals(1, fake.requests.size)
+            coVerify {
+                sendMessageUseCase(
+                    threadId = threadId,
+                    role = MessageRole.ASSISTANT,
+                    textContent = match { it.startsWith("Stopped because the turn took longer") && "- createNote: succeeded" in it },
+                    processingStatus = MessageProcessingStatus.FAILED,
+                )
+            }
+        }
+
+    @Test
+    fun `rounds in which every call is refused end the turn`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            (1..3).forEach { fake.enqueueResponse(geminiTurn("i$it", listOf(noteCall("c$it", "t$it", mapOf("bogus" to "x"))))) }
+            stubToolExecution()
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(2, fake.requests.size)
+            coVerify(exactly = 0) { executeAppFunctionUseCase(any(), any(), any()) }
+            coVerify {
+                sendMessageUseCase(
+                    threadId = threadId,
+                    role = MessageRole.ASSISTANT,
+                    textContent = match { it.startsWith("Stopped because every tool call of the last 2 rounds was refused.") },
+                    processingStatus = MessageProcessingStatus.FAILED,
+                )
+            }
+        }
+
+    @Test
+    fun `a side-effecting call is journaled before it runs and closed after`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1"))))
+            fake.enqueueResponse(textTurn("i2", "done"))
+            var unfinishedWhileRunning: Set<String> = emptySet()
+            every { convertInputToAppFunctionDataUseCase(any(), any(), any()) } returns Result.success(AppFunctionData.EMPTY)
+            coEvery { executeAppFunctionUseCase(any(), any(), any()) } coAnswers {
+                unfinishedWhileRunning = journal.unfinishedCallIds(threadId)
+                ExecuteAppFunctionResult.Data(AppFunctionData.EMPTY, """{"ok":true}""")
+            }
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(setOf("c1"), unfinishedWhileRunning)
+            assertEquals(emptySet<String>(), journal.unfinishedCallIds(threadId))
+        }
+
+    @Test
+    fun `a call that cannot be journaled is not run`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1"))))
+            fake.enqueueResponse(textTurn("i2", "done"))
+            journal.failToStart = IllegalStateException("disk full")
+            stubToolExecution()
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            coVerify(exactly = 0) { executeAppFunctionUseCase(any(), any(), any()) }
+            val result = allToolResults(threadId).single().single()
+            assertEquals(ToolOutcome.NOT_EXECUTED, result.status)
+            assertEquals(ToolFailureReason.JOURNAL_UNAVAILABLE, result.reason)
+        }
+
+    @Test
+    fun `a side-effecting call that times out is uncertain and the turn carries on`() =
+        runTest {
+            limits = AgentLoopLimits(toolTimeoutMillis = 1_000)
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1"))))
+            fake.enqueueResponse(textTurn("i2", "I could not confirm that"))
+            every { convertInputToAppFunctionDataUseCase(any(), any(), any()) } returns Result.success(AppFunctionData.EMPTY)
+            coEvery { executeAppFunctionUseCase(any(), any(), any()) } coAnswers {
+                delay(5_000)
+                ExecuteAppFunctionResult.Data(AppFunctionData.EMPTY, """{"ok":true}""")
+            }
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            val result = allToolResults(threadId).single().single()
+            assertEquals(ToolOutcome.UNCERTAIN, result.status)
+            assertEquals(ToolFailureReason.TIMEOUT, result.reason)
+            assertEquals(2, fake.requests.size)
+            assertEquals(emptySet<String>(), journal.unfinishedCallIds(threadId))
+        }
+
+    @Test
+    fun `cancelling during a call records it as uncertain and the rest as not run`() =
+        runTest {
+            limits = AgentLoopLimits(toolTimeoutMillis = Long.MAX_VALUE / 2)
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1", "a"), noteCall("c2", "b"))))
+            every { convertInputToAppFunctionDataUseCase(any(), any(), any()) } returns Result.success(AppFunctionData.EMPTY)
+            val callIsRunning = AtomicBoolean(false)
+            coEvery { executeAppFunctionUseCase(any(), any(), any()) } coAnswers {
+                callIsRunning.set(true)
+                awaitCancellation()
+            }
+
+            // A real dispatcher, so the test scheduler can't skip ahead and fire the call's timeout.
+            val job = launch(Dispatchers.Default) { agentOrchestrator.observeAndProcessMessages(threadId) }
+            withContext(Dispatchers.Default) { withTimeout(10_000) { while (!callIsRunning.get()) delay(5) } }
+            job.cancelAndJoin()
+
+            val results = allToolResults(threadId).single()
+            assertEquals(listOf("c1", "c2"), results.map { it.callId })
+            assertEquals(listOf(ToolOutcome.UNCERTAIN, ToolOutcome.NOT_EXECUTED), results.map { it.status })
+            assertEquals(ToolFailureReason.CANCELLED, results[0].reason)
+            assertEquals(emptySet<String>(), journal.unfinishedCallIds(threadId))
+            assertEquals(AgentStatus.Idle, agentOrchestrator.status.value)
+        }
+
+    private fun policyFor(policy: ToolPolicy) {
+        every { settingsRepository.toolPolicies } returns
+            flowOf(ToolPolicySettings(mapOf(ToolRef(NOTES_PKG, CREATE_NOTE) to policy)))
+    }
+
+    private fun trackConcurrency(delaysMillis: List<Long>): IntArray {
+        // [0] calls running now, [1] most that ran at once
+        val state = IntArray(2)
+        var next = 0
+        every { convertInputToAppFunctionDataUseCase(any(), any(), any()) } returns Result.success(AppFunctionData.EMPTY)
+        coEvery { executeAppFunctionUseCase(any(), any(), any()) } coAnswers {
+            val wait = delaysMillis[next++]
+            state[0]++
+            state[1] = maxOf(state[1], state[0])
+            delay(wait)
+            state[0]--
+            ExecuteAppFunctionResult.Data(AppFunctionData.EMPTY, """{"ok":$wait}""")
+        }
+        return state
+    }
+
+    @Test
+    fun `calls run one at a time unless their function is marked read-only and parallel-safe`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1", "a"), noteCall("c2", "b"), noteCall("c3", "c"))))
+            fake.enqueueResponse(textTurn("i2", "done"))
+            val concurrency = trackConcurrency(listOf(10, 10, 10))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(1, concurrency[1])
+        }
+
+    @Test
+    fun `read-only parallel-safe calls run together and are answered in call order`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            policyFor(ToolPolicy(SideEffect.READ_ONLY, parallelSafe = true))
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1", "a"), noteCall("c2", "b"), noteCall("c3", "c"))))
+            fake.enqueueResponse(textTurn("i2", "done"))
+            val concurrency = trackConcurrency(listOf(300, 200, 100))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(3, concurrency[1])
+            val results = allToolResults(threadId).single()
+            assertEquals(listOf("c1", "c2", "c3"), results.map { it.callId })
+            assertEquals(listOf("""{"ok":300}""", """{"ok":200}""", """{"ok":100}"""), results.map { it.result })
+            assertEquals(emptySet<String>(), journal.unfinishedCallIds(threadId))
+            assertEquals(emptyList<String>(), journal.startedCallIds)
+        }
+
+    @Test
+    fun `a refused call between parallel calls keeps its place in the answers`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            policyFor(ToolPolicy(SideEffect.READ_ONLY, parallelSafe = true))
+            fake.enqueueResponse(
+                geminiTurn("i1", listOf(noteCall("c1", "a"), noteCall("c2", "b", mapOf("bogus" to 1)), noteCall("c3", "c"))),
+            )
+            fake.enqueueResponse(textTurn("i2", "done"))
+            trackConcurrency(listOf(50, 50))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            val results = allToolResults(threadId).single()
+            assertEquals(listOf("c1", "c2", "c3"), results.map { it.callId })
+            assertEquals(listOf(ToolOutcome.SUCCEEDED, ToolOutcome.REJECTED, ToolOutcome.SUCCEEDED), results.map { it.status })
+        }
+
+    @Test
+    fun `a function told to take an idempotency key gets the same key for the same call and none otherwise`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            policyFor(ToolPolicy(idempotencyKeyParameter = "prompt"))
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1", "a"))))
+            fake.enqueueResponse(geminiTurn("i2", listOf(noteCall("c2", "a"))))
+            fake.enqueueResponse(geminiTurn("i3", listOf(noteCall("c3", "b"))))
+            fake.enqueueResponse(textTurn("i4", "done"))
+            val inputs = mutableListOf<Map<String, Any>>()
+            every { convertInputToAppFunctionDataUseCase(any(), any(), capture(inputs)) } returns Result.success(AppFunctionData.EMPTY)
+            coEvery { executeAppFunctionUseCase(any(), any(), any()) } returns
+                ExecuteAppFunctionResult.Data(AppFunctionData.EMPTY, """{"ok":true}""")
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            val keys = inputs.map { it["prompt"] as String }
+            assertTrue(keys.all { it.startsWith("idem-") })
+            assertEquals(keys[0], keys[1])
+            assertTrue(keys[0] != keys[2])
+        }
+
+    @Test
+    fun `an idempotency key is never put into a function that was not told to take one`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1", "a"))))
+            fake.enqueueResponse(textTurn("i2", "done"))
+            val inputs = mutableListOf<Map<String, Any>>()
+            every { convertInputToAppFunctionDataUseCase(any(), any(), capture(inputs)) } returns Result.success(AppFunctionData.EMPTY)
+            coEvery { executeAppFunctionUseCase(any(), any(), any()) } returns
+                ExecuteAppFunctionResult.Data(AppFunctionData.EMPTY, """{"ok":true}""")
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(mapOf<String, Any>("title" to "a"), inputs.single())
+        }
+
+    @Test
+    fun `a function set to ask first runs only once the person allows it`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            policyFor(ToolPolicy(requiresConfirmation = true))
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1", "a"))))
+            fake.enqueueResponse(textTurn("i2", "done"))
+            stubToolExecution()
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(1, gateRequests.size)
+            assertEquals(ConfirmationReason.POLICY, gateRequests.single().reason)
+            assertTrue(gateRequests.single().arguments.contains("title: a"))
+            coVerify(exactly = 1) { executeAppFunctionUseCase(any(), any(), any()) }
+            assertEquals(ToolOutcome.SUCCEEDED, allToolResults(threadId).single().single().status)
+        }
+
+    @Test
+    fun `a declined call is refused and never run`() =
+        runTest {
+            decision = ConfirmationDecision.DENIED
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            policyFor(ToolPolicy(requiresConfirmation = true))
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1", "a"), noteCall("c2", "b"))))
+            fake.enqueueResponse(textTurn("i2", "ok, I will not"))
+            stubToolExecution()
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            coVerify(exactly = 0) { executeAppFunctionUseCase(any(), any(), any()) }
+            val results = allToolResults(threadId).single()
+            assertEquals(listOf(ToolOutcome.REJECTED, ToolOutcome.REJECTED), results.map { it.status })
+            assertEquals(ToolFailureReason.USER_DENIED, results[0].reason)
+            assertEquals(emptyList<String>(), journal.startedCallIds)
+        }
+
+    @Test
+    fun `a call nobody answered in time is not run and says so`() =
+        runTest {
+            decision = ConfirmationDecision.EXPIRED
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            policyFor(ToolPolicy(requiresConfirmation = true))
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1", "a"))))
+            fake.enqueueResponse(textTurn("i2", "done"))
+            stubToolExecution()
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            coVerify(exactly = 0) { executeAppFunctionUseCase(any(), any(), any()) }
+            val result = allToolResults(threadId).single().single()
+            assertEquals(ToolOutcome.NOT_EXECUTED, result.status)
+            assertEquals(ToolFailureReason.CONFIRMATION_EXPIRED, result.reason)
+        }
+
+    @Test
+    fun `a call that earlier ended with an unknown outcome is not repeated without asking`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            val earlierCall = AssistantPart.ToolCall("old", CREATE_NOTE, """{"title":"a"}""", NOTES_PKG, CREATE_NOTE)
+            conversationRepository.append(
+                threadId,
+                listOf(
+                    ConversationItem.UserMessage("first try"),
+                    ConversationItem.AssistantTurn(listOf(earlierCall)),
+                    ConversationItem.ToolResults(
+                        listOf(
+                            ToolResult(
+                                "old",
+                                CREATE_NOTE,
+                                CREATE_NOTE,
+                                "{}",
+                                status = ToolOutcome.UNCERTAIN,
+                                reason = ToolFailureReason.TIMEOUT,
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1", "a"))))
+            fake.enqueueResponse(textTurn("i2", "done"))
+            stubToolExecution()
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(ConfirmationReason.PREVIOUS_OUTCOME_UNKNOWN, gateRequests.single().reason)
+            coVerify(exactly = 1) { executeAppFunctionUseCase(any(), any(), any()) }
+        }
+
+    @Test
+    fun `a different call after an unknown outcome needs no confirmation`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            val earlierCall = AssistantPart.ToolCall("old", CREATE_NOTE, """{"title":"a"}""", NOTES_PKG, CREATE_NOTE)
+            conversationRepository.append(
+                threadId,
+                listOf(
+                    ConversationItem.UserMessage("first try"),
+                    ConversationItem.AssistantTurn(listOf(earlierCall)),
+                    ConversationItem.ToolResults(
+                        listOf(
+                            ToolResult(
+                                "old",
+                                CREATE_NOTE,
+                                CREATE_NOTE,
+                                "{}",
+                                status = ToolOutcome.UNCERTAIN,
+                                reason = ToolFailureReason.TIMEOUT,
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1", "b"))))
+            fake.enqueueResponse(textTurn("i2", "done"))
+            stubToolExecution()
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(0, gateRequests.size)
+        }
+
+    @Test
+    fun `time spent waiting for the person does not count against the turn deadline`() =
+        runTest {
+            limits = AgentLoopLimits(maxTurnDurationMillis = 1_000)
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            policyFor(ToolPolicy(requiresConfirmation = true))
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1", "a"))))
+            fake.enqueueResponse(textTurn("i2", "done"))
+            stubToolExecution()
+            val slowGate =
+                object : ConfirmationGate {
+                    override suspend fun request(request: ConfirmationRequest): ConfirmationDecision {
+                        nowMillis += 60_000
+                        return ConfirmationDecision.CONFIRMED
+                    }
+                }
+            val orchestrator = orchestratorWith(slowGate)
+
+            orchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(2, fake.requests.size)
+        }
+
+    @Test
+    fun `stopping a turn ends it, notes what ran, and the thread takes the next message`() =
+        runTest {
+            limits = AgentLoopLimits(toolTimeoutMillis = Long.MAX_VALUE / 2)
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1", "a"))))
+            val running = AtomicBoolean(false)
+            every { convertInputToAppFunctionDataUseCase(any(), any(), any()) } returns Result.success(AppFunctionData.EMPTY)
+            coEvery { executeAppFunctionUseCase(any(), any(), any()) } coAnswers {
+                running.set(true)
+                awaitCancellation()
+            }
+
+            val watching = launch(Dispatchers.Default) { agentOrchestrator.observeAndProcessMessages(threadId) }
+            withContext(Dispatchers.Default) { withTimeout(10_000) { while (!running.get()) delay(5) } }
+            agentOrchestrator.cancelCurrentTurn(threadId)
+            withContext(Dispatchers.Default) { delay(200) }
+
+            assertTrue(watching.isActive || watching.isCompleted)
+            coVerify {
+                sendMessageUseCase(
+                    threadId = threadId,
+                    role = MessageRole.ASSISTANT,
+                    textContent = match { it.startsWith("Stopped.") && "- createNote: uncertain" in it },
+                    processingStatus = MessageProcessingStatus.PROCESSED,
+                )
+            }
+            watching.cancelAndJoin()
+            assertEquals(ToolOutcome.UNCERTAIN, allToolResults(threadId).single().single().status)
+            assertEquals(AgentStatus.Idle, agentOrchestrator.status.value)
         }
 
     private fun mockLlmResponses(
@@ -1887,7 +2501,25 @@ class AgentOrchestratorTest {
         every { tool.packageName } returns packageName
         every { tool.id } returns id
         every { tool.name } returns AppFunctionName(packageName, id)
-        every { tool.parameters } returns emptyList()
+        every { tool.parameters } returns
+            (
+                listOf("title", "wallpaperUri", "prompt", ToolDiscoveryTools.PARAM_PACKAGE_NAME).map {
+                    AppFunctionParameterMetadata(
+                        name = it,
+                        isRequired = false,
+                        dataType = AppFunctionStringTypeMetadata(isNullable = true),
+                    )
+                } +
+                    AppFunctionParameterMetadata(
+                        name = ToolDiscoveryTools.PARAM_FUNCTION_IDS,
+                        isRequired = false,
+                        dataType =
+                            AppFunctionArrayTypeMetadata(
+                                itemType = AppFunctionStringTypeMetadata(isNullable = false),
+                                isNullable = true,
+                            ),
+                    )
+            )
         every { tool.components } returns components
         every { tool.packageMetadata } returns pkgMetadata
         return tool
@@ -1947,6 +2579,7 @@ class AgentOrchestratorTest {
         coEvery { chatRepository.getMessagesForThread(any()) } returns flowOf(emptyList())
         coEvery { settingsRepository.serviceTier } returns flowOf(ServiceTier.STANDARD)
         every { settingsRepository.toolExposure } returns flowOf(ToolExposureSettings())
+        every { settingsRepository.toolPolicies } returns flowOf(ToolPolicySettings())
         every { settingsRepository.disconnectedApps } returns flowOf(emptySet())
         every { settingsRepository.pinnedApps } returns flowOf(emptySet())
         coEvery { settingsRepository.progressiveToolDisclosure } returns

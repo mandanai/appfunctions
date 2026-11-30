@@ -51,4 +51,17 @@ class UpdateToolExposureUseCaseTest {
 
             coVerify(exactly = 1) { catalog.refresh() }
         }
+
+    @Test
+    fun aFunctionThatIsNotReadOnlyIsNeverStoredAsParallelSafe() =
+        runTest {
+            val send = ToolRef("com.chat", "send")
+
+            useCase.setPolicy(send, ToolPolicy(SideEffect.SIDE_EFFECTING, parallelSafe = true, requiresConfirmation = true))
+
+            assertEquals(
+                ToolPolicy(SideEffect.SIDE_EFFECTING, parallelSafe = false, requiresConfirmation = true),
+                settings.toolPolicies.first().overrides.getValue(send),
+            )
+        }
 }

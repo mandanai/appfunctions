@@ -37,6 +37,9 @@ import com.example.appfunctions.agent.domain.appfunction.GetInstalledAppsUseCase
 import com.example.appfunctions.agent.domain.chat.GetChatHistoryUseCase
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
+import com.example.appfunctions.agent.domain.execution.ConfirmationState
+import com.example.appfunctions.agent.domain.execution.ObserveConfirmationsUseCase
+import com.example.appfunctions.agent.domain.execution.ResolveConfirmationUseCase
 import com.example.appfunctions.agent.domain.live.CheckAudioPermissionUseCase
 import com.example.appfunctions.agent.domain.live.CheckVoiceServiceActiveUseCase
 import com.example.appfunctions.agent.domain.pendingintent.ConsumePendingIntentUseCase
@@ -59,6 +62,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -91,6 +95,8 @@ class AgentDemoViewModelTest {
     private lateinit var liveLlmProvider: LiveLlmProvider
     private lateinit var savedStateHandle: SavedStateHandle
     private lateinit var observeActivePendingIntentsUseCase: ObserveActivePendingIntentsUseCase
+    private val observeConfirmationsUseCase: ObserveConfirmationsUseCase = mockk()
+    private val resolveConfirmationUseCase: ResolveConfirmationUseCase = mockk(relaxed = true)
     private lateinit var launchPendingIntentUseCase: LaunchPendingIntentUseCase
     private lateinit var consumePendingIntentUseCase: ConsumePendingIntentUseCase
     private lateinit var getInstalledAppsUseCase: GetInstalledAppsUseCase
@@ -166,6 +172,7 @@ class AgentDemoViewModelTest {
         every { checkVoiceServiceActiveUseCase() } returns true
         every { getChatHistoryUseCase(any()) } returns messagesFlow
         every { observeActivePendingIntentsUseCase() } returns activePendingActionIdsFlow
+        every { observeConfirmationsUseCase() } returns flowOf(ConfirmationState())
 
         coEvery { agentOrchestrator.observeAndProcessMessages(any()) } returns Unit
     }
@@ -202,6 +209,8 @@ class AgentDemoViewModelTest {
             consumePendingIntentUseCase,
             getInstalledAppsUseCase,
             getAppFunctionsUseCase,
+            observeConfirmationsUseCase,
+            resolveConfirmationUseCase,
         ).also { viewModelStore.put("AgentDemoViewModel", it) }
 
     @Test

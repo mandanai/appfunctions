@@ -37,4 +37,6 @@ data class LlmRequest(
     val conversation: List<ConversationItem>,
     val toolSet: ToolSet = ToolSet.NONE,
     val options: GenerationOptions = GenerationOptions(),
+    /** Largest size, in characters, a stateless provider may send; it leaves out the oldest exchanges to stay within it. */
+    val maxContextChars: Int? = null,
 )

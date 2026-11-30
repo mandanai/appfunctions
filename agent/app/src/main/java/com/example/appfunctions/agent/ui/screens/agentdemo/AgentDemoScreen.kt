@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
@@ -141,6 +142,8 @@ import com.example.appfunctions.agent.data.db.entities.MessageRole
 import com.example.appfunctions.agent.data.db.entities.ThreadEntity
 import com.example.appfunctions.agent.domain.AgentStatus
 import com.example.appfunctions.agent.domain.appfunction.AppInfo
+import com.example.appfunctions.agent.domain.execution.ConfirmationDecision
+import com.example.appfunctions.agent.domain.execution.ConfirmationState
 import com.example.appfunctions.agent.ui.screens.debugging.LazyExposedDropdownMenu
 import com.example.appfunctions.agent.ui.screens.main.StatusWarningDialog
 import com.example.appfunctions.agent.ui.theme.AppFunctionsAgentTheme
@@ -513,12 +516,19 @@ fun AgentDemoLoadedScreen(
                                     message.pendingIntentId in uiState.activePendingActionIds,
                                 installedApps = uiState.installedApps,
                                 onConfirmAction = { onEvent(AgentUiEvent.OnConfirmAction(it)) },
+                                confirmations = uiState.confirmations,
+                                onAnswerConfirmation = { id, decision -> onEvent(AgentUiEvent.OnAnswerConfirmation(id, decision)) },
                             )
                         }
                     }
                 }
 
                 val isLiveOnCurrentThread = uiState.liveStatus != null
+                val isAgentBusy =
+                    uiState.currentThread != null &&
+                        !uiState.isCurrentThreadLive &&
+                        !isLiveOnCurrentThread &&
+                        uiState.status != AgentStatus.Idle
                 val isTextInputEnabled =
                     uiState.currentThread != null &&
                         !uiState.isCurrentThreadLive &&
@@ -668,15 +678,24 @@ fun AgentDemoLoadedScreen(
                                             stringResource(R.string.agent_demo_live_start),
                                     )
                                 }
-                                IconButton(
-                                    onClick = sendMessage,
-                                    enabled = isTextInputEnabled && messageText.text.isNotBlank(),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.Send,
-                                        contentDescription =
-                                            stringResource(R.string.agent_demo_send),
-                                    )
+                                if (isAgentBusy) {
+                                    IconButton(onClick = { onEvent(AgentUiEvent.OnStopAgent) }) {
+                                        Icon(
+                                            imageVector = Icons.Default.Stop,
+                                            contentDescription = stringResource(R.string.agent_demo_stop),
+                                        )
+                                    }
+                                } else {
+                                    IconButton(
+                                        onClick = sendMessage,
+                                        enabled = isTextInputEnabled && messageText.text.isNotBlank(),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.Send,
+                                            contentDescription =
+                                                stringResource(R.string.agent_demo_send),
+                                        )
+                                    }
                                 }
                             }
                         },
@@ -872,6 +891,8 @@ fun MessageBubble(
     isValidAction: Boolean,
     installedApps: List<AppInfo>,
     onConfirmAction: (String) -> Unit,
+    confirmations: ConfirmationState = ConfirmationState(),
+    onAnswerConfirmation: (String, ConfirmationDecision) -> Unit = { _, _ -> },
 ) {
     val alignment = if (message.role == MessageRole.USER) Alignment.End else Alignment.Start
     val isError = message.processingStatus == MessageProcessingStatus.FAILED
@@ -1022,6 +1043,14 @@ fun MessageBubble(
                     }
                 }
 
+                if (message.confirmationId != null) {
+                    ConfirmationActions(
+                        confirmationId = message.confirmationId,
+                        confirmations = confirmations,
+                        onAnswer = onAnswerConfirmation,
+                    )
+                }
+
                 if (message.pendingIntentId != null) {
                     Spacer(modifier = Modifier.padding(vertical = 8.dp))
                     androidx.compose.material3.Button(
@@ -1067,6 +1096,44 @@ fun MessageBubble(
 }
 
 @Composable
+private fun ConfirmationActions(
+    confirmationId: String,
+    confirmations: ConfirmationState,
+    onAnswer: (String, ConfirmationDecision) -> Unit,
+) {
+    Spacer(modifier = Modifier.padding(vertical = 8.dp))
+    if (confirmationId in confirmations.pending) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            androidx.compose.material3.Button(
+                onClick = { onAnswer(confirmationId, ConfirmationDecision.CONFIRMED) },
+                shape = CircleShape,
+            ) {
+                Text(stringResource(R.string.agent_demo_confirmation_allow))
+            }
+            androidx.compose.material3.OutlinedButton(
+                onClick = { onAnswer(confirmationId, ConfirmationDecision.DENIED) },
+                shape = CircleShape,
+            ) {
+                Text(stringResource(R.string.agent_demo_confirmation_deny))
+            }
+        }
+    } else {
+        Text(
+            text =
+                stringResource(
+                    when (confirmations.decisions[confirmationId]) {
+                        ConfirmationDecision.CONFIRMED -> R.string.agent_demo_confirmation_allowed
+                        ConfirmationDecision.DENIED -> R.string.agent_demo_confirmation_denied
+                        ConfirmationDecision.EXPIRED, null -> R.string.agent_demo_confirmation_expired
+                    },
+                ),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
 fun StatusIndicator(
     status: AgentStatus,
     packageManager: PackageManager,
@@ -1108,6 +1175,14 @@ fun StatusIndicator(
             AppStatusCard(
                 packageNames = listOf(status.packageName),
                 statusText = stringResource(R.string.agent_demo_connecting),
+                packageManager = packageManager,
+            )
+        }
+
+        is AgentStatus.AwaitingConfirmation -> {
+            AppStatusCard(
+                packageNames = listOf(status.packageName),
+                statusText = stringResource(R.string.agent_demo_awaiting_confirmation),
                 packageManager = packageManager,
             )
         }
