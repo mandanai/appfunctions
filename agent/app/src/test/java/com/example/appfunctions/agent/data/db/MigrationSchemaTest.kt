@@ -179,4 +179,31 @@ class MigrationSchemaTest {
 
         assertEquals(true, failed)
     }
+
+    @Test
+    fun `migrating 6 to 7 produces exactly the exported version 7 schema`() {
+        MIGRATION_4_5.migrate(db)
+        MIGRATION_5_6.migrate(db)
+        MIGRATION_6_7.migrate(db)
+
+        assertEquals(expectedSchema(7), schema())
+    }
+
+    @Test
+    fun `migrating 6 to 7 keeps data and the journal cascades with threads`() {
+        db.execSQL("INSERT INTO threads (threadId, createdAt, llmModel) VALUES ('t1', 1, '{}'), ('t2', 2, '{}')")
+        MIGRATION_4_5.migrate(db)
+        MIGRATION_5_6.migrate(db)
+
+        MIGRATION_6_7.migrate(db)
+
+        assertEquals(2, count("threads"))
+        assertEquals(0, count("tool_executions"))
+        db.execSQL(
+            "INSERT INTO tool_executions (threadId, callId, toolRef, argumentsHash, finished, startedAt) " +
+                "VALUES ('t1', 'c1', 'p/f', 'h', 0, 1)",
+        )
+        db.execSQL("DELETE FROM threads WHERE threadId = 't1'")
+        assertEquals(0, count("tool_executions"))
+    }
 }

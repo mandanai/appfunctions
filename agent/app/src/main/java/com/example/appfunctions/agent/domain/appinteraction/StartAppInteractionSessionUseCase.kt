@@ -25,6 +25,9 @@ import androidx.annotation.RequiresApi
 import com.example.appfunctions.agent.data.AppInteractionSessionRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
@@ -43,6 +46,8 @@ class StartAppInteractionSessionUseCase
         private val appInteractionSessionRepository: AppInteractionSessionRepository,
         private val handleUserConsentUseCase: HandleUserConsentUseCase,
     ) {
+        private val locks = ConcurrentHashMap<String, Mutex>()
+
         /**
          * Starts a new [AppInteractionSession] or updates an existing session cached for
          * [threadId] to include [targetPackages].
@@ -56,17 +61,22 @@ class StartAppInteractionSessionUseCase
         suspend operator fun invoke(
             threadId: String,
             targetPackages: List<String>,
-        ): AppInteractionSession {
-            val previouslySavedSession = appInteractionSessionRepository.getSession(threadId)
-            if (previouslySavedSession != null) {
-                // Always update the target packages. If it is already approved, the API would
-                // simply return without asking additional user consent.
-                return updateExistingSession(previouslySavedSession, targetPackages)
+        ): AppInteractionSession =
+            // One caller per thread at a time, so concurrent first calls can't each create a session and leak one.
+            lockFor(threadId).withLock {
+                val previouslySavedSession = appInteractionSessionRepository.getSession(threadId)
+                if (previouslySavedSession != null) {
+                    // Always update the target packages. If it is already approved, the API would
+                    // simply return without asking additional user consent.
+                    updateExistingSession(previouslySavedSession, targetPackages)
+                } else {
+                    createSession(targetPackages).also {
+                        appInteractionSessionRepository.saveSession(threadId, it)
+                    }
+                }
             }
-            return createSession(targetPackages).also {
-                appInteractionSessionRepository.saveSession(threadId, it)
-            }
-        }
+
+        private fun lockFor(threadId: String): Mutex = locks.getOrPut(threadId) { Mutex() }
 
         @RequiresApi(Build.VERSION_CODES_FULL.CINNAMON_BUN_2)
         private suspend fun updateExistingSession(

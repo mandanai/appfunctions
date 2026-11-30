@@ -22,6 +22,7 @@ data class AgentLoopLimits(
     val maxModelRounds: Int = DEFAULT_MAX_MODEL_ROUNDS,
     val maxToolCallsPerTurn: Int = DEFAULT_MAX_TOOL_CALLS,
     val maxTurnDurationMillis: Long = DEFAULT_MAX_TURN_DURATION_MILLIS,
+    val toolTimeoutMillis: Long = DEFAULT_TOOL_TIMEOUT_MILLIS,
     val maxToolResultChars: Int = DEFAULT_MAX_TOOL_RESULT_CHARS,
     val maxRepeatedCalls: Int = DEFAULT_MAX_REPEATED_CALLS,
     val maxConsecutiveRejectedRounds: Int = DEFAULT_MAX_REJECTED_ROUNDS,
@@ -30,6 +31,7 @@ data class AgentLoopLimits(
         const val DEFAULT_MAX_MODEL_ROUNDS = 25
         const val DEFAULT_MAX_TOOL_CALLS = 30
         const val DEFAULT_MAX_TURN_DURATION_MILLIS = 300_000L
+        const val DEFAULT_TOOL_TIMEOUT_MILLIS = 120_000L
         const val DEFAULT_MAX_TOOL_RESULT_CHARS = 16_000
         const val DEFAULT_MAX_REPEATED_CALLS = 3
         const val DEFAULT_MAX_REJECTED_ROUNDS = 2

@@ -18,6 +18,23 @@ package com.example.appfunctions.agent.data.db
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
+/** Adds the journal of side-effecting calls; existing data is untouched and has no unfinished calls. */
+val MIGRATION_6_7 =
+    object : Migration(6, 7) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `tool_executions` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                    "`threadId` TEXT NOT NULL, `callId` TEXT NOT NULL, `toolRef` TEXT NOT NULL, " +
+                    "`argumentsHash` TEXT NOT NULL, `finished` INTEGER NOT NULL, `startedAt` INTEGER NOT NULL, " +
+                    "FOREIGN KEY(`threadId`) REFERENCES `threads`(`threadId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+            )
+            db.execSQL(
+                "CREATE UNIQUE INDEX IF NOT EXISTS `index_tool_executions_threadId_callId` " +
+                    "ON `tool_executions` (`threadId`, `callId`)",
+            )
+        }
+    }
+
 /** Adds the provider profile a thread was bound to; existing threads keep a null snapshot and are bound on their next message. */
 val MIGRATION_5_6 =
     object : Migration(5, 6) {

@@ -17,12 +17,17 @@ package com.example.appfunctions.agent.domain.execution
 
 import com.example.appfunctions.agent.domain.tools.ToolRef
 import java.math.BigDecimal
+import java.security.MessageDigest
 
 /** What makes two calls the same: the function and its arguments, compared as values rather than as text. */
 data class CallKey(
     val ref: ToolRef,
     val arguments: String,
 ) {
+    /** A stable digest of the arguments, so a record can tell calls apart without keeping their content. */
+    val argumentsHash: String
+        get() = MessageDigest.getInstance("SHA-256").digest(arguments.toByteArray()).joinToString("") { "%02x".format(it) }
+
     companion object {
         fun of(
             ref: ToolRef,

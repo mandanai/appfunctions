@@ -34,6 +34,9 @@ object ToolFailureReason {
     const val DUPLICATE_CALL_ID = "duplicate_call_id"
     const val LIMIT_TOOL_CALLS = "limit_tool_calls"
     const val AWAITING_USER = "awaiting_user"
+    const val TIMEOUT = "timeout"
+    const val CANCELLED = "cancelled"
+    const val JOURNAL_UNAVAILABLE = "journal_unavailable"
 }
 
 /**

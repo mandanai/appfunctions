@@ -36,6 +36,7 @@ import com.example.appfunctions.agent.data.AgentInternalTools.Companion.EXPAND_T
 import com.example.appfunctions.agent.data.ChatRepository
 import com.example.appfunctions.agent.data.FakeConversationRepository
 import com.example.appfunctions.agent.data.FakeResultImageReader
+import com.example.appfunctions.agent.data.FakeToolExecutionJournal
 import com.example.appfunctions.agent.data.LlmModel
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.ServiceTier
@@ -94,11 +95,17 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -113,6 +120,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.concurrent.atomic.AtomicBoolean
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -141,6 +149,7 @@ class AgentOrchestratorTest {
     private val sendMessageUseCase: SendMessageUseCase = mockk(relaxed = true)
     private val savePendingIntentUseCase: SavePendingIntentUseCase = mockk(relaxed = true)
 
+    private val journal = FakeToolExecutionJournal()
     private var limits = AgentLoopLimits()
     private var nowMillis = 0L
     private val limitsProvider =
@@ -165,7 +174,7 @@ class AgentOrchestratorTest {
                 observePendingMessagesUseCase = observePendingMessagesUseCase,
                 sendMessageUseCase = sendMessageUseCase,
                 updateMessageUseCase = updateMessageUseCase,
-                manageConversationUseCase = ManageConversationUseCase(conversationRepository, chatRepository),
+                manageConversationUseCase = ManageConversationUseCase(conversationRepository, chatRepository, journal),
                 llmProviderFactory = llmProviderFactory,
                 providerResolver = providerResolver,
                 settingsRepository = settingsRepository,
@@ -178,6 +187,7 @@ class AgentOrchestratorTest {
                         executeAppFunctionUseCase = executeAppFunctionUseCase,
                         loadResultImagesUseCase = LoadResultImagesUseCase(resultImageReader),
                         buildToolSetUseCase = buildToolSetUseCase(),
+                        toolExecutionJournal = journal,
                     ),
                 savePendingIntentUseCase = savePendingIntentUseCase,
                 loopLimitsProvider = limitsProvider,
@@ -1983,6 +1993,94 @@ class AgentOrchestratorTest {
                     processingStatus = MessageProcessingStatus.FAILED,
                 )
             }
+        }
+
+    @Test
+    fun `a side-effecting call is journaled before it runs and closed after`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1"))))
+            fake.enqueueResponse(textTurn("i2", "done"))
+            var unfinishedWhileRunning: Set<String> = emptySet()
+            every { convertInputToAppFunctionDataUseCase(any(), any(), any()) } returns Result.success(AppFunctionData.EMPTY)
+            coEvery { executeAppFunctionUseCase(any(), any(), any()) } coAnswers {
+                unfinishedWhileRunning = journal.unfinishedCallIds(threadId)
+                ExecuteAppFunctionResult.Data(AppFunctionData.EMPTY, """{"ok":true}""")
+            }
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(setOf("c1"), unfinishedWhileRunning)
+            assertEquals(emptySet<String>(), journal.unfinishedCallIds(threadId))
+        }
+
+    @Test
+    fun `a call that cannot be journaled is not run`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1"))))
+            fake.enqueueResponse(textTurn("i2", "done"))
+            journal.failToStart = IllegalStateException("disk full")
+            stubToolExecution()
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            coVerify(exactly = 0) { executeAppFunctionUseCase(any(), any(), any()) }
+            val result = allToolResults(threadId).single().single()
+            assertEquals(ToolOutcome.NOT_EXECUTED, result.status)
+            assertEquals(ToolFailureReason.JOURNAL_UNAVAILABLE, result.reason)
+        }
+
+    @Test
+    fun `a side-effecting call that times out is uncertain and the turn carries on`() =
+        runTest {
+            limits = AgentLoopLimits(toolTimeoutMillis = 1_000)
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1"))))
+            fake.enqueueResponse(textTurn("i2", "I could not confirm that"))
+            every { convertInputToAppFunctionDataUseCase(any(), any(), any()) } returns Result.success(AppFunctionData.EMPTY)
+            coEvery { executeAppFunctionUseCase(any(), any(), any()) } coAnswers {
+                delay(5_000)
+                ExecuteAppFunctionResult.Data(AppFunctionData.EMPTY, """{"ok":true}""")
+            }
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            val result = allToolResults(threadId).single().single()
+            assertEquals(ToolOutcome.UNCERTAIN, result.status)
+            assertEquals(ToolFailureReason.TIMEOUT, result.reason)
+            assertEquals(2, fake.requests.size)
+            assertEquals(emptySet<String>(), journal.unfinishedCallIds(threadId))
+        }
+
+    @Test
+    fun `cancelling during a call records it as uncertain and the rest as not run`() =
+        runTest {
+            limits = AgentLoopLimits(toolTimeoutMillis = Long.MAX_VALUE / 2)
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1", "a"), noteCall("c2", "b"))))
+            every { convertInputToAppFunctionDataUseCase(any(), any(), any()) } returns Result.success(AppFunctionData.EMPTY)
+            val callIsRunning = AtomicBoolean(false)
+            coEvery { executeAppFunctionUseCase(any(), any(), any()) } coAnswers {
+                callIsRunning.set(true)
+                awaitCancellation()
+            }
+
+            // A real dispatcher, so the test scheduler can't skip ahead and fire the call's timeout.
+            val job = launch(Dispatchers.Default) { agentOrchestrator.observeAndProcessMessages(threadId) }
+            withContext(Dispatchers.Default) { withTimeout(10_000) { while (!callIsRunning.get()) delay(5) } }
+            job.cancelAndJoin()
+
+            val results = allToolResults(threadId).single()
+            assertEquals(listOf("c1", "c2"), results.map { it.callId })
+            assertEquals(listOf(ToolOutcome.UNCERTAIN, ToolOutcome.NOT_EXECUTED), results.map { it.status })
+            assertEquals(ToolFailureReason.CANCELLED, results[0].reason)
+            assertEquals(emptySet<String>(), journal.unfinishedCallIds(threadId))
+            assertEquals(AgentStatus.Idle, agentOrchestrator.status.value)
         }
 
     private fun mockLlmResponses(

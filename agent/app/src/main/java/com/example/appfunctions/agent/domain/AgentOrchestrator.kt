@@ -376,7 +376,10 @@ class AgentOrchestrator
                     val textContent = textParts.joinToString("\n") { it.text }
 
                     if (toolCalls.isNotEmpty()) {
-                        val batch = toolCallExecutor.execute(toolCalls, context)
+                        val batch =
+                            toolCallExecutor.execute(toolCalls, context) { interrupted ->
+                                persistToolResults(message.threadId, turn, interrupted, conversation)
+                            }
                         persistToolResults(message.threadId, turn, batch.outputs, conversation)
                         val pendingIntent = batch.pendingIntent
                         if (pendingIntent != null) {

@@ -20,6 +20,7 @@ import android.util.Log
 import androidx.appfunctions.metadata.AppFunctionMetadata
 import com.example.appfunctions.agent.data.AgentInternalTools
 import com.example.appfunctions.agent.data.ToolDiscoveryTools
+import com.example.appfunctions.agent.data.ToolExecutionJournal
 import com.example.appfunctions.agent.data.db.entities.MessageAttachment
 import com.example.appfunctions.agent.domain.LlmResponsePart
 import com.example.appfunctions.agent.domain.ToolOutput
@@ -39,6 +40,9 @@ import com.example.appfunctions.agent.domain.tools.ToolSetOptions
 import com.example.appfunctions.agent.domain.tools.toToolRef
 import com.example.appfunctions.agent.llm.core.ToolOutcome
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import javax.inject.Inject
@@ -81,16 +85,26 @@ class ToolCallExecutor
         private val executeAppFunctionUseCase: ExecuteAppFunctionUseCase,
         private val loadResultImagesUseCase: LoadResultImagesUseCase,
         private val buildToolSetUseCase: BuildToolSetUseCase,
+        private val toolExecutionJournal: ToolExecutionJournal,
     ) {
+        /**
+         * Runs [calls]. If the caller is cancelled, [onInterrupted] receives one result per call (the ones
+         * already answered, a call that was running as uncertain, the rest as not executed) before the
+         * cancellation continues, so a cancelled batch is never left with unanswered calls.
+         */
         suspend fun execute(
             calls: List<LlmResponsePart>,
             context: ToolExecutionContext,
+            onInterrupted: suspend (List<ToolOutput>) -> Unit = {},
         ): BatchResult {
             context.ledger.startBatch()
-            return Batch(context).run(calls)
+            return Batch(context, onInterrupted).run(calls)
         }
 
-        private inner class Batch(private val context: ToolExecutionContext) {
+        private inner class Batch(
+            private val context: ToolExecutionContext,
+            private val onInterrupted: suspend (List<ToolOutput>) -> Unit,
+        ) {
             private val outputs = mutableListOf<ToolOutput>()
             private val attachments = mutableListOf<MessageAttachment>()
             private val exploredApps = mutableListOf<String>()
@@ -98,7 +112,76 @@ class ToolCallExecutor
             private var invokedAppFunction = false
             private var pendingIntent: PendingIntent? = null
 
+            /** True from just before a side-effecting call is sent until its outcome is recorded. */
+            private var mayHaveRun = false
+
             suspend fun run(calls: List<LlmResponsePart>): BatchResult {
+                try {
+                    runAll(calls)
+                } catch (e: CancellationException) {
+                    withContext(NonCancellable) { interrupt(calls) }
+                    throw e
+                }
+                return BatchResult(outputs.toList(), attachments.toList(), exploredApps, discoveredTools, invokedAppFunction, pendingIntent)
+            }
+
+            /** Answers every call that has no result: the one that was running as uncertain, the others as not run. */
+            private suspend fun interrupt(calls: List<LlmResponsePart>) {
+                val message = "The request was cancelled"
+                val unanswered = calls.filter(::isCall).drop(outputs.size)
+                val running = mayHaveRun
+                unanswered.forEachIndexed { index, part ->
+                    val (functionId, callId, packageName) =
+                        when (part) {
+                            is LlmResponsePart.ToolCall -> Triple(part.functionId, part.callId, part.packageName)
+                            is LlmResponsePart.UnknownToolCall -> Triple(part.name, part.callId, null)
+                            is LlmResponsePart.InvalidToolCallArguments -> Triple(part.name, part.callId, null)
+                            else -> return@forEachIndexed
+                        }
+                    outputs +=
+                        if (index == 0 && running) {
+                            ToolResultEnvelope.output(
+                                functionId,
+                                callId,
+                                ToolOutcome.UNCERTAIN,
+                                ToolFailureReason.CANCELLED,
+                                "$message while this call was running. It may or may not have taken effect.",
+                                packageName,
+                            )
+                        } else {
+                            ToolResultEnvelope.notExecuted(
+                                functionId,
+                                callId,
+                                ToolFailureReason.CANCELLED,
+                                "$message before this call started, so it did not run.",
+                                packageName,
+                            )
+                        }
+                }
+                runCatching {
+                    onInterrupted(
+                        outputs.toList(),
+                    )
+                }.onFailure { Log.e(TAG, "Could not save the results of a cancelled batch", it) }
+                if (running) {
+                    unanswered.firstOrNull()?.let { runCatching { toolExecutionJournal.markFinished(context.threadId, callIdOf(it)) } }
+                }
+            }
+
+            private fun isCall(part: LlmResponsePart): Boolean =
+                part is LlmResponsePart.ToolCall ||
+                    part is LlmResponsePart.UnknownToolCall ||
+                    part is LlmResponsePart.InvalidToolCallArguments
+
+            private fun callIdOf(part: LlmResponsePart): String =
+                when (part) {
+                    is LlmResponsePart.ToolCall -> part.callId
+                    is LlmResponsePart.UnknownToolCall -> part.callId
+                    is LlmResponsePart.InvalidToolCallArguments -> part.callId
+                    else -> ""
+                }
+
+            private suspend fun runAll(calls: List<LlmResponsePart>) {
                 for ((index, part) in calls.withIndex()) {
                     when (part) {
                         is LlmResponsePart.ToolCall -> runCall(part)
@@ -129,7 +212,6 @@ class ToolCallExecutor
                         break
                     }
                 }
-                return BatchResult(outputs.toList(), attachments.toList(), exploredApps, discoveredTools, invokedAppFunction, pendingIntent)
             }
 
             private fun emit(
@@ -138,6 +220,7 @@ class ToolCallExecutor
                 sideEffecting: Boolean,
             ) {
                 outputs += output
+                mayHaveRun = false
                 context.ledger.record(output.callId, output.functionId, key, sideEffecting, output.status)
             }
 
@@ -257,14 +340,66 @@ class ToolCallExecutor
                     return
                 }
 
-                when (
-                    val executionResult =
+                if (sideEffecting) {
+                    mayHaveRun = true
+                    try {
+                        toolExecutionJournal.markStarted(context.threadId, toolCall.callId, ref, key.argumentsHash)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Could not journal ${toolCall.functionId}; not running it", e)
+                        emit(
+                            ToolResultEnvelope.notExecuted(
+                                toolCall.functionId,
+                                toolCall.callId,
+                                ToolFailureReason.JOURNAL_UNAVAILABLE,
+                                "The call could not be recorded safely, so it was not run.",
+                                toolCall.packageName,
+                            ),
+                            key,
+                            sideEffecting,
+                        )
+                        return
+                    }
+                }
+
+                val executionResult =
+                    withTimeoutOrNull(context.limits.toolTimeoutMillis) {
                         executeAppFunctionUseCase(
                             function = matchingTool,
                             parameters = appFunctionData.getOrThrow(),
                             threadId = context.threadId,
                         )
-                ) {
+                    }
+                if (executionResult == null) {
+                    val seconds = context.limits.toolTimeoutMillis / MILLIS_PER_SECOND
+                    emit(
+                        if (sideEffecting) {
+                            ToolResultEnvelope.output(
+                                toolCall.functionId,
+                                toolCall.callId,
+                                ToolOutcome.UNCERTAIN,
+                                ToolFailureReason.TIMEOUT,
+                                "The call did not answer within $seconds seconds. It may or may not have taken effect.",
+                                toolCall.packageName,
+                            )
+                        } else {
+                            ToolResultEnvelope.output(
+                                toolCall.functionId,
+                                toolCall.callId,
+                                ToolOutcome.FAILED,
+                                ToolFailureReason.TIMEOUT,
+                                "The call did not answer within $seconds seconds.",
+                                toolCall.packageName,
+                            )
+                        },
+                        key,
+                        sideEffecting,
+                    )
+                    finishJournal(toolCall.callId, sideEffecting)
+                    return
+                }
+                when (executionResult) {
                     is ExecuteAppFunctionResult.Data -> {
                         val resultImages = loadResultImagesUseCase(matchingTool, executionResult)
                         val content = capped(executionResult.formattedJson + resultImages.skipped.toNotes())
@@ -337,6 +472,21 @@ class ToolCallExecutor
                         emit(output, key, sideEffecting)
                     }
                 }
+                finishJournal(toolCall.callId, sideEffecting)
+            }
+
+            private suspend fun finishJournal(
+                callId: String,
+                sideEffecting: Boolean,
+            ) {
+                if (!sideEffecting) return
+                try {
+                    toolExecutionJournal.markFinished(context.threadId, callId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Could not close the journal entry of $callId", e)
+                }
             }
 
             private fun rejectedArguments(
@@ -395,5 +545,6 @@ class ToolCallExecutor
 
         private companion object {
             const val TAG = "ToolCallExecutor"
+            const val MILLIS_PER_SECOND = 1000L
         }
     }

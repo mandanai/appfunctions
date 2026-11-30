@@ -24,12 +24,12 @@ import com.example.appfunctions.agent.llm.core.ToolOutcome
 import com.example.appfunctions.agent.llm.core.ToolResult
 
 object TranscriptSanitizer {
-    /** A call with no recorded result: it is not known to have run, so the model must not assume it did. */
+    /** A call with no recorded result may have run, so the model is told its outcome is unknown. */
     val UNANSWERED_CALL_RESULT =
         ToolResultEnvelope.content(
-            ToolOutcome.NOT_EXECUTED,
+            ToolOutcome.UNCERTAIN,
             ToolFailureReason.INTERRUPTED,
-            "The call was interrupted before it produced a result. It is not known whether it took effect.",
+            "No result was recorded for this call. It is not known whether it took effect.",
         )
 
     /**
@@ -61,7 +61,7 @@ object TranscriptSanitizer {
                                             wireName = call.wireName,
                                             functionId = call.functionId ?: call.wireName,
                                             result = UNANSWERED_CALL_RESULT,
-                                            status = ToolOutcome.NOT_EXECUTED,
+                                            status = ToolOutcome.UNCERTAIN,
                                             reason = ToolFailureReason.INTERRUPTED,
                                         )
                                 },
