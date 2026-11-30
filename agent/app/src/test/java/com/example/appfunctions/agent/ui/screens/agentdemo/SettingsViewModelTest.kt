@@ -18,6 +18,8 @@ package com.example.appfunctions.agent.ui.screens.agentdemo
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.ServiceTier
 import com.example.appfunctions.agent.domain.LlmProviderFactory
+import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
+import com.example.appfunctions.agent.domain.execution.LimitField
 import com.example.appfunctions.agent.domain.providers.ManageProviderProfilesUseCase
 import com.example.appfunctions.agent.domain.providers.ProfileStatus
 import com.example.appfunctions.agent.llm.configuration.AuthHeader
@@ -101,6 +103,23 @@ class SettingsViewModelTest {
             testScheduler.advanceUntilIdle()
 
             assertEquals(ServiceTier.PRIORITY, viewModel.uiState.value.serviceTier)
+            job.cancel()
+        }
+
+    @Test
+    fun setAgentLoopLimit_changesOnlyThatLimitAndRestoreBringsBackTheDefaults() =
+        runTest {
+            val job = backgroundScope.launch { viewModel.uiState.collect {} }
+
+            viewModel.setAgentLoopLimit(LimitField.TOOL_CALLS, 12)
+            testScheduler.advanceUntilIdle()
+            val changed = viewModel.uiState.value.agentLoopLimits
+            assertEquals(12, changed.maxToolCallsPerTurn)
+            assertEquals(AgentLoopLimits().maxModelRounds, changed.maxModelRounds)
+
+            viewModel.restoreAgentLoopLimits()
+            testScheduler.advanceUntilIdle()
+            assertEquals(AgentLoopLimits(), viewModel.uiState.value.agentLoopLimits)
             job.cancel()
         }
 

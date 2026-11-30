@@ -37,6 +37,9 @@ object ToolFailureReason {
     const val TIMEOUT = "timeout"
     const val CANCELLED = "cancelled"
     const val JOURNAL_UNAVAILABLE = "journal_unavailable"
+    const val USER_DENIED = "user_denied"
+    const val CONFIRMATION_EXPIRED = "confirmation_expired"
+    const val CONFIRMATION_UNAVAILABLE = "confirmation_unavailable"
 }
 
 /**

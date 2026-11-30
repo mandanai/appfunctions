@@ -42,6 +42,7 @@ import com.example.appfunctions.agent.llm.core.NetworkFailureKind
 import com.example.appfunctions.agent.llm.core.OutputLimit
 import com.example.appfunctions.agent.llm.core.ProviderCapabilities
 import com.example.appfunctions.agent.llm.core.Support
+import com.example.appfunctions.agent.llm.mapping.ContextBudget
 import com.example.appfunctions.agent.llm.mapping.TranscriptSanitizer
 import com.example.appfunctions.agent.llm.mapping.llmErrorForStatus
 import com.example.appfunctions.agent.llm.mapping.restrictTo
@@ -124,6 +125,7 @@ class OpenAiCompatibleProvider(
         val body: String,
         val registry: ToolRegistry,
         val dropped: List<DroppedParameter>,
+        val error: LlmError? = null,
     )
 
     /** What one HTTP exchange came to: a complete reply, or a failure to get one. */
@@ -151,6 +153,7 @@ class OpenAiCompatibleProvider(
     ): LlmResponse {
         credentialError?.let { return LlmResponse.Failure(it) }
         val built = buildRequest(request, stream = false)
+        built.error?.let { return LlmResponse.Failure(it) }
         val attempt =
             retrying(policy, Duration.ofMillis(profile.timeouts.requestMillis), random, sleep) { info ->
                 val result = send(HttpMethod.Post, "chat/completions", built.body, info)
@@ -186,6 +189,10 @@ class OpenAiCompatibleProvider(
                 return@flow
             }
             val built = buildRequest(request, stream = true)
+            built.error?.let {
+                emit(LlmStreamEvent.Failed(it))
+                return@flow
+            }
             val streamTimeoutMillis = profile.timeouts.requestMillis * STREAM_REQUEST_TIMEOUT_FACTOR
             var emittedAny = false
             val end =
@@ -333,10 +340,41 @@ class OpenAiCompatibleProvider(
         val registry = toolSet.registry
         val convertedTools = registry.declarations.map { toolRenderer.render(it, strict = it.ref in toolSet.strictEligible) }
 
+        val answered = TranscriptSanitizer.answerDanglingToolCalls(request.conversation)
+        val fixedChars = request.systemInstruction.length + convertedTools.sumOf { it.toString().length }
+        val fit =
+            request.maxContextChars?.let {
+                ContextBudget.fit(
+                    answered,
+                    fixedChars,
+                    it,
+                )
+            } ?: ContextBudget.Fit.Fits(answered, omitted = false)
+        val conversation =
+            when (fit) {
+                is ContextBudget.Fit.Fits -> fit.conversation
+                is ContextBudget.Fit.TooLarge ->
+                    return BuiltRequest(
+                        body = "",
+                        registry = registry,
+                        dropped = restricted.dropped,
+                        error =
+                            LlmError.InvalidRequest(
+                                "The request is about ${fit.neededChars} characters, over the limit of ${fit.maxChars}, " +
+                                    "even without the earlier conversation. Start a new thread, or raise the context limit.",
+                            ),
+                    )
+            }
+        val systemInstruction =
+            if (fit is ContextBudget.Fit.Fits && fit.omitted) {
+                request.systemInstruction + "\nEarlier parts of this conversation were left out to fit the context limit."
+            } else {
+                request.systemInstruction
+            }
         val messages =
             renderMessages(
-                request.systemInstruction,
-                TranscriptSanitizer.answerDanglingToolCalls(request.conversation),
+                systemInstruction,
+                conversation,
                 profile.id,
             ) { call ->
                 val ref = call.packageName?.let { pkg -> call.functionId?.let { id -> ToolRef(pkg, id) } }

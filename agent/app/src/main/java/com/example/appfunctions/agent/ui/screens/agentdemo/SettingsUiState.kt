@@ -16,6 +16,7 @@
 package com.example.appfunctions.agent.ui.screens.agentdemo
 
 import com.example.appfunctions.agent.data.ServiceTier
+import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
 import com.example.appfunctions.agent.domain.providers.ProviderProfileItem
 import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveVoice
 
@@ -25,4 +26,5 @@ data class SettingsUiState(
     val progressiveToolDisclosure: Boolean = true,
     val geminiLiveVoice: GeminiLiveVoice = GeminiLiveVoice.DEFAULT,
     val providers: List<ProviderProfileItem> = emptyList(),
+    val agentLoopLimits: AgentLoopLimits = AgentLoopLimits(),
 )

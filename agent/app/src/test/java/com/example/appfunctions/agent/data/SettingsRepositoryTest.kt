@@ -21,8 +21,12 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
+import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
+import com.example.appfunctions.agent.domain.tools.SideEffect
 import com.example.appfunctions.agent.domain.tools.ToolExposureMode
 import com.example.appfunctions.agent.domain.tools.ToolExposureSettings
+import com.example.appfunctions.agent.domain.tools.ToolPolicy
+import com.example.appfunctions.agent.domain.tools.ToolPolicySettings
 import com.example.appfunctions.agent.domain.tools.ToolRef
 import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveVoice
 import kotlinx.coroutines.flow.first
@@ -157,5 +161,53 @@ class SettingsRepositoryTest {
 
             assertEquals(false, policy.permits(ToolRef("com.chat", "send")))
             assertEquals(true, policy.permits(ToolRef("com.notes", "create")))
+        }
+
+    @Test
+    fun toolPolicies_defaultToNoOverrides() =
+        runTest {
+            assertEquals(ToolPolicySettings(), repository.toolPolicies.first())
+        }
+
+    @Test
+    fun setToolPolicy_persistsAndTheDefaultPolicyRemovesTheOverride() =
+        runTest {
+            val send = ToolRef("com.chat", "com.chat.Fns#send")
+            val policy =
+                ToolPolicy(SideEffect.READ_ONLY, parallelSafe = true, requiresConfirmation = false, idempotencyKeyParameter = "key")
+
+            repository.setToolPolicy(send, policy)
+            assertEquals(mapOf(send to policy), repository.toolPolicies.first().overrides)
+
+            repository.setToolPolicy(send, ToolPolicy.DEFAULT)
+            assertEquals(emptyMap<ToolRef, ToolPolicy>(), repository.toolPolicies.first().overrides)
+        }
+
+    @Test
+    fun toolPolicies_ignoreStoredDataThatCannotBeRead() =
+        runTest {
+            dataStore.edit { it[stringPreferencesKey("tool_policies")] = "not json" }
+
+            assertEquals(ToolPolicySettings(), repository.toolPolicies.first())
+        }
+
+    @Test
+    fun agentLoopLimits_defaultAndPersistAndAreBoundedOnTheWayIn() =
+        runTest {
+            assertEquals(AgentLoopLimits(), repository.agentLoopLimits.first())
+
+            repository.setAgentLoopLimits(AgentLoopLimits(maxModelRounds = 7, maxToolCallsPerTurn = 100_000))
+
+            val stored = repository.agentLoopLimits.first()
+            assertEquals(7, stored.maxModelRounds)
+            assertEquals(500, stored.maxToolCallsPerTurn)
+        }
+
+    @Test
+    fun agentLoopLimits_ignoreStoredDataThatCannotBeRead() =
+        runTest {
+            dataStore.edit { it[stringPreferencesKey("agent_loop_limits")] = "{{" }
+
+            assertEquals(AgentLoopLimits(), repository.agentLoopLimits.first())
         }
 }

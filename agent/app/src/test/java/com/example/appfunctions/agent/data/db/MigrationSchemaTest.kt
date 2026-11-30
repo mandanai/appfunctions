@@ -206,4 +206,31 @@ class MigrationSchemaTest {
         db.execSQL("DELETE FROM threads WHERE threadId = 't1'")
         assertEquals(0, count("tool_executions"))
     }
+
+    @Test
+    fun `migrating 7 to 8 produces exactly the exported version 8 schema`() {
+        MIGRATION_4_5.migrate(db)
+        MIGRATION_5_6.migrate(db)
+        MIGRATION_6_7.migrate(db)
+        MIGRATION_7_8.migrate(db)
+
+        assertEquals(expectedSchema(8), schema())
+    }
+
+    @Test
+    fun `migrating 7 to 8 keeps messages and leaves them without a confirmation`() {
+        db.execSQL("INSERT INTO threads (threadId, createdAt, llmModel) VALUES ('t1', 1, '{}')")
+        db.execSQL(
+            "INSERT INTO messages (messageId, threadId, role, textContent, timestamp, processingStatus, attachments) " +
+                "VALUES ('m1', 't1', 'USER', 'hello', 1, 'PROCESSED', '[]')",
+        )
+        MIGRATION_4_5.migrate(db)
+        MIGRATION_5_6.migrate(db)
+        MIGRATION_6_7.migrate(db)
+
+        MIGRATION_7_8.migrate(db)
+
+        assertEquals(1, count("messages"))
+        assertEquals(1, count("messages WHERE confirmationId IS NULL"))
+    }
 }

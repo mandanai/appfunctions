@@ -26,6 +26,8 @@ import com.example.appfunctions.agent.data.db.entities.MessageRole
 import com.example.appfunctions.agent.data.db.entities.ThreadEntity
 import com.example.appfunctions.agent.domain.AgentStatus
 import com.example.appfunctions.agent.domain.LiveAgentStatus
+import com.example.appfunctions.agent.domain.execution.ConfirmationDecision
+import com.example.appfunctions.agent.domain.execution.ConfirmationState
 
 private val previewFlashModel = LlmModel(LlmProviderName.GEMINI, "gemini-3-flash-preview")
 private val previewProModel = LlmModel(LlmProviderName.GEMINI, "gemini-3.1-pro-preview")
@@ -410,4 +412,55 @@ fun AgentDemoScreenLiveTranscriptPreview() {
             ),
         onEvent = {},
     )
+}
+
+@Composable
+private fun ConfirmationPreview(confirmations: ConfirmationState) {
+    val thread = ThreadEntity("thread-1", System.currentTimeMillis(), previewFlashModel, null)
+    val messages =
+        listOf(
+            MessageEntity(
+                "1",
+                "thread-1",
+                MessageRole.USER,
+                "Send hi to Alice",
+                System.currentTimeMillis(),
+                MessageProcessingStatus.PROCESSED,
+            ),
+            MessageEntity(
+                "2",
+                "thread-1",
+                MessageRole.ASSISTANT,
+                "Allow the agent to run sendMessage (com.example.chatapp)?\n{recipient: Alice, text: hi}",
+                System.currentTimeMillis(),
+                MessageProcessingStatus.PROCESSED,
+                confirmationId = "confirmation-1",
+            ),
+        )
+    AgentDemoContent(
+        uiState =
+            AgentUiState.Loaded(
+                messages = messages,
+                status = AgentStatus.AwaitingConfirmation("sendMessage", "com.example.chatapp"),
+                currentThread = thread,
+                confirmations = confirmations,
+            ),
+        onEvent = {},
+    )
+}
+
+/** Screenshot test for a call waiting for the person's approval. */
+@PreviewTest
+@Preview(showBackground = true)
+@Composable
+fun AgentDemoScreenConfirmationPendingPreview() {
+    ConfirmationPreview(ConfirmationState(pending = setOf("confirmation-1")))
+}
+
+/** Screenshot test for a confirmation the person declined. */
+@PreviewTest
+@Preview(showBackground = true)
+@Composable
+fun AgentDemoScreenConfirmationDeclinedPreview() {
+    ConfirmationPreview(ConfirmationState(decisions = mapOf("confirmation-1" to ConfirmationDecision.DENIED)))
 }

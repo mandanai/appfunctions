@@ -19,12 +19,15 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.appfunctions.agent.data.ServiceTier
 import com.example.appfunctions.agent.data.SettingsRepository
+import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
+import com.example.appfunctions.agent.domain.execution.LimitField
 import com.example.appfunctions.agent.domain.providers.ManageProviderProfilesUseCase
 import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveVoice
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -43,12 +46,14 @@ class SettingsViewModel
                 settingsRepository.progressiveToolDisclosure,
                 settingsRepository.geminiLiveVoice,
                 manageProfiles.observeItems(),
-            ) { serviceTier, progressiveToolDisclosure, geminiLiveVoice, providers ->
+                settingsRepository.agentLoopLimits,
+            ) { serviceTier, progressiveToolDisclosure, geminiLiveVoice, providers, limits ->
                 SettingsUiState(
                     serviceTier = serviceTier,
                     progressiveToolDisclosure = progressiveToolDisclosure,
                     geminiLiveVoice = geminiLiveVoice,
                     providers = providers,
+                    agentLoopLimits = limits,
                 )
             }
                 .stateIn(
@@ -67,6 +72,20 @@ class SettingsViewModel
 
         fun setGeminiLiveVoice(voice: GeminiLiveVoice) {
             viewModelScope.launch { settingsRepository.setGeminiLiveVoice(voice) }
+        }
+
+        fun setAgentLoopLimit(
+            field: LimitField,
+            value: Long,
+        ) {
+            viewModelScope.launch {
+                val current = settingsRepository.agentLoopLimits.first()
+                settingsRepository.setAgentLoopLimits(field.set(current, value))
+            }
+        }
+
+        fun restoreAgentLoopLimits() {
+            viewModelScope.launch { settingsRepository.setAgentLoopLimits(AgentLoopLimits()) }
         }
 
         /** Makes [profileId] the profile new conversations start on. */

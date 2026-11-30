@@ -34,7 +34,10 @@ sealed interface Admission {
  * outcome was. It is the only source of the turn's closing summary, so that never claims more than
  * the recorded outcomes.
  */
-class TurnLedger(private val limits: AgentLoopLimits) {
+class TurnLedger(
+    private val limits: AgentLoopLimits,
+    uncertainBefore: Set<CallKey> = emptySet(),
+) {
     private data class Record(
         val callId: String,
         val functionId: String,
@@ -48,6 +51,22 @@ class TurnLedger(private val limits: AgentLoopLimits) {
     private var callCount = 0
     private var batch = 0
     private var rejectedRounds = 0
+    private val uncertain = uncertainBefore.toMutableSet()
+
+    /** Time spent waiting for the person, which does not count against the turn's deadline. */
+    var pausedMillis = 0L
+        private set
+
+    fun addPausedTime(millis: Long) {
+        pausedMillis += millis
+    }
+
+    /** Notes that a call like [key] ended without a known outcome, so running it again is not automatic. */
+    fun markUncertain(key: CallKey) {
+        uncertain += key
+    }
+
+    fun wasUncertain(key: CallKey): Boolean = key in uncertain
 
     /** Marks the start of the calls of one assistant message. */
     fun startBatch() {
@@ -95,6 +114,7 @@ class TurnLedger(private val limits: AgentLoopLimits) {
         status: ToolOutcome,
     ) {
         records += Record(callId, functionId, status)
+        if (key != null && status == ToolOutcome.SUCCEEDED) uncertain -= key
         if (sideEffecting && key != null && (status == ToolOutcome.SUCCEEDED || status == ToolOutcome.UNCERTAIN)) {
             effective.putIfAbsent(key, callId to batch)
         }

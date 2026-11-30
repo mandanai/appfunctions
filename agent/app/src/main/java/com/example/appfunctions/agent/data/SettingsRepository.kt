@@ -15,9 +15,12 @@
  */
 package com.example.appfunctions.agent.data
 
+import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
 import com.example.appfunctions.agent.domain.tools.ToolExposureMode
 import com.example.appfunctions.agent.domain.tools.ToolExposurePolicy
 import com.example.appfunctions.agent.domain.tools.ToolExposureSettings
+import com.example.appfunctions.agent.domain.tools.ToolPolicy
+import com.example.appfunctions.agent.domain.tools.ToolPolicySettings
 import com.example.appfunctions.agent.domain.tools.ToolRef
 import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveVoice
 import kotlinx.coroutines.flow.Flow
@@ -79,6 +82,21 @@ interface SettingsRepository {
     suspend fun setFunctionHidden(
         function: ToolRef,
         hidden: Boolean,
+    )
+
+    /** Flow of the safeguards of an agent turn. */
+    val agentLoopLimits: Flow<AgentLoopLimits>
+
+    /** Sets the safeguards of an agent turn; values outside what is allowed are brought within it. */
+    suspend fun setAgentLoopLimits(limits: AgentLoopLimits)
+
+    /** Flow of how each function the person has classified is treated. */
+    val toolPolicies: Flow<ToolPolicySettings>
+
+    /** Sets how [function] is treated; the default policy removes the override. */
+    suspend fun setToolPolicy(
+        function: ToolRef,
+        policy: ToolPolicy,
     )
 }
 

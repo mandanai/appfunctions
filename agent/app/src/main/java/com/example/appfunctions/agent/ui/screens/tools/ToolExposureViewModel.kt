@@ -19,6 +19,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.appfunctions.agent.domain.tools.ObserveToolExposureUseCase
 import com.example.appfunctions.agent.domain.tools.ToolExposureMode
+import com.example.appfunctions.agent.domain.tools.ToolPolicy
 import com.example.appfunctions.agent.domain.tools.ToolRef
 import com.example.appfunctions.agent.domain.tools.UpdateToolExposureUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -66,6 +67,13 @@ class ToolExposureViewModel
             offered: Boolean,
         ) {
             viewModelScope.launch { updateToolExposure.setFunctionHidden(function, hidden = !offered) }
+        }
+
+        fun onPolicyChange(
+            function: ToolRef,
+            policy: ToolPolicy,
+        ) {
+            viewModelScope.launch { updateToolExposure.setPolicy(function, policy) }
         }
 
         fun onProfileSelected(profileId: String) {

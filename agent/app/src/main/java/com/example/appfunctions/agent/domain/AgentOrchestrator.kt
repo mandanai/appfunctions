@@ -35,14 +35,17 @@ import com.example.appfunctions.agent.domain.chat.UpdateMessageUseCase
 import com.example.appfunctions.agent.domain.execution.ActiveTools
 import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
 import com.example.appfunctions.agent.domain.execution.AgentLoopLimitsProvider
+import com.example.appfunctions.agent.domain.execution.ConfirmationGate
 import com.example.appfunctions.agent.domain.execution.ToolCallExecutor
 import com.example.appfunctions.agent.domain.execution.ToolExecutionContext
 import com.example.appfunctions.agent.domain.execution.TurnClock
 import com.example.appfunctions.agent.domain.execution.TurnLedger
+import com.example.appfunctions.agent.domain.execution.UncertainCalls
 import com.example.appfunctions.agent.domain.pendingintent.SavePendingIntentUseCase
 import com.example.appfunctions.agent.domain.tools.BuildToolSetUseCase
 import com.example.appfunctions.agent.domain.tools.ToolBudget
 import com.example.appfunctions.agent.domain.tools.ToolKind
+import com.example.appfunctions.agent.domain.tools.ToolPolicyResolver
 import com.example.appfunctions.agent.domain.tools.ToolPriority
 import com.example.appfunctions.agent.domain.tools.ToolSet
 import com.example.appfunctions.agent.domain.tools.ToolSetOptions
@@ -61,6 +64,7 @@ import com.example.appfunctions.agent.llm.core.isSupported
 import com.example.appfunctions.agent.llm.mapping.toLlmResponsePart
 import com.example.appfunctions.agent.llm.mapping.toToolResults
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -69,7 +73,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -92,8 +98,12 @@ class AgentOrchestrator
         private val savePendingIntentUseCase: SavePendingIntentUseCase,
         private val loopLimitsProvider: AgentLoopLimitsProvider,
         private val turnClock: TurnClock,
+        private val confirmationGate: ConfirmationGate,
     ) {
         private val _status = MutableStateFlow<AgentStatus>(AgentStatus.Idle)
+        private val turns = ConcurrentHashMap<String, Job>()
+        private val ledgers = ConcurrentHashMap<String, TurnLedger>()
+        private val stopRequested = ConcurrentHashMap.newKeySet<String>()
 
         /** The current status of the agent. */
         val status: StateFlow<AgentStatus> = _status.asStateFlow()
@@ -112,10 +122,44 @@ class AgentOrchestrator
                 observePendingMessagesUseCase(threadId).collect { message ->
                     if (message != null) {
                         val thread = threadStateFlow.filterNotNull().first()
-                        processMessage(message, thread)
+                        runCancellableTurn(message, thread)
                     }
                 }
             }
+
+        /** Runs the turn as a child of its own, so [cancelCurrentTurn] ends it while this keeps watching the thread. */
+        private suspend fun runCancellableTurn(
+            message: MessageEntity,
+            thread: ThreadEntity,
+        ) = coroutineScope {
+            val turn = launch { processMessage(message, thread) }
+            turns[thread.threadId] = turn
+            try {
+                turn.join()
+            } finally {
+                turns.remove(thread.threadId, turn)
+            }
+            val stoppedByUser = stopRequested.remove(thread.threadId) && turn.isCancelled
+            if (stoppedByUser) {
+                val summary = ledgers.remove(thread.threadId)?.summary().orEmpty()
+                completeMessage(
+                    message.messageId,
+                    message.threadId,
+                    STOPPED_BY_USER + summaryLines(summary),
+                    MessageProcessingStatus.PROCESSED,
+                )
+            }
+            ledgers.remove(thread.threadId)
+        }
+
+        /** Stops what the agent is doing for [threadId]; the calls that were running are recorded as having an unknown outcome. */
+        fun cancelCurrentTurn(threadId: String) {
+            val turn = turns[threadId] ?: return
+            stopRequested += threadId
+            turn.cancel()
+        }
+
+        private fun summaryLines(summary: String) = if (summary.isEmpty()) "" else "\nWhat the tool calls did:\n$summary"
 
         private suspend fun processMessage(
             message: MessageEntity,
@@ -201,6 +245,7 @@ class AgentOrchestrator
 
                 runInteractionLoop(
                     limits = loopLimitsProvider.current(),
+                    policies = ToolPolicyResolver(settingsRepository.toolPolicies.first()),
                     message = message,
                     thread = thread,
                     profile = snapshot,
@@ -235,6 +280,7 @@ class AgentOrchestrator
 
         private suspend fun runInteractionLoop(
             limits: AgentLoopLimits,
+            policies: ToolPolicyResolver,
             message: MessageEntity,
             thread: ThreadEntity,
             profile: ProviderProfile,
@@ -273,14 +319,15 @@ class AgentOrchestrator
                 _status.value = AgentStatus.CheckingCapabilities
             }
 
-            val ledger = TurnLedger(limits)
+            val ledger = TurnLedger(limits, UncertainCalls.from(conversation))
+            ledgers[thread.threadId] = ledger
             val startedAt = turnClock.nowMillis()
             var rounds = 0
             while (continueLoop) {
                 val stopReason =
                     when {
                         ++rounds > limits.maxModelRounds -> "Stopped after ${limits.maxModelRounds} model calls without a final answer."
-                        turnClock.nowMillis() - startedAt > limits.maxTurnDurationMillis ->
+                        turnClock.nowMillis() - startedAt - ledger.pausedMillis > limits.maxTurnDurationMillis ->
                             "Stopped because the turn took longer than ${limits.maxTurnDurationMillis / MILLIS_PER_SECOND} seconds."
                         else -> null
                     }
@@ -296,6 +343,7 @@ class AgentOrchestrator
                         conversation = conversation.toList(),
                         toolSet = activeTools.toolSet,
                         options = options,
+                        maxContextChars = limits.contextCharsFor(profile.contextWindowHint),
                     )
                 val response = if (streamResponses) llmProvider.chatStreamed(request) else llmProvider.chat(request)
 
@@ -310,6 +358,12 @@ class AgentOrchestrator
                                 progressiveToolDisclosure = progressiveToolDisclosure,
                                 limits = limits,
                                 ledger = ledger,
+                                policies = policies,
+                                confirmationGate = confirmationGate,
+                                clock = turnClock,
+                                onAwaitingConfirmation = { functionId, packageName ->
+                                    _status.value = AgentStatus.AwaitingConfirmation(functionId, packageName)
+                                },
                                 onInvokingTool = { functionId, packageName ->
                                     _status.value = AgentStatus.InvokingTool(functionId, packageName)
                                 },
@@ -483,6 +537,13 @@ class AgentOrchestrator
             messageId: String,
             threadId: String,
             reason: String,
+        ) = completeMessage(messageId, threadId, reason, MessageProcessingStatus.FAILED)
+
+        private suspend fun completeMessage(
+            messageId: String,
+            threadId: String,
+            text: String,
+            status: MessageProcessingStatus,
         ) {
             updateMessageUseCase(
                 messageId,
@@ -491,13 +552,14 @@ class AgentOrchestrator
             sendMessageUseCase(
                 threadId = threadId,
                 role = MessageRole.ASSISTANT,
-                textContent = reason,
-                processingStatus = MessageProcessingStatus.FAILED,
+                textContent = text,
+                processingStatus = status,
             )
         }
 
         private companion object {
             const val TAG = "AgentOrchestrator"
             const val MILLIS_PER_SECOND = 1000L
+            const val STOPPED_BY_USER = "Stopped."
         }
     }

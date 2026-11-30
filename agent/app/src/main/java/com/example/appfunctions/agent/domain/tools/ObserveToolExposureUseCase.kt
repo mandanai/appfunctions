@@ -17,6 +17,7 @@ package com.example.appfunctions.agent.domain.tools
 
 import android.content.Context
 import androidx.appfunctions.metadata.AppFunctionMetadata
+import androidx.appfunctions.metadata.AppFunctionStringTypeMetadata
 import com.example.appfunctions.agent.data.AgentInternalTools
 import com.example.appfunctions.agent.data.AppFunctionCatalogRepository
 import com.example.appfunctions.agent.data.CatalogSnapshot
@@ -59,6 +60,7 @@ class ObserveToolExposureUseCase
             val settings: ToolExposureSettings,
             val disconnected: Set<String>,
             val pinned: Set<String>,
+            val policies: ToolPolicySettings,
         )
 
         /** [selectedProfileId] picks the profile to preview; null or unknown means the active one. */
@@ -69,7 +71,8 @@ class ObserveToolExposureUseCase
                     settingsRepository.toolExposure,
                     settingsRepository.disconnectedApps,
                     settingsRepository.pinnedApps,
-                ) { snapshot, settings, disconnected, pinned -> Sources(snapshot, settings, disconnected, pinned) }
+                    settingsRepository.toolPolicies,
+                ) { snapshot, settings, disconnected, pinned, policies -> Sources(snapshot, settings, disconnected, pinned, policies) }
             return combine(
                 sources,
                 settingsRepository.progressiveToolDisclosure,
@@ -260,6 +263,9 @@ class ObserveToolExposureUseCase
                             sizeChars = detail?.size,
                             warnings = detail?.warnings.orEmpty(),
                             strict = detail?.strict ?: StrictStatus.NotRequested,
+                            policy = if (isInternal) ToolPolicy.AGENT_TOOL else source.policies.overrides[ref] ?: ToolPolicy.DEFAULT,
+                            keyParameters =
+                                function.parameters.filter { it.dataType is AppFunctionStringTypeMetadata }.map { it.name },
                         )
                     },
             )

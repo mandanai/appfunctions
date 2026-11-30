@@ -153,16 +153,19 @@ class GeminiChatProvider(
     private fun buildInput(conversation: List<ConversationItem>): AnchoredInput? {
         val last = conversation.lastOrNull() ?: return null
         val earlier = conversation.dropLast(1)
+        val anchorTurn = earlier.lastOrNull { it is ConversationItem.AssistantTurn } as? ConversationItem.AssistantTurn
         val anchorId =
-            (earlier.lastOrNull { it is ConversationItem.AssistantTurn } as? ConversationItem.AssistantTurn)
+            anchorTurn
                 ?.origin
                 ?.takeIf { it.isFrom(LlmProviderName.GEMINI, profile.id) }
                 ?.raw
                 ?.get(GEMINI_INTERACTION_ID_KEY)
                 ?.let { it as? JsonPrimitive }
                 ?.contentOrNull
+        // The server never got answers to the newest turn's calls, and the docs only show a function result following a call.
+        val anchorAwaitsResults = anchorTurn?.toolCalls?.isNotEmpty() == true
         return when {
-            last is ConversationItem.UserMessage && anchorId != null ->
+            last is ConversationItem.UserMessage && anchorId != null && !anchorAwaitsResults ->
                 AnchoredInput(anchorId, GeminiInput.UserMessage(last.text))
             last is ConversationItem.ToolResults && anchorId != null ->
                 AnchoredInput(

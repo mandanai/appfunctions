@@ -18,6 +18,14 @@ package com.example.appfunctions.agent.data.db
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
+/** Adds the confirmation a message asks the person to answer; existing messages have none. */
+val MIGRATION_7_8 =
+    object : Migration(7, 8) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `messages` ADD COLUMN `confirmationId` TEXT")
+        }
+    }
+
 /** Adds the journal of side-effecting calls; existing data is untouched and has no unfinished calls. */
 val MIGRATION_6_7 =
     object : Migration(6, 7) {

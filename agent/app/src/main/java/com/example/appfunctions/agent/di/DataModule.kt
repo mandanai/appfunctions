@@ -45,6 +45,7 @@ import com.example.appfunctions.agent.data.db.AppDatabase
 import com.example.appfunctions.agent.data.db.MIGRATION_4_5
 import com.example.appfunctions.agent.data.db.MIGRATION_5_6
 import com.example.appfunctions.agent.data.db.MIGRATION_6_7
+import com.example.appfunctions.agent.data.db.MIGRATION_7_8
 import com.example.appfunctions.agent.data.db.dao.ChatDao
 import com.example.appfunctions.agent.data.db.dao.ConversationDao
 import com.example.appfunctions.agent.data.db.dao.ToolExecutionDao
@@ -54,6 +55,10 @@ import com.example.appfunctions.agent.data.security.KeystoreSecretCipher
 import com.example.appfunctions.agent.data.security.SecretCipher
 import com.example.appfunctions.agent.domain.LiveAudioSessionFactory
 import com.example.appfunctions.agent.domain.LlmProviderFactory
+import com.example.appfunctions.agent.domain.execution.AgentLoopLimitsProvider
+import com.example.appfunctions.agent.domain.execution.ChatConfirmationGate
+import com.example.appfunctions.agent.domain.execution.ConfirmationGate
+import com.example.appfunctions.agent.domain.execution.SettingsAgentLoopLimitsProvider
 import com.example.appfunctions.agent.llm.configuration.BuiltInGeminiKey
 import com.example.appfunctions.agent.llm.configuration.CredentialRepository
 import com.example.appfunctions.agent.llm.configuration.DefaultProviderResolver
@@ -101,6 +106,12 @@ abstract class DataModule {
     @Binds
     @Singleton
     abstract fun bindConversationRepository(impl: RoomConversationRepository): ConversationRepository
+
+    @Binds
+    abstract fun bindAgentLoopLimitsProvider(impl: SettingsAgentLoopLimitsProvider): AgentLoopLimitsProvider
+
+    @Binds
+    abstract fun bindConfirmationGate(impl: ChatConfirmationGate): ConfirmationGate
 
     @Binds
     @Singleton
@@ -174,7 +185,7 @@ abstract class DataModule {
                 AppDatabase::class.java,
                 "app_database",
             )
-                .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                 .fallbackToDestructiveMigration()
                 .build()
         }

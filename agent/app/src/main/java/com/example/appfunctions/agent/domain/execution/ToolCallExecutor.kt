@@ -33,14 +33,20 @@ import com.example.appfunctions.agent.domain.appfunction.ResolveRemoteFileToLoca
 import com.example.appfunctions.agent.domain.appfunction.SkippedResultImage
 import com.example.appfunctions.agent.domain.filterNotNullValues
 import com.example.appfunctions.agent.domain.tools.BuildToolSetUseCase
-import com.example.appfunctions.agent.domain.tools.ToolKind
+import com.example.appfunctions.agent.domain.tools.ToolDeclaration
+import com.example.appfunctions.agent.domain.tools.ToolPolicy
+import com.example.appfunctions.agent.domain.tools.ToolPolicyResolver
 import com.example.appfunctions.agent.domain.tools.ToolRef
+import com.example.appfunctions.agent.domain.tools.ToolSchema
 import com.example.appfunctions.agent.domain.tools.ToolSet
 import com.example.appfunctions.agent.domain.tools.ToolSetOptions
 import com.example.appfunctions.agent.domain.tools.toToolRef
 import com.example.appfunctions.agent.llm.core.ToolOutcome
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
@@ -60,12 +66,18 @@ class ToolExecutionContext(
     val progressiveToolDisclosure: Boolean,
     val limits: AgentLoopLimits,
     val ledger: TurnLedger,
-    val onInvokingTool: (functionId: String, packageName: String) -> Unit = { _, _ -> },
+    val policies: ToolPolicyResolver = ToolPolicyResolver.DEFAULT,
+    val confirmationGate: ConfirmationGate? = null,
+    val clock: TurnClock = TurnClock(),
+    /** Whether a call that returns an action for the user ends the batch; a voice session carries on instead. */
+    val stopsAfterPendingIntent: Boolean = true,
+    val onAwaitingConfirmation: suspend (functionId: String, packageName: String) -> Unit = { _, _ -> },
+    val onInvokingTool: suspend (functionId: String, packageName: String) -> Unit = { _, _ -> },
 )
 
 /**
  * The outcome of the calls of one assistant message. [outputs] has exactly one entry per call, in
- * call order; [pendingIntent] is set when a call handed the turn to the user.
+ * call order; [pendingIntents] are the actions calls returned for the user to complete, in call order.
  */
 data class BatchResult(
     val outputs: List<ToolOutput>,
@@ -73,7 +85,40 @@ data class BatchResult(
     val exploredApps: List<String>,
     val discoveredTools: List<AppFunctionMetadata>,
     val invokedAppFunction: Boolean,
-    val pendingIntent: PendingIntent?,
+    val pendingIntents: List<PendingAction>,
+) {
+    val pendingIntent: PendingIntent? get() = pendingIntents.firstOrNull()?.intent
+}
+
+/** An action the function of [callId] returned for the user to complete. */
+data class PendingAction(
+    val callId: String,
+    val intent: PendingIntent,
+)
+
+/** A call that is settled without running, or one that is ready to run. */
+private sealed interface Slot {
+    class Done(val output: ToolOutput, val key: CallKey?, val sideEffecting: Boolean) : Slot
+
+    class Run(val prepared: Prepared) : Slot
+}
+
+private class Prepared(
+    val toolCall: LlmResponsePart.ToolCall,
+    val ref: ToolRef,
+    val key: CallKey,
+    val declaration: ToolDeclaration,
+    val policy: ToolPolicy,
+    val inputs: Map<String, Any>,
+)
+
+/** What running a call produced, before it is applied to the batch in call order. */
+private class Performed(
+    val output: ToolOutput?,
+    val data: ExecuteAppFunctionResult.Data? = null,
+    val discovery: ExecuteAppFunctionResult.ToolsDiscovered? = null,
+    val pendingIntent: PendingIntent? = null,
+    val journalOpen: Boolean = false,
 )
 
 /** Validates, runs and records the tool calls of one assistant message, whichever provider made them. */
@@ -110,10 +155,11 @@ class ToolCallExecutor
             private val exploredApps = mutableListOf<String>()
             private val discoveredTools = mutableListOf<AppFunctionMetadata>()
             private var invokedAppFunction = false
-            private var pendingIntent: PendingIntent? = null
+            private val pendingActions = mutableListOf<PendingAction>()
 
             /** True from just before a side-effecting call is sent until its outcome is recorded. */
             private var mayHaveRun = false
+            private var runningKey: CallKey? = null
 
             suspend fun run(calls: List<LlmResponsePart>): BatchResult {
                 try {
@@ -122,7 +168,14 @@ class ToolCallExecutor
                     withContext(NonCancellable) { interrupt(calls) }
                     throw e
                 }
-                return BatchResult(outputs.toList(), attachments.toList(), exploredApps, discoveredTools, invokedAppFunction, pendingIntent)
+                return BatchResult(
+                    outputs.toList(),
+                    attachments.toList(),
+                    exploredApps,
+                    discoveredTools,
+                    invokedAppFunction,
+                    pendingActions.toList(),
+                )
             }
 
             /** Answers every call that has no result: the one that was running as uncertain, the others as not run. */
@@ -138,7 +191,7 @@ class ToolCallExecutor
                             is LlmResponsePart.InvalidToolCallArguments -> Triple(part.name, part.callId, null)
                             else -> return@forEachIndexed
                         }
-                    outputs +=
+                    val output =
                         if (index == 0 && running) {
                             ToolResultEnvelope.output(
                                 functionId,
@@ -157,6 +210,10 @@ class ToolCallExecutor
                                 packageName,
                             )
                         }
+                    outputs += output
+                    val key = runningKey.takeIf { index == 0 && running }
+                    context.ledger.record(callId, functionId, key, key != null, output.status)
+                    key?.let(context.ledger::markUncertain)
                 }
                 runCatching {
                     onInterrupted(
@@ -182,37 +239,137 @@ class ToolCallExecutor
                 }
 
             private suspend fun runAll(calls: List<LlmResponsePart>) {
-                for ((index, part) in calls.withIndex()) {
-                    when (part) {
-                        is LlmResponsePart.ToolCall -> runCall(part)
-                        is LlmResponsePart.UnknownToolCall -> {
-                            if (admitted(part.callId, part.name, null, null)) emit(unavailable(part.name, part.callId, null), null, false)
+                val slots = mutableListOf<Slot>()
+
+                // Runs the calls waiting in [slots] together, then answers them in call order.
+                suspend fun flush() {
+                    val waiting = slots.filterIsInstance<Slot.Run>()
+                    val performed = coroutineScope { waiting.map { async { perform(it.prepared) } }.awaitAll() }
+                    var next = 0
+                    for (slot in slots) {
+                        when (slot) {
+                            is Slot.Done -> emit(slot.output, slot.key, slot.sideEffecting)
+                            is Slot.Run -> apply(slot.prepared, performed[next++])
                         }
-                        is LlmResponsePart.InvalidToolCallArguments -> {
-                            if (admitted(part.callId, part.name, null, null)) {
-                                emit(
-                                    ToolResultEnvelope.output(
-                                        functionId = part.name,
-                                        callId = part.callId,
-                                        status = ToolOutcome.REJECTED,
-                                        reason = ToolFailureReason.INVALID_ARGUMENTS,
-                                        message =
-                                            "The arguments for '${part.name}' were rejected: ${part.reason}. " +
-                                                "Call it again with its arguments as a JSON object.",
-                                    ),
-                                    null,
-                                    false,
-                                )
-                            }
-                        }
-                        else -> Unit
                     }
-                    if (pendingIntent != null) {
+                    slots.clear()
+                }
+
+                for ((index, part) in calls.withIndex()) {
+                    val slot = slotFor(part) ?: continue
+                    if (slot is Slot.Run && !slot.prepared.policy.runsInParallel) {
+                        flush()
+                        if (handedToUser()) {
+                            skipRemaining(calls, index - 1)
+                            return
+                        }
+                        if (confirmed(slot.prepared)) runAlone(slot.prepared)
+                    } else {
+                        slots += slot
+                    }
+                    if (handedToUser()) {
+                        flush()
                         skipRemaining(calls, index)
-                        break
+                        return
                     }
                 }
+                flush()
             }
+
+            /** Asks the person first when the call needs it; a call they decline or leave unanswered is settled here and not run. */
+            private suspend fun confirmed(prepared: Prepared): Boolean {
+                val reason =
+                    when {
+                        prepared.policy.requiresConfirmation -> ConfirmationReason.POLICY
+                        prepared.policy.isSideEffecting && context.ledger.wasUncertain(prepared.key) ->
+                            ConfirmationReason.PREVIOUS_OUTCOME_UNKNOWN
+                        else -> return true
+                    }
+                val toolCall = prepared.toolCall
+                val gate = context.confirmationGate
+                val decision =
+                    if (gate == null) {
+                        null
+                    } else {
+                        context.onAwaitingConfirmation(toolCall.functionId, toolCall.packageName)
+                        val waitStarted = context.clock.nowMillis()
+                        try {
+                            gate.request(
+                                ConfirmationRequest(
+                                    threadId = context.threadId,
+                                    callId = toolCall.callId,
+                                    ref = prepared.ref,
+                                    arguments =
+                                        prepared.inputs.entries.joinToString(
+                                            ", ",
+                                            "{",
+                                            "}",
+                                        ) { "${it.key}: ${it.value}" }.take(MAX_SHOWN_ARGUMENT_CHARS),
+                                    reason = reason,
+                                    timeoutMillis = context.limits.confirmationTimeoutMillis,
+                                ),
+                            )
+                        } finally {
+                            context.ledger.addPausedTime(context.clock.nowMillis() - waitStarted)
+                        }
+                    }
+                if (decision == ConfirmationDecision.CONFIRMED) return true
+                val (status, failure, message) =
+                    when (decision) {
+                        ConfirmationDecision.DENIED ->
+                            Triple(ToolOutcome.REJECTED, ToolFailureReason.USER_DENIED, "The user declined this call, so it did not run.")
+                        ConfirmationDecision.EXPIRED ->
+                            Triple(
+                                ToolOutcome.NOT_EXECUTED,
+                                ToolFailureReason.CONFIRMATION_EXPIRED,
+                                "The user did not answer, so this call did not run.",
+                            )
+                        else ->
+                            Triple(
+                                ToolOutcome.NOT_EXECUTED,
+                                ToolFailureReason.CONFIRMATION_UNAVAILABLE,
+                                "This call needs the user's approval, which cannot be asked for here, so it did not run.",
+                            )
+                    }
+                emit(
+                    ToolResultEnvelope.output(toolCall.functionId, toolCall.callId, status, failure, message, toolCall.packageName),
+                    prepared.key,
+                    prepared.policy.isSideEffecting,
+                )
+                return false
+            }
+
+            /** Whether the turn passed to the user, so the calls still waiting are not run. */
+            private fun handedToUser() = context.stopsAfterPendingIntent && pendingActions.isNotEmpty()
+
+            private suspend fun runAlone(prepared: Prepared) {
+                val performed = perform(prepared)
+                apply(prepared, performed)
+            }
+
+            /** Checks a call before it runs and settles it right away if it can't, so only runnable calls are left to run. */
+            private fun slotFor(part: LlmResponsePart): Slot? =
+                when (part) {
+                    is LlmResponsePart.ToolCall -> prepare(part)
+                    is LlmResponsePart.UnknownToolCall ->
+                        denial(part.callId, part.name, null, null) ?: Slot.Done(unavailable(part.name, part.callId, null), null, false)
+                    is LlmResponsePart.InvalidToolCallArguments ->
+                        denial(part.callId, part.name, null, null)
+                            ?: Slot.Done(
+                                ToolResultEnvelope.output(
+                                    functionId = part.name,
+                                    callId = part.callId,
+                                    status = ToolOutcome.REJECTED,
+                                    reason = ToolFailureReason.INVALID_ARGUMENTS,
+                                    message =
+                                        "The arguments for '${part.name}' were rejected: ${part.reason}. " +
+                                            "Call it again with its arguments as a JSON object.",
+                                ),
+                                null,
+                                false,
+                            )
+                    else -> null
+                }
 
             private fun emit(
                 output: ToolOutput,
@@ -221,26 +378,28 @@ class ToolCallExecutor
             ) {
                 outputs += output
                 mayHaveRun = false
+                runningKey = null
                 context.ledger.record(output.callId, output.functionId, key, sideEffecting, output.status)
+                if (key != null && output.status == ToolOutcome.UNCERTAIN && output.reason != ToolFailureReason.AWAITING_USER) {
+                    context.ledger.markUncertain(key)
+                }
             }
 
-            /** Emits the ledger's denial for the call, if it has one, and tells whether the call may go on. */
-            private fun admitted(
+            /** The ledger's refusal of the call as a settled slot, or null when the call may go on. */
+            private fun denial(
                 callId: String,
                 name: String,
                 packageName: String?,
                 key: CallKey?,
-            ): Boolean =
+            ): Slot.Done? =
                 when (val admission = context.ledger.admit(callId, key)) {
-                    Admission.Allowed -> true
-                    is Admission.Denied -> {
-                        emit(
+                    Admission.Allowed -> null
+                    is Admission.Denied ->
+                        Slot.Done(
                             ToolResultEnvelope.output(name, callId, admission.status, admission.reason, admission.message, packageName),
                             null,
                             false,
                         )
-                        false
-                    }
                 }
 
             private fun skipRemaining(
@@ -269,28 +428,26 @@ class ToolCallExecutor
                 }
             }
 
-            private suspend fun runCall(toolCall: LlmResponsePart.ToolCall) {
+            private fun prepare(toolCall: LlmResponsePart.ToolCall): Slot {
                 val ref = ToolRef(toolCall.packageName, toolCall.functionId)
-                val key = CallKey.of(ref, toolCall.arguments.filterNotNullValues())
-                if (!admitted(toolCall.callId, toolCall.functionId, toolCall.packageName, key)) return
+                val modelInputs = toolCall.arguments.filterNotNullValues()
+                val key = CallKey.of(ref, modelInputs)
+                denial(toolCall.callId, toolCall.functionId, toolCall.packageName, key)?.let { return it }
 
-                val declaration = context.activeTools.toolSet.registry.declarationFor(ref)
-                if (declaration == null) {
-                    emit(unavailable(toolCall.functionId, toolCall.callId, toolCall.packageName), key, false)
-                    return
-                }
-                val matchingTool = declaration.source
-                val sideEffecting = declaration.kind == ToolKind.APP_FUNCTION
+                val declaration =
+                    context.activeTools.toolSet.registry.declarationFor(ref)
+                        ?: return Slot.Done(unavailable(toolCall.functionId, toolCall.callId, toolCall.packageName), key, false)
+                val policy = context.policies.policyFor(declaration)
+                val sideEffecting = policy.isSideEffecting
 
-                val inputs = toolCall.arguments.filterNotNullValues()
+                val inputs = withIdempotencyKey(declaration, policy, key, modelInputs)
                 val problems = ToolArgumentValidator.validate(declaration.input, inputs)
                 if (problems.isNotEmpty()) {
-                    emit(rejectedArguments(toolCall, problems.joinToString("; ")), key, sideEffecting)
-                    return
+                    return Slot.Done(rejectedArguments(toolCall, problems.joinToString("; ")), key, sideEffecting)
                 }
                 val duplicateOf = if (sideEffecting) context.ledger.duplicateInBatch(key) else null
                 if (duplicateOf != null) {
-                    emit(
+                    return Slot.Done(
                         ToolResultEnvelope.output(
                             functionId = toolCall.functionId,
                             callId = toolCall.callId,
@@ -302,15 +459,35 @@ class ToolCallExecutor
                         key,
                         sideEffecting,
                     )
-                    return
                 }
+                return Slot.Run(Prepared(toolCall, ref, key, declaration, policy, inputs))
+            }
 
-                if (AgentInternalTools.isToolDiscoveryTool(matchingTool)) {
-                    if (matchingTool.id == AgentInternalTools.EXPAND_TOOL_DESCRIPTION) {
-                        (toolCall.arguments[ToolDiscoveryTools.PARAM_PACKAGE_NAME] as? String)?.let(exploredApps::add)
-                    }
-                } else {
-                    invokedAppFunction = true
+            /** Adds the key the function was told to take, unless the model supplied one. No other argument is ever invented. */
+            private fun withIdempotencyKey(
+                declaration: ToolDeclaration,
+                policy: ToolPolicy,
+                key: CallKey,
+                inputs: Map<String, Any>,
+            ): Map<String, Any> {
+                val parameter = policy.idempotencyKeyParameter ?: return inputs
+                if (declaration.input.properties[parameter] !is ToolSchema.Str || parameter in inputs) return inputs
+                return inputs + (
+                    parameter to "idem-" +
+                        CallKey(
+                            key.ref,
+                            "${context.threadId}|${key.arguments}",
+                        ).argumentsHash.take(IDEMPOTENCY_KEY_CHARS)
+                )
+            }
+
+            /** Runs one prepared call. It touches no shared state, so calls that may run together can. */
+            private suspend fun perform(prepared: Prepared): Performed {
+                val toolCall = prepared.toolCall
+                val matchingTool = prepared.declaration.source
+                val sideEffecting = prepared.policy.isSideEffecting
+
+                if (!AgentInternalTools.isToolDiscoveryTool(matchingTool)) {
                     context.onInvokingTool(toolCall.functionId, toolCall.packageName)
                 }
 
@@ -320,7 +497,7 @@ class ToolCallExecutor
                             resolveRemoteFileToLocalUriUseCase(
                                 parameters = matchingTool.parameters,
                                 components = matchingTool.components,
-                                inputs = inputs,
+                                inputs = prepared.inputs,
                             )
                         convertInputToAppFunctionDataUseCase(
                             parameters = matchingTool.parameters,
@@ -336,19 +513,19 @@ class ToolCallExecutor
                     val exception = appFunctionData.exceptionOrNull()
                     if (exception is CancellationException) throw exception
                     Log.w(TAG, "Failed to convert arguments for ${toolCall.functionId}", exception)
-                    emit(rejectedArguments(toolCall, "Failed to convert arguments: $exception"), key, sideEffecting)
-                    return
+                    return Performed(rejectedArguments(toolCall, "Failed to convert arguments: $exception"))
                 }
 
                 if (sideEffecting) {
                     mayHaveRun = true
+                    runningKey = prepared.key
                     try {
-                        toolExecutionJournal.markStarted(context.threadId, toolCall.callId, ref, key.argumentsHash)
+                        toolExecutionJournal.markStarted(context.threadId, toolCall.callId, prepared.ref, prepared.key.argumentsHash)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         Log.e(TAG, "Could not journal ${toolCall.functionId}; not running it", e)
-                        emit(
+                        return Performed(
                             ToolResultEnvelope.notExecuted(
                                 toolCall.functionId,
                                 toolCall.callId,
@@ -356,10 +533,7 @@ class ToolCallExecutor
                                 "The call could not be recorded safely, so it was not run.",
                                 toolCall.packageName,
                             ),
-                            key,
-                            sideEffecting,
                         )
-                        return
                     }
                 }
 
@@ -373,7 +547,7 @@ class ToolCallExecutor
                     }
                 if (executionResult == null) {
                     val seconds = context.limits.toolTimeoutMillis / MILLIS_PER_SECOND
-                    emit(
+                    val output =
                         if (sideEffecting) {
                             ToolResultEnvelope.output(
                                 toolCall.functionId,
@@ -392,40 +566,14 @@ class ToolCallExecutor
                                 "The call did not answer within $seconds seconds.",
                                 toolCall.packageName,
                             )
-                        },
-                        key,
-                        sideEffecting,
-                    )
-                    finishJournal(toolCall.callId, sideEffecting)
-                    return
+                        }
+                    return Performed(output, journalOpen = sideEffecting)
                 }
-                when (executionResult) {
-                    is ExecuteAppFunctionResult.Data -> {
-                        val resultImages = loadResultImagesUseCase(matchingTool, executionResult)
-                        val content = capped(executionResult.formattedJson + resultImages.skipped.toNotes())
-                        emit(ToolOutput(toolCall.functionId, toolCall.callId, content, resultImages.images), key, sideEffecting)
-                        executionResult.toAttachment()?.let(attachments::add)
-                    }
-
-                    is ExecuteAppFunctionResult.ToolsDiscovered -> {
-                        val active = context.activeTools
-                        active.toolSet = buildToolSetUseCase.append(active.toolSet, executionResult.tools, active.options)
-                        val declared = executionResult.tools.filter { active.toolSet.registry.declarationFor(it.toToolRef()) != null }
-                        val leftOut = executionResult.tools.filter { it !in declared }
-                        emit(
-                            ToolOutput(
-                                toolCall.functionId,
-                                toolCall.callId,
-                                ToolDiscoveryTools.withBudgetShortfall(executionResult.formattedJson, leftOut.map { it.id }),
-                            ),
-                            key,
-                            sideEffecting,
-                        )
-                        discoveredTools.addAll(declared)
-                    }
-
-                    is ExecuteAppFunctionResult.PendingIntentAction -> {
-                        emit(
+                return when (executionResult) {
+                    is ExecuteAppFunctionResult.Data -> Performed(null, data = executionResult, journalOpen = sideEffecting)
+                    is ExecuteAppFunctionResult.ToolsDiscovered -> Performed(null, discovery = executionResult, journalOpen = sideEffecting)
+                    is ExecuteAppFunctionResult.PendingIntentAction ->
+                        Performed(
                             ToolOutput(
                                 toolCall.functionId,
                                 toolCall.callId,
@@ -438,12 +586,9 @@ class ToolCallExecutor
                                 status = ToolOutcome.UNCERTAIN,
                                 reason = ToolFailureReason.AWAITING_USER,
                             ),
-                            key,
-                            sideEffecting,
+                            pendingIntent = executionResult.pendingIntent,
+                            journalOpen = sideEffecting,
                         )
-                        pendingIntent = executionResult.pendingIntent
-                    }
-
                     is ExecuteAppFunctionResult.Error -> {
                         val exception = executionResult.exception
                         if (exception is CancellationException) throw exception
@@ -469,10 +614,55 @@ class ToolCallExecutor
                                     packageName = toolCall.packageName,
                                 )
                             }
-                        emit(output, key, sideEffecting)
+                        Performed(output, journalOpen = sideEffecting)
                     }
                 }
-                finishJournal(toolCall.callId, sideEffecting)
+            }
+
+            /** Adds what [performed] produced to the batch, in call order, and closes the call's journal entry. */
+            private suspend fun apply(
+                prepared: Prepared,
+                performed: Performed,
+            ) {
+                val toolCall = prepared.toolCall
+                val sideEffecting = prepared.policy.isSideEffecting
+                val matchingTool = prepared.declaration.source
+                if (AgentInternalTools.isToolDiscoveryTool(matchingTool)) {
+                    if (matchingTool.id == AgentInternalTools.EXPAND_TOOL_DESCRIPTION) {
+                        (toolCall.arguments[ToolDiscoveryTools.PARAM_PACKAGE_NAME] as? String)?.let(exploredApps::add)
+                    }
+                } else {
+                    invokedAppFunction = true
+                }
+                val data = performed.data
+                val discovery = performed.discovery
+                when {
+                    data != null -> {
+                        val resultImages = loadResultImagesUseCase(matchingTool, data)
+                        val content = capped(data.formattedJson + resultImages.skipped.toNotes())
+                        emit(ToolOutput(toolCall.functionId, toolCall.callId, content, resultImages.images), prepared.key, sideEffecting)
+                        data.toAttachment()?.let(attachments::add)
+                    }
+                    discovery != null -> {
+                        val active = context.activeTools
+                        active.toolSet = buildToolSetUseCase.append(active.toolSet, discovery.tools, active.options)
+                        val declared = discovery.tools.filter { active.toolSet.registry.declarationFor(it.toToolRef()) != null }
+                        val leftOut = discovery.tools.filter { it !in declared }
+                        emit(
+                            ToolOutput(
+                                toolCall.functionId,
+                                toolCall.callId,
+                                ToolDiscoveryTools.withBudgetShortfall(discovery.formattedJson, leftOut.map { it.id }),
+                            ),
+                            prepared.key,
+                            sideEffecting,
+                        )
+                        discoveredTools.addAll(declared)
+                    }
+                    else -> emit(checkNotNull(performed.output), prepared.key, sideEffecting)
+                }
+                performed.pendingIntent?.let { pendingActions += PendingAction(toolCall.callId, it) }
+                if (performed.journalOpen) finishJournal(toolCall.callId, sideEffecting)
             }
 
             private suspend fun finishJournal(
@@ -546,5 +736,7 @@ class ToolCallExecutor
         private companion object {
             const val TAG = "ToolCallExecutor"
             const val MILLIS_PER_SECOND = 1000L
+            const val IDEMPOTENCY_KEY_CHARS = 32
+            const val MAX_SHOWN_ARGUMENT_CHARS = 600
         }
     }

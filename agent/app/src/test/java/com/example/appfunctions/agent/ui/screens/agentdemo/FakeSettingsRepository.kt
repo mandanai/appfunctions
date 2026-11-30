@@ -17,8 +17,11 @@ package com.example.appfunctions.agent.ui.screens.agentdemo
 
 import com.example.appfunctions.agent.data.ServiceTier
 import com.example.appfunctions.agent.data.SettingsRepository
+import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
 import com.example.appfunctions.agent.domain.tools.ToolExposureMode
 import com.example.appfunctions.agent.domain.tools.ToolExposureSettings
+import com.example.appfunctions.agent.domain.tools.ToolPolicy
+import com.example.appfunctions.agent.domain.tools.ToolPolicySettings
 import com.example.appfunctions.agent.domain.tools.ToolRef
 import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveVoice
 import kotlinx.coroutines.flow.Flow
@@ -97,5 +100,23 @@ class FakeSettingsRepository : SettingsRepository {
         val current = _toolExposure.value
         _toolExposure.value =
             current.copy(hiddenFunctions = if (hidden) current.hiddenFunctions + function else current.hiddenFunctions - function)
+    }
+
+    private val _toolPolicies = MutableStateFlow(ToolPolicySettings())
+    override val toolPolicies: Flow<ToolPolicySettings> = _toolPolicies
+
+    override suspend fun setToolPolicy(
+        function: ToolRef,
+        policy: ToolPolicy,
+    ) {
+        val current = _toolPolicies.value.overrides
+        _toolPolicies.value = ToolPolicySettings(if (policy == ToolPolicy.DEFAULT) current - function else current + (function to policy))
+    }
+
+    private val _agentLoopLimits = MutableStateFlow(AgentLoopLimits())
+    override val agentLoopLimits: Flow<AgentLoopLimits> = _agentLoopLimits
+
+    override suspend fun setAgentLoopLimits(limits: AgentLoopLimits) {
+        _agentLoopLimits.value = limits.validated()
     }
 }
