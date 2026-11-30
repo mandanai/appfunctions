@@ -91,8 +91,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
@@ -931,6 +934,125 @@ class AgentOrchestratorTest {
             val output = (capturedInputs[1] as LlmInput.ToolResponse).outputs.single()
             assertTrue(output.result.contains("is not loaded"))
             coVerify(exactly = 0) { executeAppFunctionUseCase(any(), any(), any()) }
+        }
+
+    @Test
+    fun `functions that do not fit the profile's tool limit fall back to progressive disclosure`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "Create a note")
+            val profile = geminiProfile.copy(toolCalling = ToolCallingSettings(maxTools = 2))
+            val llmProvider = mockk<LlmProvider>()
+            setupDefaultMocks(threadId, message, createThread(threadId, snapshot = profile), llmProvider = llmProvider)
+            mockProgressiveTools()
+            val allNotesFunctions = listOf(createNoteTool, createMockTool(NOTES_PKG, "deleteNote"), createMockTool(NOTES_PKG, "shareNote"))
+            every { getAppFunctionsUseCase(match { !it.progressiveToolDisclosure }) } returns
+                flowOf(allNotesFunctions.groupBy(AppFunctionMetadata::packageMetadata))
+            val capturedTools = mutableListOf<List<AppFunctionMetadata>>()
+            mockLlmResponses(
+                llmProvider,
+                capturedTools,
+                mutableListOf(),
+                mutableListOf(),
+                geminiTurn("i1", listOf(LlmResponsePart.Text("Done"))),
+            )
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(listOf(EXPAND_TOOL_DESCRIPTION, EXPAND_FUNCTION_DECLARATIONS), capturedTools.single().map { it.id })
+            coVerify { llmProvider.chat(match { it.toolSet.disclosureFallback }) }
+        }
+
+    @Test
+    fun `functions that fit the tool limit are declared in full without a fallback`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "Create a note")
+            val profile = geminiProfile.copy(toolCalling = ToolCallingSettings(maxTools = 2))
+            val llmProvider = mockk<LlmProvider>()
+            setupDefaultMocks(threadId, message, createThread(threadId, snapshot = profile), llmProvider = llmProvider)
+            mockAppFunctions(listOf(createNoteTool, createMockTool(NOTES_PKG, "deleteNote")))
+            val capturedTools = mutableListOf<List<AppFunctionMetadata>>()
+            mockLlmResponses(
+                llmProvider,
+                capturedTools,
+                mutableListOf(),
+                mutableListOf(),
+                geminiTurn("i1", listOf(LlmResponsePart.Text("Done"))),
+            )
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(2, capturedTools.single().size)
+            coVerify { llmProvider.chat(match { !it.toolSet.disclosureFallback }) }
+            verify(exactly = 0) { getAppFunctionsUseCase(match { it.progressiveToolDisclosure }) }
+        }
+
+    @Test
+    fun `a message aimed at one app is cut to the tool limit rather than sent through discovery`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "Create a note", targetPackageName = NOTES_PKG)
+            val profile = geminiProfile.copy(toolCalling = ToolCallingSettings(maxTools = 1))
+            val llmProvider = mockk<LlmProvider>()
+            setupDefaultMocks(threadId, message, createThread(threadId, snapshot = profile), llmProvider = llmProvider)
+            mockAppFunctions(listOf(createNoteTool, createMockTool(NOTES_PKG, "deleteNote")))
+            val capturedTools = mutableListOf<List<AppFunctionMetadata>>()
+            mockLlmResponses(
+                llmProvider,
+                capturedTools,
+                mutableListOf(),
+                mutableListOf(),
+                geminiTurn("i1", listOf(LlmResponsePart.Text("Done"))),
+            )
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(listOf(CREATE_NOTE), capturedTools.single().map { it.id })
+            verify(exactly = 0) { getAppFunctionsUseCase(match { it.progressiveToolDisclosure }) }
+        }
+
+    @Test
+    fun `a discovered function that does not fit is reported to the model as not loaded`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "Create a note")
+            val profile = geminiProfile.copy(toolCalling = ToolCallingSettings(maxTools = 3))
+            val llmProvider = mockk<LlmProvider>()
+            setupDefaultMocks(
+                threadId,
+                message,
+                createThread(threadId, snapshot = profile),
+                llmProvider = llmProvider,
+                progressiveToolDisclosure = true,
+            )
+            mockProgressiveTools()
+            mockToolExecution()
+            val deleteNoteTool = createMockTool(NOTES_PKG, "deleteNote")
+            coEvery {
+                executeAppFunctionUseCase(function = expandFunctionDeclarationsTool, parameters = any(), threadId = any())
+            } returns
+                ExecuteAppFunctionResult.ToolsDiscovered(
+                    """{"loaded":["$CREATE_NOTE","deleteNote"],"next_step":"Call them."}""",
+                    listOf(createNoteTool, deleteNoteTool),
+                )
+            val capturedTools = mutableListOf<List<AppFunctionMetadata>>()
+            val capturedInputs = mutableListOf<LlmInput>()
+            mockLlmResponses(
+                llmProvider,
+                capturedTools,
+                capturedInputs,
+                mutableListOf(),
+                success("i1", expandFunctionDeclarationsCall()),
+                geminiTurn("i2", listOf(LlmResponsePart.Text("Done"))),
+            )
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(listOf(EXPAND_TOOL_DESCRIPTION, EXPAND_FUNCTION_DECLARATIONS, CREATE_NOTE), capturedTools[1].map { it.id })
+            val result = Json.parseToJsonElement((capturedInputs[1] as LlmInput.ToolResponse).outputs.single().result).jsonObject
+            assertEquals(listOf(CREATE_NOTE), result["loaded"]!!.jsonArray.map { it.jsonPrimitive.content })
+            assertEquals(listOf("deleteNote"), result["not_loaded_budget"]!!.jsonArray.map { it.jsonPrimitive.content })
         }
 
     @Test
@@ -1818,11 +1940,15 @@ class AgentOrchestratorTest {
                 emit(message)
             }
         coEvery { manageThreadsUseCase.getThread(threadId) } returns flowOf(thread)
-        if (stubCapabilities) every { llmProvider.capabilitiesFor(any()) } returns FULL_TEST_CAPABILITIES
+        if (stubCapabilities) {
+            every { llmProvider.capabilitiesFor(any()) } returns FULL_TEST_CAPABILITIES
+            every { llmProvider.toolDeclarationSize(any(), any()) } returns FAKE_TOOL_SIZE
+        }
         coEvery { chatRepository.getMessagesForThread(any()) } returns flowOf(emptyList())
         coEvery { settingsRepository.serviceTier } returns flowOf(ServiceTier.STANDARD)
         every { settingsRepository.toolExposure } returns flowOf(ToolExposureSettings())
         every { settingsRepository.disconnectedApps } returns flowOf(emptySet())
+        every { settingsRepository.pinnedApps } returns flowOf(emptySet())
         coEvery { settingsRepository.progressiveToolDisclosure } returns
             flowOf(progressiveToolDisclosure)
         coEvery { llmProviderFactory.getProvider(any<ProviderProfile>()) } returns

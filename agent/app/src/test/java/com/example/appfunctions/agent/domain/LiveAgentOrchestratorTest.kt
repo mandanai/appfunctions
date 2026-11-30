@@ -108,6 +108,7 @@ class LiveAgentOrchestratorTest {
             manageThreadsUseCase = mockk()
             llmProviderFactory = mockk()
             liveLlmProvider = mockk()
+            every { liveLlmProvider.toolDeclarationSize(any()) } returns FAKE_TOOL_SIZE
             settingsRepository = FakeSettingsRepository()
             credentials = FakeCredentialRepository()
             credentials.put(geminiRef, Secret("test-api-key"))

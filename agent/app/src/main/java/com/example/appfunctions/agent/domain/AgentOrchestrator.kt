@@ -44,10 +44,13 @@ import com.example.appfunctions.agent.domain.chat.UpdateMessageParams
 import com.example.appfunctions.agent.domain.chat.UpdateMessageUseCase
 import com.example.appfunctions.agent.domain.pendingintent.SavePendingIntentUseCase
 import com.example.appfunctions.agent.domain.tools.BuildToolSetUseCase
-import com.example.appfunctions.agent.domain.tools.ToolExposurePolicy
+import com.example.appfunctions.agent.domain.tools.ToolBudget
 import com.example.appfunctions.agent.domain.tools.ToolKind
+import com.example.appfunctions.agent.domain.tools.ToolPriority
 import com.example.appfunctions.agent.domain.tools.ToolRef
 import com.example.appfunctions.agent.domain.tools.ToolSet
+import com.example.appfunctions.agent.domain.tools.ToolSetOptions
+import com.example.appfunctions.agent.domain.tools.toToolRef
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.configuration.ProviderResolver
 import com.example.appfunctions.agent.llm.configuration.toReasoningEffort
@@ -161,14 +164,22 @@ class AgentOrchestrator
 
                 // Messages targeting a single app skip progressive disclosure to avoid extra
                 // round trips; the target app's functions are sent in full.
-                val progressiveToolDisclosure =
+                var progressiveToolDisclosure =
                     targetPackage == null && settingsRepository.progressiveToolDisclosure.first()
 
                 // A profile that turns tool calling off gets no tools at all, discovery and internal ones included.
                 val capabilities = llmProvider.capabilitiesFor(thread.llmModel.modelName)
-                val exposure = settingsRepository.currentExposurePolicy()
                 val toolCallingEnabled = capabilities.toolCalling.isSupported
-                val tools =
+                val toolOptions =
+                    ToolSetOptions(
+                        exposure = settingsRepository.currentExposurePolicy(),
+                        strictSchemas = capabilities.strictToolSchemas.isSupported,
+                        budget = ToolBudget(snapshot.toolCalling.maxTools, snapshot.toolCalling.maxToolMetadataChars),
+                        priority = ToolPriority(targetPackage, settingsRepository.pinnedApps.first()),
+                        sizeOf = { declaration, strict -> llmProvider.toolDeclarationSize(declaration, strict) },
+                    )
+
+                suspend fun loadFunctions(progressive: Boolean) =
                     if (toolCallingEnabled) {
                         getAppFunctionsUseCase(
                             GetAppFunctionsParams(
@@ -176,7 +187,7 @@ class AgentOrchestrator
                                 isEnabled = true,
                                 isConnected = true,
                                 includeInternalTools = true,
-                                progressiveToolDisclosure = progressiveToolDisclosure,
+                                progressiveToolDisclosure = progressive,
                                 exposedOnly = true,
                             ),
                         ).first().values.flatten()
@@ -184,13 +195,25 @@ class AgentOrchestrator
                         emptyList()
                     }
 
+                var toolSet = buildToolSetUseCase.build(loadFunctions(progressiveToolDisclosure), capabilities.toolNaming, toolOptions)
+                // Too many functions to declare in full: let the model load the ones it needs instead.
+                if (!progressiveToolDisclosure && targetPackage == null && toolSet.cutByBudget) {
+                    progressiveToolDisclosure = true
+                    toolSet =
+                        buildToolSetUseCase.build(
+                            loadFunctions(true),
+                            capabilities.toolNaming,
+                            toolOptions,
+                        ).copy(disclosureFallback = true)
+                }
+
                 runInteractionLoop(
                     message = message,
                     thread = thread,
                     profile = snapshot,
                     llmProvider = llmProvider,
-                    toolSet = buildToolSetUseCase.build(tools, capabilities.toolNaming, exposure),
-                    exposure = exposure,
+                    toolSet = toolSet,
+                    toolOptions = toolOptions,
                     progressiveToolDisclosure = progressiveToolDisclosure,
                     initialInput = message.textContent,
                 )
@@ -223,7 +246,7 @@ class AgentOrchestrator
             profile: ProviderProfile,
             llmProvider: LlmProvider,
             toolSet: ToolSet,
-            exposure: ToolExposurePolicy,
+            toolOptions: ToolSetOptions,
             progressiveToolDisclosure: Boolean,
             initialInput: String,
         ) {
@@ -250,7 +273,7 @@ class AgentOrchestrator
             val capturedAttachments = mutableListOf<MessageAttachment>()
             // Tools declared to the model. Functions loaded through tool discovery are appended for
             // the rest of this agent turn only; nothing is kept across messages.
-            val activeTools = ActiveTools(toolSet, exposure)
+            val activeTools = ActiveTools(toolSet, toolOptions)
 
             if (progressiveToolDisclosure && toolSet.registry.declarations.any { it.kind == ToolKind.DISCOVERY }) {
                 _status.value = AgentStatus.CheckingCapabilities
@@ -300,7 +323,7 @@ class AgentOrchestrator
 
         private class ActiveTools(
             var toolSet: ToolSet,
-            val exposure: ToolExposurePolicy,
+            val options: ToolSetOptions,
         )
 
         private sealed class HandleResult {
@@ -558,15 +581,17 @@ class AgentOrchestrator
                     }
 
                     is ExecuteAppFunctionResult.ToolsDiscovered -> {
+                        activeTools.toolSet = buildToolSetUseCase.append(activeTools.toolSet, executionResult.tools, activeTools.options)
+                        val declared = executionResult.tools.filter { activeTools.toolSet.registry.declarationFor(it.toToolRef()) != null }
+                        val leftOut = executionResult.tools.filter { it !in declared }
                         results.add(
                             ToolOutput(
                                 functionId = toolCall.functionId,
                                 callId = toolCall.callId,
-                                result = executionResult.formattedJson,
+                                result = ToolDiscoveryTools.withBudgetShortfall(executionResult.formattedJson, leftOut.map { it.id }),
                             ),
                         )
-                        discoveredTools.addAll(executionResult.tools)
-                        activeTools.toolSet = buildToolSetUseCase.append(activeTools.toolSet, executionResult.tools, activeTools.exposure)
+                        discoveredTools.addAll(declared)
                     }
 
                     is ExecuteAppFunctionResult.PendingIntentAction -> {

@@ -35,6 +35,7 @@ internal class OpenAiCapabilityResolver(
     private val isOpenAiHost: Boolean,
     private val tokenLimitWireName: String? = null,
     private val toolCallingEnabled: Boolean = true,
+    private val strictSchemasEnabled: Boolean = false,
     private val contextWindowTokens: Int? = null,
 ) {
     fun resolve(model: String): ProviderCapabilities {
@@ -64,6 +65,8 @@ internal class OpenAiCapabilityResolver(
                 Support.Supported(OutputLimit(tokenLimitWireName ?: if (isOpenAiHost) "max_completion_tokens" else "max_tokens")),
             imagesInToolResults = Support.Unsupported("Chat Completions tool messages accept text only"),
             toolNaming = ToolNamingPolicy.OPENAI_COMPATIBLE,
+            strictToolSchemas =
+                if (strictSchemasEnabled) SUPPORTED else Support.Unsupported("Strict tool schemas are not turned on for this profile"),
             generationParameters = parameters,
             contextWindowTokens = contextWindowTokens,
         )

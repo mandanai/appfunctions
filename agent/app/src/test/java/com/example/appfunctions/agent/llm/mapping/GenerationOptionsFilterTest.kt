@@ -40,6 +40,7 @@ class GenerationOptionsFilterTest {
             outputLimit = Support.Unsupported("no limit"),
             imagesInToolResults = Support.Unsupported("no"),
             toolNaming = ToolNamingPolicy.GEMINI,
+            strictToolSchemas = Support.Unsupported("no"),
         )
 
     private val everything =

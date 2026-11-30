@@ -20,6 +20,7 @@ import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.ServiceTier
 import com.example.appfunctions.agent.domain.LlmResponsePart
 import com.example.appfunctions.agent.domain.ToolOutput
+import com.example.appfunctions.agent.domain.tools.ToolDeclaration
 import com.example.appfunctions.agent.domain.tools.ToolNamingPolicy
 import com.example.appfunctions.agent.domain.tools.ToolRef
 import com.example.appfunctions.agent.domain.tools.ToolRegistry
@@ -92,10 +93,16 @@ class GeminiChatProvider(
                     Support.Supported(GeminiProviderImpl.SUPPORTED_IMAGE_MIME_TYPES)
                 },
             toolNaming = ToolNamingPolicy.GEMINI,
+            strictToolSchemas = Support.Unsupported("Gemini function declarations have no strict mode"),
             generationParameters = setOf(GenerationParameter.SERVICE_TIER),
             contextWindowTokens = profile.contextWindowHint,
         )
     }
+
+    override fun toolDeclarationSize(
+        declaration: ToolDeclaration,
+        strict: Boolean,
+    ): Int = engine.toolDeclarationSize(declaration)
 
     override suspend fun chat(request: LlmRequest): LlmResponse {
         val restricted = request.options.restrictTo(capabilitiesFor(request.model))

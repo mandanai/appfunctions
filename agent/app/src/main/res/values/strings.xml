@@ -172,6 +172,10 @@
     <string name="provider_streaming">Stream responses</string>
     <string name="provider_streaming_description">Receive the reply as the server produces it. Not every server supports this.</string>
     <string name="provider_tool_calling">Allow tool calls</string>
+    <string name="provider_max_tools">Most tools per request</string>
+    <string name="provider_max_tool_metadata_chars">Most characters of tool declarations per request</string>
+    <string name="provider_strict_schemas">Strict tool schemas</string>
+    <string name="provider_strict_schemas_description">Sends each tool with strict: true when its schema allows it. Turn on only for servers that support Structured Outputs.</string>
     <string name="provider_tool_calling_description">Turn this off for a model that cannot call functions; the agent then answers without using apps.</string>
     <string name="provider_parallel_tool_calls">Parallel tool calls</string>
     <string name="provider_parallel_default">Server default</string>
@@ -199,6 +203,8 @@
     <string name="provider_problem_top_p">Top P must be above 0 and at most 1.</string>
     <string name="provider_problem_max_output_tokens">Enter a whole number above 0.</string>
     <string name="provider_problem_context_window">Enter a whole number above 0.</string>
+    <string name="provider_problem_max_tools">Enter a whole number from 1 to %1$d.</string>
+    <string name="provider_problem_max_tool_metadata_chars">Enter a whole number from %1$d to %2$d.</string>
     <string name="provider_problem_timeout_positive">Timeouts must be above 0.</string>
     <string name="provider_problem_timeout_order">The request timeout must not be shorter than the read timeout.</string>
     <string name="provider_problem_header_name">%1$s is not a valid header name.</string>

@@ -17,6 +17,7 @@ package com.example.appfunctions.agent.llm.openai
 
 import android.util.Log
 import com.example.appfunctions.agent.data.LlmProviderName
+import com.example.appfunctions.agent.domain.tools.ToolDeclaration
 import com.example.appfunctions.agent.domain.tools.ToolRef
 import com.example.appfunctions.agent.domain.tools.ToolRegistry
 import com.example.appfunctions.agent.domain.tools.ToolSet
@@ -108,10 +109,16 @@ class OpenAiCompatibleProvider(
             isOpenAiHost = isOpenAiHost,
             tokenLimitWireName = profile.tokenLimitParameter.wireName,
             toolCallingEnabled = profile.toolCalling.mode == ToolCallingMode.AUTO,
+            strictSchemasEnabled = profile.toolCalling.strictSchemas,
             contextWindowTokens = profile.contextWindowHint,
         )
 
     override fun capabilitiesFor(model: String): ProviderCapabilities = capabilityResolver.resolve(model)
+
+    override fun toolDeclarationSize(
+        declaration: ToolDeclaration,
+        strict: Boolean,
+    ): Int = toolRenderer.render(declaration, strict).toString().length
 
     private class BuiltRequest(
         val body: String,

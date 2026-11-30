@@ -17,6 +17,7 @@ package com.example.appfunctions.agent.llm.core
 
 import com.example.appfunctions.agent.data.LlmModel
 import com.example.appfunctions.agent.data.LlmProviderName
+import com.example.appfunctions.agent.domain.tools.ToolDeclaration
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 
@@ -32,6 +33,12 @@ interface LlmProvider {
         get() = null
 
     fun capabilitiesFor(model: String): ProviderCapabilities
+
+    /** The characters [declaration] takes up in a request to this provider, in its strict form if [strict]. */
+    fun toolDeclarationSize(
+        declaration: ToolDeclaration,
+        strict: Boolean = false,
+    ): Int
 
     suspend fun chat(request: LlmRequest): LlmResponse
 

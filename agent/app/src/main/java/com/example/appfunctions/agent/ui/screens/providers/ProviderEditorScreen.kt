@@ -78,6 +78,7 @@ import com.example.appfunctions.agent.domain.providers.CredentialState
 import com.example.appfunctions.agent.llm.configuration.ProfileProblem
 import com.example.appfunctions.agent.llm.configuration.ReasoningEffortSetting
 import com.example.appfunctions.agent.llm.configuration.TokenLimitParameter
+import com.example.appfunctions.agent.llm.configuration.ToolCallingSettings
 import com.example.appfunctions.agent.security.BaseUrlValidator
 
 /** The user's actions on the editor, so the content composable can be previewed and tested without a ViewModel. */
@@ -246,7 +247,13 @@ private fun EditorSections(
     SwitchRow(R.string.provider_tool_calling, R.string.provider_tool_calling_description, form.toolCallingEnabled) {
         update { copy(toolCallingEnabled = it) }
     }
+    if (form.toolCallingEnabled) {
+        ToolBudgetFields(form, errors, ::update)
+    }
     if (openAi && form.toolCallingEnabled) {
+        SwitchRow(R.string.provider_strict_schemas, R.string.provider_strict_schemas_description, form.strictToolSchemas) {
+            update { copy(strictToolSchemas = it) }
+        }
         SwitchRow(R.string.provider_send_tool_choice, R.string.provider_send_tool_choice_description, form.sendToolChoice) {
             update { copy(sendToolChoice = it) }
         }
@@ -322,6 +329,29 @@ private fun GenerationSection(
         options = TokenLimitParameter.entries,
         labelOf = { stringResource(it.labelRes()) },
         onSelected = { update { copy(tokenLimitParameter = it) } },
+    )
+}
+
+@Composable
+private fun ToolBudgetFields(
+    form: ProviderForm,
+    errors: EditorErrors,
+    update: (ProviderForm.() -> ProviderForm) -> Unit,
+) {
+    val wholeNumber = R.string.provider_problem_whole_number
+    EditorTextField(
+        form.maxTools,
+        { update { copy(maxTools = it) } },
+        R.string.provider_max_tools,
+        errors.of(ProblemTarget.MAX_TOOLS, FormField.MAX_TOOLS, wholeNumber),
+        KeyboardType.Number,
+    )
+    EditorTextField(
+        form.maxToolMetadataChars,
+        { update { copy(maxToolMetadataChars = it) } },
+        R.string.provider_max_tool_metadata_chars,
+        errors.of(ProblemTarget.MAX_TOOL_METADATA_CHARS, FormField.MAX_TOOL_METADATA_CHARS, wholeNumber),
+        KeyboardType.Number,
     )
 }
 
@@ -603,6 +633,8 @@ private enum class ProblemTarget {
     TOP_P,
     MAX_TOKENS,
     CONTEXT_WINDOW,
+    MAX_TOOLS,
+    MAX_TOOL_METADATA_CHARS,
     TIMEOUTS,
     AUTH_HEADER,
     CUSTOM_HEADERS,
@@ -619,6 +651,8 @@ private fun ProfileProblem.target(form: ProviderForm): ProblemTarget =
         ProfileProblem.TopPOutOfRange -> ProblemTarget.TOP_P
         ProfileProblem.NonPositiveMaxOutputTokens -> ProblemTarget.MAX_TOKENS
         ProfileProblem.NonPositiveContextWindow -> ProblemTarget.CONTEXT_WINDOW
+        ProfileProblem.ToolCountLimitOutOfRange -> ProblemTarget.MAX_TOOLS
+        ProfileProblem.ToolMetadataLimitOutOfRange -> ProblemTarget.MAX_TOOL_METADATA_CHARS
         ProfileProblem.NonPositiveTimeout, ProfileProblem.RequestTimeoutBelowReadTimeout -> ProblemTarget.TIMEOUTS
         is ProfileProblem.InvalidHeaderName -> headerTarget(name, form)
         is ProfileProblem.ReservedHeaderName -> headerTarget(name, form)
@@ -647,6 +681,14 @@ private fun ProfileProblem.message(): String =
         ProfileProblem.TopPOutOfRange -> stringResource(R.string.provider_problem_top_p)
         ProfileProblem.NonPositiveMaxOutputTokens -> stringResource(R.string.provider_problem_max_output_tokens)
         ProfileProblem.NonPositiveContextWindow -> stringResource(R.string.provider_problem_context_window)
+        ProfileProblem.ToolCountLimitOutOfRange ->
+            stringResource(R.string.provider_problem_max_tools, ToolCallingSettings.MAX_TOOLS_LIMIT)
+        ProfileProblem.ToolMetadataLimitOutOfRange ->
+            stringResource(
+                R.string.provider_problem_max_tool_metadata_chars,
+                ToolCallingSettings.MIN_TOOL_METADATA_CHARS,
+                ToolCallingSettings.MAX_TOOL_METADATA_CHARS_LIMIT,
+            )
         ProfileProblem.NonPositiveTimeout -> stringResource(R.string.provider_problem_timeout_positive)
         ProfileProblem.RequestTimeoutBelowReadTimeout -> stringResource(R.string.provider_problem_timeout_order)
         is ProfileProblem.InvalidHeaderName -> stringResource(R.string.provider_problem_header_name, name)

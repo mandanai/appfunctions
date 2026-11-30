@@ -16,6 +16,7 @@
 package com.example.appfunctions.agent.domain
 
 import com.example.appfunctions.agent.data.LlmProviderName
+import com.example.appfunctions.agent.domain.tools.ToolDeclaration
 import com.example.appfunctions.agent.domain.tools.ToolNamingPolicy
 import com.example.appfunctions.agent.llm.core.ConnectionTestResult
 import com.example.appfunctions.agent.llm.core.GenerationParameter
@@ -44,12 +45,22 @@ val FULL_TEST_CAPABILITIES =
         outputLimit = Support.Supported(OutputLimit("max_tokens")),
         imagesInToolResults = Support.Supported(setOf("image/png")),
         toolNaming = ToolNamingPolicy.GEMINI,
+        strictToolSchemas = Support.Unsupported("test"),
         generationParameters = GenerationParameter.entries.toSet(),
     )
+
+/** What every tool declaration counts for against a budget when a test uses [FakeLlmProvider]. */
+const val FAKE_TOOL_SIZE = 100
 
 class FakeLlmProvider : LlmProvider {
     override val providerType: LlmProviderName = LlmProviderName.GEMINI
     override var defaultModelName: String? = null
+
+    override fun toolDeclarationSize(
+        declaration: ToolDeclaration,
+        strict: Boolean,
+    ): Int = FAKE_TOOL_SIZE
+
     var capabilities: ProviderCapabilities = FULL_TEST_CAPABILITIES
     var responseToReturn: LlmResponse = LlmResponse.Failure(LlmError.MalformedResponse("Default fake error"))
     private val enqueuedResponses = mutableListOf<LlmResponse>()

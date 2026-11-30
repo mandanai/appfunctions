@@ -460,6 +460,15 @@ class GeminiChatProviderTest {
         assertTrue(modern.imagesInToolResults is Support.Supported)
         assertTrue(legacy.imagesInToolResults is Support.Unsupported)
         assertTrue(modern.reasoningEffort is Support.Unsupported)
+        assertTrue(modern.strictToolSchemas is Support.Unsupported)
+    }
+
+    @Test
+    fun `the size of a declaration is what the engine renders for it`() {
+        val create = tool("create")
+        val declaration = toolSetOf(listOf(create)).registry.declarations.single()
+
+        assertEquals(GeminiToolRenderer().render(declaration).toString().length, provider().toolDeclarationSize(declaration))
     }
 
     @Test

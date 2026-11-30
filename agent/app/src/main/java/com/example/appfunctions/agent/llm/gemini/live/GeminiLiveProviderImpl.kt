@@ -26,6 +26,7 @@ import com.example.appfunctions.agent.domain.LiveLlmSession
 import com.example.appfunctions.agent.domain.LlmResponsePart
 import com.example.appfunctions.agent.domain.ToolOutput
 import com.example.appfunctions.agent.domain.toArgumentsMap
+import com.example.appfunctions.agent.domain.tools.ToolDeclaration
 import com.example.appfunctions.agent.domain.tools.ToolRef
 import com.example.appfunctions.agent.domain.tools.ToolSet
 import io.ktor.client.HttpClient
@@ -85,6 +86,8 @@ class GeminiLiveProviderImpl
             toolRenderer = toolRenderer,
             webSocketConnector = { wsUrl -> httpClient.webSocketSession(urlString = wsUrl) },
         )
+
+        override fun toolDeclarationSize(declaration: ToolDeclaration): Int = toolRenderer.render(declaration).toString().length
 
         override suspend fun connect(
             apiKey: String,

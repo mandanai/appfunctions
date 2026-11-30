@@ -65,6 +65,7 @@ data class ProviderCapabilities(
     val outputLimit: Support<OutputLimit>,
     val imagesInToolResults: Support<Set<String>>,
     val toolNaming: ToolNamingPolicy,
+    val strictToolSchemas: Support<Unit>,
     val generationParameters: Set<GenerationParameter> = emptySet(),
     val contextWindowTokens: Int? = null,
 ) {

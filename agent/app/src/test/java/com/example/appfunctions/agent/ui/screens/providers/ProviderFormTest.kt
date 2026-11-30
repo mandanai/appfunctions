@@ -200,4 +200,35 @@ class ProviderFormTest {
         assertEquals(false, form.sendToolChoice)
         assertEquals(profile, form.toProfile(profile).profile)
     }
+
+    @Test
+    fun toolBudgetAndStrictSchemas_roundTripThroughTheForm() {
+        val profile = openAi.copy(toolCalling = ToolCallingSettings(maxTools = 12, maxToolMetadataChars = 20_000, strictSchemas = true))
+
+        val parsed = profile.toForm().toProfile(profile)
+
+        assertEquals(emptySet<FormField>(), parsed.errors)
+        assertEquals(profile, parsed.profile)
+    }
+
+    @Test
+    fun blankToolLimits_becomeTheDefaultsAndTextThatIsNotANumberIsReported() {
+        val blank = openAi.toForm().copy(maxTools = " ", maxToolMetadataChars = "").toProfile(openAi)
+        val invalid = openAi.toForm().copy(maxTools = "many", maxToolMetadataChars = "1e5").toProfile(openAi)
+
+        assertEquals(ToolCallingSettings(), blank.profile.toolCalling)
+        assertEquals(emptySet<FormField>(), blank.errors)
+        assertEquals(setOf(FormField.MAX_TOOLS, FormField.MAX_TOOL_METADATA_CHARS), invalid.errors)
+    }
+
+    @Test
+    fun aGeminiProfile_takesTheToolBudgetButNeverStrictSchemas() {
+        val form = gemini.toForm().copy(maxTools = "10", maxToolMetadataChars = "5000", strictToolSchemas = true)
+
+        val toolCalling = form.toProfile(gemini).profile.toolCalling
+
+        assertEquals(10, toolCalling.maxTools)
+        assertEquals(5_000, toolCalling.maxToolMetadataChars)
+        assertEquals(false, toolCalling.strictSchemas)
+    }
 }

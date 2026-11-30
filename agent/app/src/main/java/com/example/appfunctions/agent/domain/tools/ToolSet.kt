@@ -16,14 +16,24 @@
 package com.example.appfunctions.agent.domain.tools
 
 /**
- * The tools one request declares to the model, named once for it. [strictEligible] are the tools
- * that may be sent with strict schemas.
+ * The tools one request declares to the model, named once for it.
+ *
+ * @property strictEligible The tools sent with strict schemas.
+ * @property strictViolations Why a tool that was asked to be strict can't be.
+ * @property usage What the declarations take up.
+ * @property disclosureFallback Whether the functions were not declared in full because they would not fit the budget.
  */
 data class ToolSet(
     val registry: ToolRegistry,
     val strictEligible: Set<ToolRef> = emptySet(),
+    val strictViolations: Map<ToolRef, List<ToolWarning>> = emptyMap(),
+    val usage: ToolUsage = ToolUsage(),
+    val disclosureFallback: Boolean = false,
 ) {
     val isEmpty: Boolean get() = registry.declarations.isEmpty()
+
+    /** Whether some function was left out because the budget was full. */
+    val cutByBudget: Boolean get() = registry.excluded.any { it.reason == ExclusionReason.BUDGET }
 
     companion object {
         /** Declares nothing, so the naming policy never comes into play. */

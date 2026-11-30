@@ -36,6 +36,10 @@ sealed interface ProfileProblem {
 
     data object NonPositiveContextWindow : ProfileProblem
 
+    data object ToolCountLimitOutOfRange : ProfileProblem
+
+    data object ToolMetadataLimitOutOfRange : ProfileProblem
+
     data object NonPositiveTimeout : ProfileProblem
 
     data object RequestTimeoutBelowReadTimeout : ProfileProblem
@@ -133,6 +137,14 @@ object ProviderProfileValidator {
         profile.topP?.let { if (it.isNaN() || it <= 0.0 || it > 1.0) problems += ProfileProblem.TopPOutOfRange }
         profile.maxOutputTokens?.let { if (it <= 0) problems += ProfileProblem.NonPositiveMaxOutputTokens }
         profile.contextWindowHint?.let { if (it <= 0) problems += ProfileProblem.NonPositiveContextWindow }
+
+        val toolCalling = profile.toolCalling
+        if (toolCalling.maxTools !in 1..ToolCallingSettings.MAX_TOOLS_LIMIT) problems += ProfileProblem.ToolCountLimitOutOfRange
+        if (toolCalling.maxToolMetadataChars !in
+            ToolCallingSettings.MIN_TOOL_METADATA_CHARS..ToolCallingSettings.MAX_TOOL_METADATA_CHARS_LIMIT
+        ) {
+            problems += ProfileProblem.ToolMetadataLimitOutOfRange
+        }
 
         val timeouts = profile.timeouts
         if (timeouts.connectMillis <= 0 || timeouts.readMillis <= 0 || timeouts.requestMillis <= 0) {

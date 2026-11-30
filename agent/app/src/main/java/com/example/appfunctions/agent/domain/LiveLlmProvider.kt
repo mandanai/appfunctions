@@ -16,6 +16,7 @@
 package com.example.appfunctions.agent.domain
 
 import com.example.appfunctions.agent.data.LlmModel
+import com.example.appfunctions.agent.domain.tools.ToolDeclaration
 import com.example.appfunctions.agent.domain.tools.ToolSet
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
@@ -37,6 +38,9 @@ interface LiveLlmProvider {
         toolSet: ToolSet,
         voiceName: String? = null,
     ): LiveLlmSession
+
+    /** The characters [declaration] takes up in the session setup. */
+    fun toolDeclarationSize(declaration: ToolDeclaration): Int
 }
 
 /**

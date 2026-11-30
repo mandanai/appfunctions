@@ -99,4 +99,34 @@ class ProviderProfileSerializationTest {
         assertEquals(false, decoded.allowCleartextHttp)
         assertEquals(true, decoded.toolCalling.sendToolChoice)
     }
+
+    @Test
+    fun toolCalling_decodesRowsWrittenBeforeTheToolBudgetExisted() {
+        val old =
+            """{"id":"p1","displayName":"Old","providerType":"OPENAI_COMPATIBLE",""" +
+                """"toolCalling":{"mode":"DISABLED","sendToolChoice":false}}"""
+
+        val decoded = ProviderProfileJson.decodeFromString<ProviderProfile>(old)
+
+        assertEquals(
+            ToolCallingSettings(mode = ToolCallingMode.DISABLED, sendToolChoice = false),
+            decoded.toolCalling,
+        )
+        assertEquals(ToolCallingSettings.DEFAULT_MAX_TOOLS, decoded.toolCalling.maxTools)
+        assertEquals(ToolCallingSettings.DEFAULT_MAX_TOOL_METADATA_CHARS, decoded.toolCalling.maxToolMetadataChars)
+        assertFalse(decoded.toolCalling.strictSchemas)
+    }
+
+    @Test
+    fun toolBudgetAndStrictSchemas_roundTrip() {
+        val profile =
+            ProviderProfile(
+                id = "p1",
+                displayName = "Server",
+                providerType = LlmProviderName.OPENAI_COMPATIBLE,
+                toolCalling = ToolCallingSettings(maxTools = 12, maxToolMetadataChars = 20_000, strictSchemas = true),
+            )
+
+        assertEquals(profile, ProviderProfileJson.decodeFromString<ProviderProfile>(ProviderProfileJson.encodeToString(profile)))
+    }
 }

@@ -72,6 +72,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.int
@@ -461,6 +462,49 @@ class OpenAiCompatibleProviderTest {
             val response = provider.chat(request(tools = listOf(create))) as LlmResponse.Success
 
             assertTrue(response.turn.toolCalls.all { it.functionId == null && it.packageName == null })
+        }
+
+    @Test
+    fun `strict tool schemas are supported only when the profile turns them on`() {
+        val off = provider { json(textCompletion) }
+        val on = provider(customize = { it.copy(toolCalling = ToolCallingSettings(strictSchemas = true)) }) { json(textCompletion) }
+
+        assertFalse(off.capabilitiesFor("gpt-4o").strictToolSchemas is com.example.appfunctions.agent.llm.core.Support.Supported)
+        assertTrue(on.capabilitiesFor("gpt-4o").strictToolSchemas is com.example.appfunctions.agent.llm.core.Support.Supported)
+    }
+
+    @Test
+    fun `only the tools marked strict are sent with strict true and their schemas closed`() =
+        runTest {
+            val strictTool = tool("com.example.notes.NoteFunctions#createNote")
+            val plainTool = tool("com.example.notes.NoteFunctions#deleteNote")
+            val toolSet = toolSetOf(listOf(strictTool, plainTool), ToolNamingPolicy.OPENAI_COMPATIBLE)
+            val marked = toolSet.copy(strictEligible = setOf(ToolRef("com.example.notes", strictTool.id)))
+            val provider = provider { json(textCompletion) }
+
+            provider.chat(request().copy(toolSet = marked))
+
+            val functions = body()["tools"]!!.jsonArray.map { it.jsonObject["function"]!!.jsonObject }
+            val byName = functions.associateBy { it["name"]!!.jsonPrimitive.content }
+            val strict = byName.getValue(aliasOf(strictTool, ToolNamingPolicy.OPENAI_COMPATIBLE))
+            val plain = byName.getValue(aliasOf(plainTool, ToolNamingPolicy.OPENAI_COMPATIBLE))
+            assertEquals(true, strict["strict"]!!.jsonPrimitive.boolean)
+            assertEquals(false, strict["parameters"]!!.jsonObject["additionalProperties"]!!.jsonPrimitive.boolean)
+            assertFalse("strict" in plain)
+        }
+
+    @Test
+    fun `the size of a declaration is what the request carries for it`() =
+        runTest {
+            val create = tool("com.example.notes.NoteFunctions#createNote")
+            val declaration = toolSetOf(listOf(create), ToolNamingPolicy.OPENAI_COMPATIBLE).registry.declarations.single()
+            val provider = provider { json(textCompletion) }
+
+            provider.chat(request(tools = listOf(create)))
+
+            val sent = body()["tools"]!!.jsonArray.single().toString()
+            assertEquals(sent.length, provider.toolDeclarationSize(declaration))
+            assertTrue(provider.toolDeclarationSize(declaration, strict = true) > sent.length)
         }
 
     @Test

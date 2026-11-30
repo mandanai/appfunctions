@@ -77,12 +77,28 @@ enum class TokenLimitParameter(val wireName: String?) {
 @Serializable
 enum class ToolCallingMode { AUTO, DISABLED }
 
+/**
+ * @property maxTools Most functions one request declares, the agent's own tools included.
+ * @property maxToolMetadataChars Most characters the declarations of one request take up as sent.
+ * @property strictSchemas Sends each tool whose schema allows it with `strict: true` (OpenAI-compatible servers only).
+ */
 @Serializable
 data class ToolCallingSettings(
     val mode: ToolCallingMode = ToolCallingMode.AUTO,
     val parallelToolCalls: Boolean? = null,
     val sendToolChoice: Boolean = true,
-)
+    val maxTools: Int = DEFAULT_MAX_TOOLS,
+    val maxToolMetadataChars: Int = DEFAULT_MAX_TOOL_METADATA_CHARS,
+    val strictSchemas: Boolean = false,
+) {
+    companion object {
+        const val DEFAULT_MAX_TOOLS = 64
+        const val DEFAULT_MAX_TOOL_METADATA_CHARS = 60_000
+        const val MAX_TOOLS_LIMIT = 512
+        const val MIN_TOOL_METADATA_CHARS = 1_000
+        const val MAX_TOOL_METADATA_CHARS_LIMIT = 2_000_000
+    }
+}
 
 @Serializable
 data class ProviderTimeouts(

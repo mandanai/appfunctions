@@ -234,4 +234,22 @@ class ProviderProfileValidatorTest {
         )
         assertEquals(ProfileValidation.Valid, validate(openAi, true))
     }
+
+    @Test
+    fun toolLimits_mustBeWithinTheirRange() {
+        fun with(
+            maxTools: Int = ToolCallingSettings.DEFAULT_MAX_TOOLS,
+            chars: Int = ToolCallingSettings.DEFAULT_MAX_TOOL_METADATA_CHARS,
+        ) = problems(openAi.copy(toolCalling = ToolCallingSettings(maxTools = maxTools, maxToolMetadataChars = chars)))
+
+        assertEquals(emptyList<ProfileProblem>(), with())
+        assertEquals(emptyList<ProfileProblem>(), with(maxTools = ToolCallingSettings.MAX_TOOLS_LIMIT))
+        assertEquals(listOf(ProfileProblem.ToolCountLimitOutOfRange), with(maxTools = 0))
+        assertEquals(listOf(ProfileProblem.ToolCountLimitOutOfRange), with(maxTools = ToolCallingSettings.MAX_TOOLS_LIMIT + 1))
+        assertEquals(listOf(ProfileProblem.ToolMetadataLimitOutOfRange), with(chars = ToolCallingSettings.MIN_TOOL_METADATA_CHARS - 1))
+        assertEquals(
+            listOf(ProfileProblem.ToolMetadataLimitOutOfRange),
+            with(chars = ToolCallingSettings.MAX_TOOL_METADATA_CHARS_LIMIT + 1),
+        )
+    }
 }

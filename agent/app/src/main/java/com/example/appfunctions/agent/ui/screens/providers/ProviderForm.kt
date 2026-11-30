@@ -23,6 +23,7 @@ import com.example.appfunctions.agent.llm.configuration.ProviderTimeouts
 import com.example.appfunctions.agent.llm.configuration.ReasoningEffortSetting
 import com.example.appfunctions.agent.llm.configuration.TokenLimitParameter
 import com.example.appfunctions.agent.llm.configuration.ToolCallingMode
+import com.example.appfunctions.agent.llm.configuration.ToolCallingSettings
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonObject
 
@@ -36,6 +37,8 @@ enum class FormField {
     TOP_P,
     MAX_OUTPUT_TOKENS,
     CONTEXT_WINDOW,
+    MAX_TOOLS,
+    MAX_TOOL_METADATA_CHARS,
     CONNECT_TIMEOUT,
     READ_TIMEOUT,
     REQUEST_TIMEOUT,
@@ -65,6 +68,9 @@ data class ProviderForm(
     val streaming: Boolean = false,
     val toolCallingEnabled: Boolean = true,
     val parallelToolCalls: ParallelToolCallsSetting = ParallelToolCallsSetting.SERVER_DEFAULT,
+    val maxTools: String = ToolCallingSettings.DEFAULT_MAX_TOOLS.toString(),
+    val maxToolMetadataChars: String = ToolCallingSettings.DEFAULT_MAX_TOOL_METADATA_CHARS.toString(),
+    val strictToolSchemas: Boolean = false,
     val customHeaders: String = "",
     val extraBody: String = "",
 )
@@ -116,6 +122,9 @@ fun ProviderProfile.toForm(): ProviderForm =
                 true -> ParallelToolCallsSetting.ON
                 false -> ParallelToolCallsSetting.OFF
             },
+        maxTools = toolCalling.maxTools.toString(),
+        maxToolMetadataChars = toolCalling.maxToolMetadataChars.toString(),
+        strictToolSchemas = toolCalling.strictSchemas,
         customHeaders = customHeaders.entries.joinToString("\n") { (name, value) -> "$name: $value" },
         extraBody = extraBody?.toString().orEmpty(),
     )
@@ -173,7 +182,15 @@ fun ProviderForm.toProfile(base: ProviderProfile): ParsedForm {
                     requestMillis = seconds(requestTimeoutSeconds, FormField.REQUEST_TIMEOUT, ProviderTimeouts.DEFAULT_REQUEST_MILLIS),
                 ),
             toolCalling =
-                base.toolCalling.copy(mode = if (toolCallingEnabled) ToolCallingMode.AUTO else ToolCallingMode.DISABLED),
+                base.toolCalling.copy(
+                    mode = if (toolCallingEnabled) ToolCallingMode.AUTO else ToolCallingMode.DISABLED,
+                    maxTools = whole(maxTools, FormField.MAX_TOOLS) ?: ToolCallingSettings.DEFAULT_MAX_TOOLS,
+                    maxToolMetadataChars =
+                        whole(
+                            maxToolMetadataChars,
+                            FormField.MAX_TOOL_METADATA_CHARS,
+                        ) ?: ToolCallingSettings.DEFAULT_MAX_TOOL_METADATA_CHARS,
+                ),
         )
     if (base.providerType == LlmProviderName.GEMINI) return ParsedForm(shared, errors)
 
@@ -197,6 +214,7 @@ fun ProviderForm.toProfile(base: ProviderProfile): ParsedForm {
             toolCalling =
                 shared.toolCalling.copy(
                     sendToolChoice = sendToolChoice,
+                    strictSchemas = strictToolSchemas,
                     parallelToolCalls =
                         when (parallelToolCalls) {
                             ParallelToolCallsSetting.SERVER_DEFAULT -> null

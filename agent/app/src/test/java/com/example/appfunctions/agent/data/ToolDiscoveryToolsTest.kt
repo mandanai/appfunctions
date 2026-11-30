@@ -238,6 +238,35 @@ class ToolDiscoveryToolsTest {
             assertTrue(unavailable["unavailable_reason"]!!.jsonPrimitive.content.contains("params.blob"))
         }
 
+    @Test
+    fun `withBudgetShortfall moves the functions without room out of loaded`() {
+        val json = """{"package_name":"$NOTES_PKG","loaded":["a","b","c"],"next_step":"Call them."}"""
+
+        val rewritten = Json.parseToJsonElement(ToolDiscoveryTools.withBudgetShortfall(json, listOf("b", "c"))).jsonObject
+
+        assertEquals(listOf("a"), rewritten["loaded"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf("b", "c"), rewritten["not_loaded_budget"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(NOTES_PKG, rewritten["package_name"]!!.jsonPrimitive.content)
+        assertTrue(rewritten["next_step"]!!.jsonPrimitive.content.contains("not_loaded_budget"))
+    }
+
+    @Test
+    fun `withBudgetShortfall says so when nothing could be loaded`() {
+        val json = """{"loaded":["a"],"next_step":"Call them."}"""
+
+        val rewritten = Json.parseToJsonElement(ToolDiscoveryTools.withBudgetShortfall(json, listOf("a"))).jsonObject
+
+        assertEquals(0, rewritten["loaded"]!!.jsonArray.size)
+        assertTrue(rewritten["next_step"]!!.jsonPrimitive.content.startsWith("No functions were loaded"))
+    }
+
+    @Test
+    fun `withBudgetShortfall leaves a result with nothing left out as it was`() {
+        val json = """{"loaded":["a"]}"""
+
+        assertEquals(json, ToolDiscoveryTools.withBudgetShortfall(json, emptyList()))
+    }
+
     private fun functionWithBytes(
         packageMetadata: AppFunctionPackageMetadata,
         id: String,

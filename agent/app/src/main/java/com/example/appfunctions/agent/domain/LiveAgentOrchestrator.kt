@@ -36,12 +36,16 @@ import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
 import com.example.appfunctions.agent.domain.pendingintent.LaunchPendingIntentUseCase
 import com.example.appfunctions.agent.domain.tools.BuildToolSetUseCase
+import com.example.appfunctions.agent.domain.tools.ToolBudget
 import com.example.appfunctions.agent.domain.tools.ToolNamingPolicy
+import com.example.appfunctions.agent.domain.tools.ToolPriority
 import com.example.appfunctions.agent.domain.tools.ToolRef
 import com.example.appfunctions.agent.domain.tools.ToolSet
+import com.example.appfunctions.agent.domain.tools.ToolSetOptions
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.configuration.ProviderResolution
 import com.example.appfunctions.agent.llm.configuration.ProviderResolver
+import com.example.appfunctions.agent.llm.configuration.ToolCallingSettings
 import com.example.appfunctions.agent.llm.configuration.failureMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -225,7 +229,19 @@ class LiveAgentOrchestrator
                             exposedOnly = true,
                         ),
                     ).first().values.flatten()
-                val toolSet = buildToolSetUseCase.build(tools, ToolNamingPolicy.GEMINI, settingsRepository.currentExposurePolicy())
+                // The setup declares every tool at once, so what doesn't fit the profile's budget is left out.
+                val toolCalling = snapshot?.toolCalling ?: ToolCallingSettings()
+                val toolSet =
+                    buildToolSetUseCase.build(
+                        tools,
+                        ToolNamingPolicy.GEMINI,
+                        ToolSetOptions(
+                            exposure = settingsRepository.currentExposurePolicy(),
+                            budget = ToolBudget(toolCalling.maxTools, toolCalling.maxToolMetadataChars),
+                            priority = ToolPriority(targetPackageName, settingsRepository.pinnedApps.first()),
+                            sizeOf = { declaration, _ -> liveProvider.toolDeclarationSize(declaration) },
+                        ),
+                    )
                 currentCoroutineContext().ensureActive()
 
                 val voiceName = getVoiceName(providerName)

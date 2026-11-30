@@ -21,6 +21,7 @@ import com.example.appfunctions.agent.domain.AgentSystemInstruction
 import com.example.appfunctions.agent.domain.LlmResponsePart
 import com.example.appfunctions.agent.domain.ToolOutput
 import com.example.appfunctions.agent.domain.toArgumentsMap
+import com.example.appfunctions.agent.domain.tools.ToolDeclaration
 import com.example.appfunctions.agent.domain.tools.ToolSet
 import com.example.appfunctions.agent.llm.configuration.ProviderTimeouts
 import com.example.appfunctions.agent.llm.core.LlmError
@@ -159,6 +160,9 @@ class GeminiProviderImpl
          */
         private fun isSpecializedModel(modelId: String): Boolean =
             SPECIALIZED_MODEL_NAME_PARTS.any { part -> "-$modelId-".contains("-$part-") }
+
+        /** The characters [declaration] takes up in a request. */
+        fun toolDeclarationSize(declaration: ToolDeclaration): Int = toolRenderer.render(declaration).toString().length
 
         internal suspend fun generateResponse(
             previousInteractionId: String?,
