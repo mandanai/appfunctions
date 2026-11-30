@@ -18,10 +18,12 @@ package com.example.appfunctions.agent.ui.screens.tools
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.tooling.preview.Preview
 import com.android.tools.screenshot.PreviewTest
+import com.example.appfunctions.agent.domain.tools.ClassificationSource
 import com.example.appfunctions.agent.domain.tools.ExclusionReason
 import com.example.appfunctions.agent.domain.tools.InspectedApp
 import com.example.appfunctions.agent.domain.tools.InspectedFunction
 import com.example.appfunctions.agent.domain.tools.InspectedProfile
+import com.example.appfunctions.agent.domain.tools.RiskCategory
 import com.example.appfunctions.agent.domain.tools.StrictStatus
 import com.example.appfunctions.agent.domain.tools.ToolAvailability
 import com.example.appfunctions.agent.domain.tools.ToolBudget
@@ -55,7 +57,8 @@ private val send =
         declarationJson = SEND_JSON,
         sizeChars = 412,
         strict = StrictStatus.Eligible,
-        policy = ToolPolicy(requiresConfirmation = true, idempotencyKeyParameter = "clientRequestId"),
+        policy = ToolPolicy(RiskCategory.SENSITIVE, idempotencyKeyParameter = "clientRequestId"),
+        classification = ClassificationSource.BUNDLED,
         keyParameters = listOf("recipient", "clientRequestId"),
     )
 private val search =
@@ -152,6 +155,7 @@ private fun Screen(
         onPackageAllowedChange = { _, _ -> },
         onFunctionOfferedChange = { _, _ -> },
         onPolicyChange = { _, _ -> },
+        onPolicyClear = {},
         onProfileSelected = {},
         onToggleExpanded = {},
         onRefresh = {},

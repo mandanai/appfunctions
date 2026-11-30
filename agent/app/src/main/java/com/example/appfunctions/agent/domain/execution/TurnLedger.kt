@@ -37,6 +37,7 @@ sealed interface Admission {
 class TurnLedger(
     private val limits: AgentLoopLimits,
     uncertainBefore: Set<CallKey> = emptySet(),
+    private val denied: MutableSet<CallKey> = mutableSetOf(),
 ) {
     private data class Record(
         val callId: String,
@@ -67,6 +68,13 @@ class TurnLedger(
     }
 
     fun wasUncertain(key: CallKey): Boolean = key in uncertain
+
+    /** Notes that the person declined a call like [key], so the model can't keep asking until they give in. */
+    fun markDenied(key: CallKey) {
+        denied += key
+    }
+
+    fun wasDenied(key: CallKey): Boolean = key in denied
 
     /** Marks the start of the calls of one assistant message. */
     fun startBatch() {

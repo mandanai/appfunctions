@@ -22,6 +22,8 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
+import com.example.appfunctions.agent.domain.tools.ConfirmationRules
+import com.example.appfunctions.agent.domain.tools.RiskCategory
 import com.example.appfunctions.agent.domain.tools.ToolExposureMode
 import com.example.appfunctions.agent.domain.tools.ToolExposureSettings
 import com.example.appfunctions.agent.domain.tools.ToolPolicy
@@ -30,6 +32,7 @@ import com.example.appfunctions.agent.domain.tools.ToolRef
 import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveVoice
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -53,6 +56,7 @@ class DataStoreSettingsRepository
             val HIDDEN_FUNCTIONS = stringSetPreferencesKey("tool_exposure_hidden_functions")
             val TOOL_POLICIES = stringPreferencesKey("tool_policies")
             val AGENT_LOOP_LIMITS = stringPreferencesKey("agent_loop_limits")
+            val CONFIRMATION_RULES = stringPreferencesKey("confirmation_rules")
         }
 
         override val progressiveToolDisclosure: Flow<Boolean> =
@@ -186,18 +190,41 @@ class DataStoreSettingsRepository
             function: ToolRef,
             policy: ToolPolicy,
         ) {
+            updatePolicies { it + (function to policy) }
+        }
+
+        override suspend fun clearToolPolicy(function: ToolRef) {
+            updatePolicies { it - function }
+        }
+
+        override val confirmationRules: Flow<ConfirmationRules> =
+            dataStore.data.map { preferences ->
+                try {
+                    preferences[PreferencesKeys.CONFIRMATION_RULES]?.let { policyJson.decodeFromString<ConfirmationRules>(it) }
+                } catch (e: SerializationException) {
+                    null
+                } ?: ConfirmationRules()
+            }
+
+        override suspend fun setConfirmationRules(rules: ConfirmationRules) {
             dataStore.edit { preferences ->
-                val current = decodePolicies(preferences[PreferencesKeys.TOOL_POLICIES])
-                val updated = if (policy == ToolPolicy.DEFAULT) current - function else current + (function to policy)
-                preferences[PreferencesKeys.TOOL_POLICIES] = policyJson.encodeToString(updated.mapKeys { it.key.key })
+                preferences[PreferencesKeys.CONFIRMATION_RULES] = policyJson.encodeToString(rules)
+            }
+        }
+
+        private suspend fun updatePolicies(change: (Map<ToolRef, ToolPolicy>) -> Map<ToolRef, ToolPolicy>) {
+            dataStore.edit { preferences ->
+                val updated = change(decodePolicies(preferences[PreferencesKeys.TOOL_POLICIES]))
+                preferences[PreferencesKeys.TOOL_POLICIES] =
+                    policyJson.encodeToString(updated.entries.associate { (ref, policy) -> ref.key to StoredToolPolicy.of(policy) })
             }
         }
 
         private fun decodePolicies(stored: String?): Map<ToolRef, ToolPolicy> {
             if (stored.isNullOrEmpty()) return emptyMap()
             return try {
-                policyJson.decodeFromString<Map<String, ToolPolicy>>(stored).mapNotNull { (key, policy) ->
-                    ToolRef.fromKey(key)?.let { it to policy }
+                policyJson.decodeFromString<Map<String, StoredToolPolicy>>(stored).mapNotNull { (key, policy) ->
+                    ToolRef.fromKey(key)?.let { it to policy.toPolicy() }
                 }.toMap()
             } catch (e: SerializationException) {
                 emptyMap()
@@ -208,3 +235,43 @@ class DataStoreSettingsRepository
             val policyJson = Json { ignoreUnknownKeys = true }
         }
     }
+
+/**
+ * A stored [ToolPolicy]. [sideEffect] is how classifications were written before risk categories: a
+ * function marked read-only stays read-only, and one only marked side-effecting was never classified.
+ */
+@Serializable
+private data class StoredToolPolicy(
+    val risk: String? = null,
+    val sideEffect: String? = null,
+    val parallelSafe: Boolean = false,
+    val requiresConfirmation: Boolean = false,
+    val idempotencyKeyParameter: String? = null,
+    val note: String? = null,
+) {
+    fun toPolicy(): ToolPolicy {
+        val category =
+            RiskCategory.entries.firstOrNull { it.name == risk }
+                ?: if (risk == null && sideEffect == LEGACY_READ_ONLY) RiskCategory.READ_ONLY else RiskCategory.UNKNOWN
+        return ToolPolicy(
+            risk = category,
+            parallelSafe = parallelSafe && category == RiskCategory.READ_ONLY,
+            requiresConfirmation = requiresConfirmation,
+            idempotencyKeyParameter = idempotencyKeyParameter,
+            note = note,
+        )
+    }
+
+    companion object {
+        private const val LEGACY_READ_ONLY = "READ_ONLY"
+
+        fun of(policy: ToolPolicy) =
+            StoredToolPolicy(
+                risk = policy.risk.name,
+                parallelSafe = policy.parallelSafe,
+                requiresConfirmation = policy.requiresConfirmation,
+                idempotencyKeyParameter = policy.idempotencyKeyParameter,
+                note = policy.note,
+            )
+    }
+}

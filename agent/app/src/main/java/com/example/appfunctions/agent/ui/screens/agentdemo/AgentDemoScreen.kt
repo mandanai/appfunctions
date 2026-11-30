@@ -144,6 +144,7 @@ import com.example.appfunctions.agent.domain.AgentStatus
 import com.example.appfunctions.agent.domain.appfunction.AppInfo
 import com.example.appfunctions.agent.domain.execution.ConfirmationDecision
 import com.example.appfunctions.agent.domain.execution.ConfirmationState
+import com.example.appfunctions.agent.ui.components.ToolConfirmationDialog
 import com.example.appfunctions.agent.ui.screens.debugging.LazyExposedDropdownMenu
 import com.example.appfunctions.agent.ui.screens.main.StatusWarningDialog
 import com.example.appfunctions.agent.ui.theme.AppFunctionsAgentTheme
@@ -385,6 +386,17 @@ fun AgentDemoLoadedScreen(
         selectedAppPackageName = null
     }
 
+    val threadId = uiState.currentThread?.threadId
+    uiState.confirmations.pending.entries
+        .firstOrNull { it.value.threadId == threadId }
+        ?.let { (confirmationId, request) ->
+            ToolConfirmationDialog(
+                confirmationId = confirmationId,
+                request = request,
+                onAnswer = { decision -> onEvent(AgentUiEvent.OnAnswerConfirmation(confirmationId, decision)) },
+            )
+        }
+
     LiveSetupPromptDialog(
         prompt = uiState.liveSetupPrompt,
         onOpenAssistantSettings = onOpenAssistantSettings,
@@ -517,7 +529,6 @@ fun AgentDemoLoadedScreen(
                                 installedApps = uiState.installedApps,
                                 onConfirmAction = { onEvent(AgentUiEvent.OnConfirmAction(it)) },
                                 confirmations = uiState.confirmations,
-                                onAnswerConfirmation = { id, decision -> onEvent(AgentUiEvent.OnAnswerConfirmation(id, decision)) },
                             )
                         }
                     }
@@ -892,7 +903,6 @@ fun MessageBubble(
     installedApps: List<AppInfo>,
     onConfirmAction: (String) -> Unit,
     confirmations: ConfirmationState = ConfirmationState(),
-    onAnswerConfirmation: (String, ConfirmationDecision) -> Unit = { _, _ -> },
 ) {
     val alignment = if (message.role == MessageRole.USER) Alignment.End else Alignment.Start
     val isError = message.processingStatus == MessageProcessingStatus.FAILED
@@ -1047,7 +1057,6 @@ fun MessageBubble(
                     ConfirmationActions(
                         confirmationId = message.confirmationId,
                         confirmations = confirmations,
-                        onAnswer = onAnswerConfirmation,
                     )
                 }
 
@@ -1099,24 +1108,14 @@ fun MessageBubble(
 private fun ConfirmationActions(
     confirmationId: String,
     confirmations: ConfirmationState,
-    onAnswer: (String, ConfirmationDecision) -> Unit,
 ) {
     Spacer(modifier = Modifier.padding(vertical = 8.dp))
     if (confirmationId in confirmations.pending) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            androidx.compose.material3.Button(
-                onClick = { onAnswer(confirmationId, ConfirmationDecision.CONFIRMED) },
-                shape = CircleShape,
-            ) {
-                Text(stringResource(R.string.agent_demo_confirmation_allow))
-            }
-            androidx.compose.material3.OutlinedButton(
-                onClick = { onAnswer(confirmationId, ConfirmationDecision.DENIED) },
-                shape = CircleShape,
-            ) {
-                Text(stringResource(R.string.agent_demo_confirmation_deny))
-            }
-        }
+        Text(
+            text = stringResource(R.string.confirmation_dialog_waiting),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     } else {
         Text(
             text =

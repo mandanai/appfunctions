@@ -165,7 +165,9 @@ class AppFunctionCatalogRepository
                             }
                         else -> emptyList()
                     }
-                reread.groupBy { it.packageName }.forEach { (pkg, functions) -> byPackage[pkg] = functions }
+                // The agent's own tools are classified by this package name, so an installed app can't claim it.
+                reread.filterNot { it.packageName == AgentInternalTools.INTERNAL_TOOL_PACKAGE }
+                    .groupBy { it.packageName }.forEach { (pkg, functions) -> byPackage[pkg] = functions }
                 val functions = byPackage.toSortedMap().values.flatten()
                 val present = functions.mapTo(mutableSetOf()) { it.name }
                 val toRead =

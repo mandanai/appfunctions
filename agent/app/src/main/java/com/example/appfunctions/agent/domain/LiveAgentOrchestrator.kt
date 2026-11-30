@@ -31,6 +31,8 @@ import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
 import com.example.appfunctions.agent.domain.execution.ActiveTools
 import com.example.appfunctions.agent.domain.execution.AgentLoopLimitsProvider
+import com.example.appfunctions.agent.domain.execution.CallKey
+import com.example.appfunctions.agent.domain.execution.ConfirmationGate
 import com.example.appfunctions.agent.domain.execution.ToolCallExecutor
 import com.example.appfunctions.agent.domain.execution.ToolExecutionContext
 import com.example.appfunctions.agent.domain.execution.ToolFailureReason
@@ -38,9 +40,9 @@ import com.example.appfunctions.agent.domain.execution.ToolResultEnvelope
 import com.example.appfunctions.agent.domain.execution.TurnLedger
 import com.example.appfunctions.agent.domain.pendingintent.LaunchPendingIntentUseCase
 import com.example.appfunctions.agent.domain.tools.BuildToolSetUseCase
+import com.example.appfunctions.agent.domain.tools.ObserveToolPolicyResolverUseCase
 import com.example.appfunctions.agent.domain.tools.ToolBudget
 import com.example.appfunctions.agent.domain.tools.ToolNamingPolicy
-import com.example.appfunctions.agent.domain.tools.ToolPolicyResolver
 import com.example.appfunctions.agent.domain.tools.ToolPriority
 import com.example.appfunctions.agent.domain.tools.ToolSet
 import com.example.appfunctions.agent.domain.tools.ToolSetOptions
@@ -92,8 +94,13 @@ class LiveAgentOrchestrator
         private val launchPendingIntentUseCase: LaunchPendingIntentUseCase,
         private val sendMessageUseCase: SendMessageUseCase,
         private val audioSessionFactory: LiveAudioSessionFactory,
+        private val confirmationGate: ConfirmationGate,
+        private val toolPolicyResolver: ObserveToolPolicyResolverUseCase,
     ) {
         private val sessionMutex = Mutex()
+
+        /** Calls the person declined during the running session; a turn's ledger is new for each tool-call event, this is not. */
+        private val declinedCalls = mutableSetOf<CallKey>()
         private val _activeSession = MutableStateFlow<ActiveLiveSession?>(null)
 
         /**
@@ -135,6 +142,7 @@ class LiveAgentOrchestrator
                         }
                     send(status)
                 }
+                declinedCalls.clear()
                 try {
                     runSessionLocked(
                         statusSink = emitStatus,
@@ -436,8 +444,12 @@ class LiveAgentOrchestrator
                             activeTools = ActiveTools(toolSet, ToolSetOptions()),
                             progressiveToolDisclosure = false,
                             limits = limits,
-                            ledger = TurnLedger(limits),
-                            policies = ToolPolicyResolver(settingsRepository.toolPolicies.first()),
+                            ledger = TurnLedger(limits, denied = declinedCalls),
+                            policies = toolPolicyResolver.current(),
+                            confirmationGate = confirmationGate,
+                            onAwaitingConfirmation = { functionId, packageName ->
+                                statusSink(LiveAgentStatus.AwaitingConfirmation(functionId, packageName))
+                            },
                             stopsAfterPendingIntent = false,
                             onInvokingTool = { functionId, packageName ->
                                 statusSink(LiveAgentStatus.InvokingTool(functionId, packageName))

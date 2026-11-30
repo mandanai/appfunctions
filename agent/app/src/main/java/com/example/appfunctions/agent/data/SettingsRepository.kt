@@ -16,6 +16,7 @@
 package com.example.appfunctions.agent.data
 
 import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
+import com.example.appfunctions.agent.domain.tools.ConfirmationRules
 import com.example.appfunctions.agent.domain.tools.ToolExposureMode
 import com.example.appfunctions.agent.domain.tools.ToolExposurePolicy
 import com.example.appfunctions.agent.domain.tools.ToolExposureSettings
@@ -93,11 +94,19 @@ interface SettingsRepository {
     /** Flow of how each function the person has classified is treated. */
     val toolPolicies: Flow<ToolPolicySettings>
 
-    /** Sets how [function] is treated; the default policy removes the override. */
+    /** Classifies [function] explicitly; it wins over any bundled classification until [clearToolPolicy]. */
     suspend fun setToolPolicy(
         function: ToolRef,
         policy: ToolPolicy,
     )
+
+    /** Drops the person's classification of [function], so the bundled one, or none, applies again. */
+    suspend fun clearToolPolicy(function: ToolRef)
+
+    /** Flow of which risk categories are asked about before a call runs. */
+    val confirmationRules: Flow<ConfirmationRules>
+
+    suspend fun setConfirmationRules(rules: ConfirmationRules)
 }
 
 /** The exposure policy as the settings stand now, with the apps disconnected from the agent left out. */

@@ -57,10 +57,10 @@ class UpdateToolExposureUseCaseTest {
         runTest {
             val send = ToolRef("com.chat", "send")
 
-            useCase.setPolicy(send, ToolPolicy(SideEffect.SIDE_EFFECTING, parallelSafe = true, requiresConfirmation = true))
+            useCase.setPolicy(send, ToolPolicy(RiskCategory.DESTRUCTIVE, parallelSafe = true, requiresConfirmation = true))
 
             assertEquals(
-                ToolPolicy(SideEffect.SIDE_EFFECTING, parallelSafe = false, requiresConfirmation = true),
+                ToolPolicy(RiskCategory.DESTRUCTIVE, parallelSafe = false, requiresConfirmation = true),
                 settings.toolPolicies.first().overrides.getValue(send),
             )
         }

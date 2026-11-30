@@ -15,22 +15,38 @@
  */
 package com.example.appfunctions.agent.domain.execution
 
+import com.example.appfunctions.agent.domain.tools.ClassificationSource
+import com.example.appfunctions.agent.domain.tools.RiskCategory
 import com.example.appfunctions.agent.domain.tools.ToolRef
 
 enum class ConfirmationReason {
-    /** The person set the function to ask first. */
+    /** The execution policy asks before calls of this function run. */
     POLICY,
 
     /** The same call ended without a known outcome earlier, so running it again could do it twice. */
     PREVIOUS_OUTCOME_UNKNOWN,
 }
 
-/** What the person is asked to approve; [arguments] is shown to them as the agent would send it. */
+/** One argument exactly as it will be sent; [addedByAgent] marks one the agent filled in rather than the model. */
+data class ShownArgument(
+    val name: String,
+    val value: String,
+    val addedByAgent: Boolean = false,
+)
+
+/**
+ * What the person is asked to approve. Every field comes from the agent's own records: the function's
+ * identity, its locally configured classification, and the validated [arguments] the call will run with.
+ * Nothing the model or the function wrote about itself is included.
+ */
 data class ConfirmationRequest(
     val threadId: String,
     val callId: String,
     val ref: ToolRef,
-    val arguments: String,
+    val risk: RiskCategory,
+    val source: ClassificationSource,
+    val note: String?,
+    val arguments: List<ShownArgument>,
     val reason: ConfirmationReason,
     val timeoutMillis: Long,
 )

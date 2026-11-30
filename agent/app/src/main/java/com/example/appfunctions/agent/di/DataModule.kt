@@ -24,6 +24,8 @@ import androidx.room.Room
 import com.example.appfunctions.agent.BuildConfig
 import com.example.appfunctions.agent.data.AndroidLiveAudioSession
 import com.example.appfunctions.agent.data.AppInteractionSessionRepository
+import com.example.appfunctions.agent.data.AssetBundledToolPolicySource
+import com.example.appfunctions.agent.data.BundledToolPolicySource
 import com.example.appfunctions.agent.data.ChatRepository
 import com.example.appfunctions.agent.data.ConversationRepository
 import com.example.appfunctions.agent.data.DataStoreProviderProfileRepository
@@ -112,6 +114,10 @@ abstract class DataModule {
 
     @Binds
     abstract fun bindConfirmationGate(impl: ChatConfirmationGate): ConfirmationGate
+
+    @Binds
+    @Singleton
+    abstract fun bindBundledToolPolicySource(impl: AssetBundledToolPolicySource): BundledToolPolicySource
 
     @Binds
     @Singleton

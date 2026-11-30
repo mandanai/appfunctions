@@ -24,7 +24,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import javax.inject.Inject
 
-/** Asks in the chat: posts a message with Confirm and Deny buttons and waits for the person to press one. */
+/**
+ * Asks the person and waits for their answer. The chat only gets a short record of the question: the
+ * arguments and the rest of the request stay in [ConfirmationRepository], which the confirmation dialog reads.
+ */
 class ChatConfirmationGate
     @Inject
     constructor(
@@ -40,19 +43,16 @@ class ChatConfirmationGate
                 processingStatus = MessageProcessingStatus.PROCESSED,
                 confirmationId = confirmationId,
             )
-            return withTimeoutOrNull(request.timeoutMillis) { confirmations.await(confirmationId) }
+            return withTimeoutOrNull(request.timeoutMillis) { confirmations.await(confirmationId, request) }
                 ?: ConfirmationDecision.EXPIRED.also { confirmations.expire(confirmationId) }
         }
 
         private fun describe(request: ConfirmationRequest): String {
             val name = request.ref.functionId.toShortFunctionName()
-            val why =
-                when (request.reason) {
-                    ConfirmationReason.POLICY -> "Allow the agent to run $name (${request.ref.packageName})?"
-                    ConfirmationReason.PREVIOUS_OUTCOME_UNKNOWN ->
-                        "An earlier $name (${request.ref.packageName}) call with these arguments may or may not have gone through. " +
-                            "Run it again?"
-                }
-            return "$why\n${request.arguments}"
+            return when (request.reason) {
+                ConfirmationReason.POLICY -> "Approval needed to run $name (${request.ref.packageName})."
+                ConfirmationReason.PREVIOUS_OUTCOME_UNKNOWN ->
+                    "An earlier $name (${request.ref.packageName}) call may or may not have gone through. Approval needed to run it again."
+            }
         }
     }

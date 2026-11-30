@@ -31,6 +31,12 @@ sealed class LiveAgentStatus {
         val packageName: String,
     ) : LiveAgentStatus()
 
+    /** A call waits for the person to approve it; only a tap on the confirmation can answer. */
+    data class AwaitingConfirmation(
+        val functionId: String,
+        val packageName: String,
+    ) : LiveAgentStatus()
+
     object Ended : LiveAgentStatus()
 
     data class Error(val message: String) : LiveAgentStatus()

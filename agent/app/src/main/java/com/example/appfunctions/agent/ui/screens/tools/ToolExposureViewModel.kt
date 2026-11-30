@@ -76,6 +76,10 @@ class ToolExposureViewModel
             viewModelScope.launch { updateToolExposure.setPolicy(function, policy) }
         }
 
+        fun onPolicyClear(function: ToolRef) {
+            viewModelScope.launch { updateToolExposure.clearPolicy(function) }
+        }
+
         fun onProfileSelected(profileId: String) {
             selectedProfileId.value = profileId
         }

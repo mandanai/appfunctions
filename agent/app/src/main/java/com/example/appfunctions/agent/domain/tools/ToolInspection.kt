@@ -53,6 +53,8 @@ data class InspectedFunction(
     val warnings: List<String> = emptyList(),
     val strict: StrictStatus = StrictStatus.NotRequested,
     val policy: ToolPolicy = ToolPolicy.DEFAULT,
+    val classification: ClassificationSource = ClassificationSource.NONE,
+    val needsConfirmation: Boolean = true,
     val keyParameters: List<String> = emptyList(),
 )
 

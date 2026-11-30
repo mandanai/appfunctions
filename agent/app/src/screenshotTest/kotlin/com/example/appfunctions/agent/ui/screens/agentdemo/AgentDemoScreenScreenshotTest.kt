@@ -27,7 +27,13 @@ import com.example.appfunctions.agent.data.db.entities.ThreadEntity
 import com.example.appfunctions.agent.domain.AgentStatus
 import com.example.appfunctions.agent.domain.LiveAgentStatus
 import com.example.appfunctions.agent.domain.execution.ConfirmationDecision
+import com.example.appfunctions.agent.domain.execution.ConfirmationReason
+import com.example.appfunctions.agent.domain.execution.ConfirmationRequest
 import com.example.appfunctions.agent.domain.execution.ConfirmationState
+import com.example.appfunctions.agent.domain.execution.ShownArgument
+import com.example.appfunctions.agent.domain.tools.ClassificationSource
+import com.example.appfunctions.agent.domain.tools.RiskCategory
+import com.example.appfunctions.agent.domain.tools.ToolRef
 
 private val previewFlashModel = LlmModel(LlmProviderName.GEMINI, "gemini-3-flash-preview")
 private val previewProModel = LlmModel(LlmProviderName.GEMINI, "gemini-3.1-pro-preview")
@@ -431,7 +437,7 @@ private fun ConfirmationPreview(confirmations: ConfirmationState) {
                 "2",
                 "thread-1",
                 MessageRole.ASSISTANT,
-                "Allow the agent to run sendMessage (com.example.chatapp)?\n{recipient: Alice, text: hi}",
+                "Approval needed to run sendMessage (com.example.chatapp).",
                 System.currentTimeMillis(),
                 MessageProcessingStatus.PROCESSED,
                 confirmationId = "confirmation-1",
@@ -454,7 +460,7 @@ private fun ConfirmationPreview(confirmations: ConfirmationState) {
 @Preview(showBackground = true)
 @Composable
 fun AgentDemoScreenConfirmationPendingPreview() {
-    ConfirmationPreview(ConfirmationState(pending = setOf("confirmation-1")))
+    ConfirmationPreview(ConfirmationState(pending = mapOf("confirmation-1" to previewConfirmationRequest)))
 }
 
 /** Screenshot test for a confirmation the person declined. */
@@ -464,3 +470,16 @@ fun AgentDemoScreenConfirmationPendingPreview() {
 fun AgentDemoScreenConfirmationDeclinedPreview() {
     ConfirmationPreview(ConfirmationState(decisions = mapOf("confirmation-1" to ConfirmationDecision.DENIED)))
 }
+
+private val previewConfirmationRequest =
+    ConfirmationRequest(
+        threadId = "thread-1",
+        callId = "call-1",
+        ref = ToolRef("com.example.chatapp", "com.example.chatapp.appfunctions.BaseChatAppFunctionService#sendMessage"),
+        risk = RiskCategory.SENSITIVE,
+        source = ClassificationSource.BUNDLED,
+        note = "Sends a message to a contact.",
+        arguments = listOf(ShownArgument("recipient", "Alice"), ShownArgument("text", "hi")),
+        reason = ConfirmationReason.POLICY,
+        timeoutMillis = 60_000,
+    )

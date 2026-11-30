@@ -50,6 +50,7 @@ class ObserveToolExposureUseCase
         private val catalog: AppFunctionCatalogRepository,
         private val settingsRepository: SettingsRepository,
         private val manageProfiles: ManageProviderProfilesUseCase,
+        private val observeToolPolicyResolver: ObserveToolPolicyResolverUseCase,
         private val agentInternalTools: AgentInternalTools,
         private val buildToolSet: BuildToolSetUseCase,
         private val geminiRenderer: GeminiToolRenderer,
@@ -60,7 +61,7 @@ class ObserveToolExposureUseCase
             val settings: ToolExposureSettings,
             val disconnected: Set<String>,
             val pinned: Set<String>,
-            val policies: ToolPolicySettings,
+            val resolver: ToolPolicyResolver,
         )
 
         /** [selectedProfileId] picks the profile to preview; null or unknown means the active one. */
@@ -71,8 +72,8 @@ class ObserveToolExposureUseCase
                     settingsRepository.toolExposure,
                     settingsRepository.disconnectedApps,
                     settingsRepository.pinnedApps,
-                    settingsRepository.toolPolicies,
-                ) { snapshot, settings, disconnected, pinned, policies -> Sources(snapshot, settings, disconnected, pinned, policies) }
+                    observeToolPolicyResolver(),
+                ) { snapshot, settings, disconnected, pinned, resolver -> Sources(snapshot, settings, disconnected, pinned, resolver) }
             return combine(
                 sources,
                 settingsRepository.progressiveToolDisclosure,
@@ -253,6 +254,7 @@ class ObserveToolExposureUseCase
                                 actual.registry.declarationFor(ref) != null -> ToolAvailability.Exposed
                                 else -> ToolAvailability.Excluded(excluded[ref] ?: ExclusionReason.BUDGET)
                             }
+                        val resolved = source.resolver.resolve(ref, if (isInternal) ToolKind.INTERNAL else ToolKind.APP_FUNCTION)
                         InspectedFunction(
                             ref = ref,
                             description = function.description,
@@ -263,7 +265,9 @@ class ObserveToolExposureUseCase
                             sizeChars = detail?.size,
                             warnings = detail?.warnings.orEmpty(),
                             strict = detail?.strict ?: StrictStatus.NotRequested,
-                            policy = if (isInternal) ToolPolicy.AGENT_TOOL else source.policies.overrides[ref] ?: ToolPolicy.DEFAULT,
+                            policy = resolved.policy,
+                            classification = resolved.source,
+                            needsConfirmation = resolved.needsConfirmation,
                             keyParameters =
                                 function.parameters.filter { it.dataType is AppFunctionStringTypeMetadata }.map { it.name },
                         )

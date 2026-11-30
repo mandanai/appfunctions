@@ -15,6 +15,7 @@
  */
 package com.example.appfunctions.agent.ui.voice
 
+import com.example.appfunctions.agent.data.ConfirmationRepository
 import com.example.appfunctions.agent.data.LlmModel
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.domain.ActiveLiveSession
@@ -25,7 +26,16 @@ import com.example.appfunctions.agent.domain.LlmProviderFactory
 import com.example.appfunctions.agent.domain.appfunction.AppInfo
 import com.example.appfunctions.agent.domain.appfunction.GetInstalledAppsUseCase
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
+import com.example.appfunctions.agent.domain.execution.ConfirmationDecision
+import com.example.appfunctions.agent.domain.execution.ConfirmationReason
+import com.example.appfunctions.agent.domain.execution.ConfirmationRequest
+import com.example.appfunctions.agent.domain.execution.ObserveConfirmationsUseCase
+import com.example.appfunctions.agent.domain.execution.ResolveConfirmationUseCase
+import com.example.appfunctions.agent.domain.execution.ShownArgument
 import com.example.appfunctions.agent.domain.live.CheckAudioPermissionUseCase
+import com.example.appfunctions.agent.domain.tools.ClassificationSource
+import com.example.appfunctions.agent.domain.tools.RiskCategory
+import com.example.appfunctions.agent.domain.tools.ToolRef
 import com.example.appfunctions.agent.llm.configuration.BuiltInGeminiKey
 import com.example.appfunctions.agent.llm.configuration.DefaultProviderResolver
 import com.example.appfunctions.agent.llm.configuration.FakeCredentialRepository
@@ -37,6 +47,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -45,6 +56,7 @@ import kotlinx.coroutines.flow.consumeAsFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -122,6 +134,70 @@ class LiveVoiceOverlayStateHolderTest {
             assertFalse(holder.uiState.value.isVisible)
             assertNull(holder.uiState.value.status)
             assertFalse(holder.uiState.value.keepVisibleOnSystemDialogsClose)
+            holder.close()
+        }
+
+    private fun confirmationRequest(threadId: String) =
+        ConfirmationRequest(
+            threadId = threadId,
+            callId = "call-1",
+            ref = ToolRef("com.example.chat", "com.example.chat.Fns#sendMessage"),
+            risk = RiskCategory.SENSITIVE,
+            source = ClassificationSource.BUNDLED,
+            note = null,
+            arguments = listOf(ShownArgument("to", "Alice")),
+            reason = ConfirmationReason.POLICY,
+            timeoutMillis = 60_000,
+        )
+
+    @Test
+    fun `a pending confirmation of the session thread is offered and one of another thread is not`() =
+        runTest {
+            val statusChannel = Channel<LiveAgentStatus>(Channel.UNLIMITED)
+            stubRunSession("thread-1", "com.example.chat", statusChannel.consumeAsFlow())
+            val holder = createStateHolder()
+            advanceUntilIdle()
+            holder.onEvent(LiveOverlayUiEvent.OnSessionShown(threadId = "thread-1", targetPackageName = "com.example.chat"))
+            statusChannel.send(LiveAgentStatus.AwaitingConfirmation("sendMessage", "com.example.chat"))
+            val other = async { confirmations.await("other", confirmationRequest("thread-2")) }
+            val own = async { confirmations.await("own", confirmationRequest("thread-1")) }
+            advanceUntilIdle()
+
+            assertEquals(LiveOverlayStatus.AwaitingConfirmation("sendMessage", "com.example.chat"), holder.uiState.value.status)
+            assertEquals("own", holder.uiState.value.confirmation?.confirmationId)
+            assertTrue(holder.uiState.value.keepVisibleOnSystemDialogsClose)
+
+            confirmations.resolve("other", ConfirmationDecision.DENIED)
+            confirmations.resolve("own", ConfirmationDecision.DENIED)
+            other.await()
+            own.await()
+            statusChannel.close()
+            holder.close()
+        }
+
+    @Test
+    fun `a tap answers the pending confirmation and nothing else does`() =
+        runTest {
+            val statusChannel = Channel<LiveAgentStatus>(Channel.UNLIMITED)
+            stubRunSession("thread-1", "com.example.chat", statusChannel.consumeAsFlow())
+            val holder = createStateHolder()
+            advanceUntilIdle()
+            holder.onEvent(LiveOverlayUiEvent.OnSessionShown(threadId = "thread-1", targetPackageName = "com.example.chat"))
+            val answer = async { confirmations.await("own", confirmationRequest("thread-1")) }
+            val foreign = async { confirmations.await("foreign", confirmationRequest("thread-2")) }
+            advanceUntilIdle()
+
+            holder.onEvent(LiveOverlayUiEvent.OnAnswerConfirmation("foreign", ConfirmationDecision.CONFIRMED))
+            advanceUntilIdle()
+            assertTrue(foreign.isActive)
+
+            holder.onEvent(LiveOverlayUiEvent.OnAnswerConfirmation("own", ConfirmationDecision.CONFIRMED))
+            advanceUntilIdle()
+
+            assertEquals(ConfirmationDecision.CONFIRMED, answer.await())
+            confirmations.resolve("foreign", ConfirmationDecision.DENIED)
+            foreign.await()
+            statusChannel.close()
             holder.close()
         }
 
@@ -300,6 +376,8 @@ class LiveVoiceOverlayStateHolderTest {
                 .onCompletion { activeSessionFlow.value = null }
     }
 
+    private val confirmations = ConfirmationRepository()
+
     private fun TestScope.createStateHolder(): LiveVoiceOverlayStateHolder {
         val dispatcher = StandardTestDispatcher(testScheduler)
         return LiveVoiceOverlayStateHolder(
@@ -310,6 +388,8 @@ class LiveVoiceOverlayStateHolderTest {
             llmProviderFactory = llmProviderFactory,
             checkAudioPermissionUseCase = checkAudioPermissionUseCase,
             getInstalledAppsUseCase = getInstalledAppsUseCase,
+            observeConfirmationsUseCase = ObserveConfirmationsUseCase(confirmations),
+            resolveConfirmationUseCase = ResolveConfirmationUseCase(confirmations),
             mainDispatcher = dispatcher,
             ioDispatcher = dispatcher,
         )

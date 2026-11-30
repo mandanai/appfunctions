@@ -22,6 +22,9 @@ import com.example.appfunctions.agent.data.SettingsRepository
 import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
 import com.example.appfunctions.agent.domain.execution.LimitField
 import com.example.appfunctions.agent.domain.providers.ManageProviderProfilesUseCase
+import com.example.appfunctions.agent.domain.providers.ProviderProfileItem
+import com.example.appfunctions.agent.domain.tools.ConfirmationRules
+import com.example.appfunctions.agent.domain.tools.RiskCategory
 import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveVoice
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
@@ -47,13 +50,22 @@ class SettingsViewModel
                 settingsRepository.geminiLiveVoice,
                 manageProfiles.observeItems(),
                 settingsRepository.agentLoopLimits,
-            ) { serviceTier, progressiveToolDisclosure, geminiLiveVoice, providers, limits ->
+                settingsRepository.confirmationRules,
+            ) { values ->
+                @Suppress("UNCHECKED_CAST")
+                val serviceTier = values[0] as ServiceTier
+                val progressiveToolDisclosure = values[1] as Boolean
+                val geminiLiveVoice = values[2] as GeminiLiveVoice
+                val providers = values[3] as List<ProviderProfileItem>
+                val limits = values[4] as AgentLoopLimits
+                val rules = values[5] as ConfirmationRules
                 SettingsUiState(
                     serviceTier = serviceTier,
                     progressiveToolDisclosure = progressiveToolDisclosure,
                     geminiLiveVoice = geminiLiveVoice,
                     providers = providers,
                     agentLoopLimits = limits,
+                    confirmationRules = rules,
                 )
             }
                 .stateIn(
@@ -81,6 +93,23 @@ class SettingsViewModel
             viewModelScope.launch {
                 val current = settingsRepository.agentLoopLimits.first()
                 settingsRepository.setAgentLoopLimits(field.set(current, value))
+            }
+        }
+
+        /** Sets whether calls of [risk] are asked about first; the categories that are always asked about are ignored. */
+        fun setConfirmationRequired(
+            risk: RiskCategory,
+            required: Boolean,
+        ) {
+            viewModelScope.launch {
+                val current = settingsRepository.confirmationRules.first()
+                val updated =
+                    when (risk) {
+                        RiskCategory.READ_ONLY -> current.copy(readOnly = required)
+                        RiskCategory.STATE_CHANGING -> current.copy(stateChanging = required)
+                        else -> current
+                    }
+                settingsRepository.setConfirmationRules(updated)
             }
         }
 

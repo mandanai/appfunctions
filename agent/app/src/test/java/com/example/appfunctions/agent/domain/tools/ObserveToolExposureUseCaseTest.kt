@@ -99,6 +99,7 @@ class ObserveToolExposureUseCaseTest {
                 catalog,
                 settings,
                 manageProfiles,
+                ObserveToolPolicyResolverUseCase(settings) { emptyMap() },
                 agentInternalTools,
                 buildToolSetUseCase(),
                 GeminiToolRenderer(),
