@@ -17,54 +17,141 @@ package com.example.appfunctions.agent.domain.tools
 
 import kotlinx.serialization.Serializable
 
+/**
+ * What running a function can do. It is only ever set locally, by the person or by the agent's bundled
+ * classifications: never inferred from the function's description, the model's output or a tool result.
+ */
 @Serializable
-enum class SideEffect {
-    /** Running it may change something outside the agent, so it is never repeated or run beside others unasked. */
-    SIDE_EFFECTING,
-
+enum class RiskCategory {
     /** It only reads, so a call that did not finish can safely be made again. */
     READ_ONLY,
+
+    /** It changes something the person can undo, such as a setting or a draft. */
+    STATE_CHANGING,
+
+    /** It reaches other people or exposes personal data, such as sending a message or sharing a file. */
+    SENSITIVE,
+
+    /** It can't be undone, or costs money: deleting records, purchases, orders, account changes, payments. */
+    DESTRUCTIVE,
+
+    /** Nobody has classified it; it is treated as consequential. */
+    UNKNOWN,
+    ;
+
+    /** Whether running it may change something outside the agent, so it is never repeated or run beside others unasked. */
+    val isSideEffecting: Boolean get() = this != READ_ONLY
 }
 
 /**
- * How the agent treats calls to one function. AppFunctions declare nothing about side effects, so
- * the default is the cautious one: side-effecting, run alone, run without asking.
+ * How the agent treats calls to one function. AppFunctions declare nothing trustworthy about side
+ * effects, so the default is the cautious one: unclassified, run alone, and asked about first.
  *
  * @property parallelSafe Whether the call may run beside other calls of one message; only read-only functions count.
- * @property requiresConfirmation Whether the person must approve each call first.
+ * @property requiresConfirmation Whether the person must approve every call, whatever [risk] the rules apply to.
  * @property idempotencyKeyParameter A string parameter of the function that takes a key identifying the call, so the
  *   app can recognise a repeat. It is only filled in when named here; no parameter is ever guessed.
+ * @property note What a call does, in the words of whoever classified it; shown when the person is asked.
  */
-@Serializable
 data class ToolPolicy(
-    val sideEffect: SideEffect = SideEffect.SIDE_EFFECTING,
+    val risk: RiskCategory = RiskCategory.UNKNOWN,
     val parallelSafe: Boolean = false,
     val requiresConfirmation: Boolean = false,
     val idempotencyKeyParameter: String? = null,
+    val note: String? = null,
 ) {
-    val isSideEffecting: Boolean get() = sideEffect == SideEffect.SIDE_EFFECTING
-
-    /** Whether this call may run beside others of its message. */
-    val runsInParallel: Boolean get() = sideEffect == SideEffect.READ_ONLY && parallelSafe && !requiresConfirmation
+    val isSideEffecting: Boolean get() = risk.isSideEffecting
 
     companion object {
         val DEFAULT = ToolPolicy()
 
         /** What the agent's own tools do: they read or build things for the agent, and never run beside another call. */
-        val AGENT_TOOL = ToolPolicy(sideEffect = SideEffect.READ_ONLY)
+        val AGENT_TOOL = ToolPolicy(risk = RiskCategory.READ_ONLY)
     }
 }
 
-/** The person's overrides of [ToolPolicy.DEFAULT], by function. */
+/** Where a function's [ToolPolicy] came from. */
+enum class ClassificationSource {
+    /** One of the agent's own tools, classified in code. */
+    AGENT,
+
+    /** Set by the person on this device. */
+    USER,
+
+    /** Shipped with the agent by its developers. */
+    BUNDLED,
+
+    /** Nobody classified it. */
+    NONE,
+}
+
+/**
+ * Which risk categories are asked about before a call runs. [UNKNOWN][RiskCategory.UNKNOWN],
+ * [SENSITIVE][RiskCategory.SENSITIVE] and [DESTRUCTIVE][RiskCategory.DESTRUCTIVE] always are; the only way
+ * not to be asked about a function is to classify it as something else.
+ */
+@Serializable
+data class ConfirmationRules(
+    val readOnly: Boolean = false,
+    val stateChanging: Boolean = true,
+) {
+    fun requires(risk: RiskCategory): Boolean =
+        when (risk) {
+            RiskCategory.READ_ONLY -> readOnly
+            RiskCategory.STATE_CHANGING -> stateChanging
+            RiskCategory.SENSITIVE, RiskCategory.DESTRUCTIVE, RiskCategory.UNKNOWN -> true
+        }
+
+    companion object {
+        val ALWAYS_CONFIRMED = setOf(RiskCategory.SENSITIVE, RiskCategory.DESTRUCTIVE, RiskCategory.UNKNOWN)
+    }
+}
+
+/** The policy a call runs under, and whether the person must approve it first. */
+data class ResolvedPolicy(
+    val policy: ToolPolicy,
+    val source: ClassificationSource,
+    val needsConfirmation: Boolean,
+) {
+    val risk: RiskCategory get() = policy.risk
+    val isSideEffecting: Boolean get() = policy.isSideEffecting
+
+    /** Whether this call may run beside others of its message; a call that must be approved never does. */
+    val runsInParallel: Boolean get() = risk == RiskCategory.READ_ONLY && policy.parallelSafe && !needsConfirmation
+}
+
+/** The person's classifications of functions, which win over the bundled ones. */
 data class ToolPolicySettings(val overrides: Map<ToolRef, ToolPolicy> = emptyMap())
 
-/** Decides the policy of each declared tool; the agent's own tools are classified here and can't be overridden. */
-class ToolPolicyResolver(private val settings: ToolPolicySettings = ToolPolicySettings()) {
-    fun policyFor(declaration: ToolDeclaration): ToolPolicy =
-        when (declaration.kind) {
-            ToolKind.APP_FUNCTION -> settings.overrides[declaration.ref] ?: ToolPolicy.DEFAULT
+/**
+ * Decides the policy of each declared tool from local configuration only: the person's overrides, then
+ * the bundled classifications, then [ToolPolicy.DEFAULT]. It is given a function's identity and nothing
+ * the function or the model wrote, so no description or output can change the outcome. The agent's own
+ * tools are classified here and can't be overridden.
+ */
+class ToolPolicyResolver(
+    private val settings: ToolPolicySettings = ToolPolicySettings(),
+    private val bundled: Map<ToolRef, ToolPolicy> = emptyMap(),
+    private val rules: ConfirmationRules = ConfirmationRules(),
+) {
+    fun resolve(
+        ref: ToolRef,
+        kind: ToolKind,
+    ): ResolvedPolicy =
+        when (kind) {
+            ToolKind.APP_FUNCTION -> {
+                val user = settings.overrides[ref]
+                val shipped = bundled[ref]
+                val (policy, source) =
+                    when {
+                        user != null -> user to ClassificationSource.USER
+                        shipped != null -> shipped to ClassificationSource.BUNDLED
+                        else -> ToolPolicy.DEFAULT to ClassificationSource.NONE
+                    }
+                ResolvedPolicy(policy, source, needsConfirmation = rules.requires(policy.risk) || policy.requiresConfirmation)
+            }
             // Discovery changes the tools declared mid-batch, so it never runs beside other calls.
-            ToolKind.DISCOVERY, ToolKind.INTERNAL -> ToolPolicy.AGENT_TOOL
+            ToolKind.DISCOVERY, ToolKind.INTERNAL -> ResolvedPolicy(ToolPolicy.AGENT_TOOL, ClassificationSource.AGENT, false)
         }
 
     companion object {

@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "functions": [
+    {
+      "package": "com.example.chatapp",
+      "function": "com.example.chatapp.appfunctions.BaseChatAppFunctionService#sendMessage",
+      "risk": "SENSITIVE",
+      "note": "Sends a message to a contact."
+    },
+    {
+      "package": "com.example.chatapp",
+      "function": "com.example.chatapp.appfunctions.BaseChatAppFunctionService#makeCall",
+      "risk": "STATE_CHANGING",
+      "note": "Starts a phone call to a contact."
+    },
+    {
+      "package": "com.example.chatapp",
+      "function": "com.example.chatapp.appfunctions.BaseChatAppFunctionService#updateChatWallpaper",
+      "risk": "STATE_CHANGING",
+      "note": "Changes the chat wallpaper."
+    },
+    {
+      "package": "com.example.chatapp",
+      "function": "com.example.chatapp.appfunctions.BaseChatAppFunctionService#fetchSendMessageDetails",
+      "risk": "READ_ONLY"
+    },
+    {
+      "package": "com.example.chatapp",
+      "function": "com.example.chatapp.appfunctions.BaseChatAppFunctionService#searchContacts",
+      "risk": "READ_ONLY"
+    },
+    {
+      "package": "com.example.chatapp",
+      "function": "com.example.chatapp.appfunctions.BaseChatAppFunctionService#searchMessages",
+      "risk": "READ_ONLY"
+    }
+  ]
+}

@@ -43,9 +43,14 @@ class UpdateToolExposureUseCase
             policy: ToolPolicy,
         ) = settingsRepository.setToolPolicy(function, policy.normalized())
 
+        /** Drops the person's classification of [function], so the bundled one, or none, applies again. */
+        suspend fun clearPolicy(function: ToolRef) = settingsRepository.clearToolPolicy(function)
+
+        suspend fun setConfirmationRules(rules: ConfirmationRules) = settingsRepository.setConfirmationRules(rules)
+
         /** Returns once the new snapshot is in place. */
         suspend fun refresh() = catalog.refresh()
     }
 
 /** A function that isn't read-only is never run beside others, so a stale parallel flag is dropped. */
-private fun ToolPolicy.normalized() = if (sideEffect == SideEffect.READ_ONLY) this else copy(parallelSafe = false)
+private fun ToolPolicy.normalized() = if (risk == RiskCategory.READ_ONLY) this else copy(parallelSafe = false)

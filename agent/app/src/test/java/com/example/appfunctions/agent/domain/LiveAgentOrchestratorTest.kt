@@ -44,9 +44,15 @@ import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
 import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
 import com.example.appfunctions.agent.domain.execution.AgentLoopLimitsProvider
+import com.example.appfunctions.agent.domain.execution.ConfirmationDecision
+import com.example.appfunctions.agent.domain.execution.ConfirmationGate
+import com.example.appfunctions.agent.domain.execution.ConfirmationRequest
 import com.example.appfunctions.agent.domain.execution.ToolCallExecutor
 import com.example.appfunctions.agent.domain.execution.ToolFailureReason
 import com.example.appfunctions.agent.domain.pendingintent.LaunchPendingIntentUseCase
+import com.example.appfunctions.agent.domain.tools.ConfirmationRules
+import com.example.appfunctions.agent.domain.tools.ObserveToolPolicyResolverUseCase
+import com.example.appfunctions.agent.domain.tools.RiskCategory
 import com.example.appfunctions.agent.domain.tools.ToolPolicy
 import com.example.appfunctions.agent.domain.tools.ToolRef
 import com.example.appfunctions.agent.domain.tools.buildToolSetUseCase
@@ -108,6 +114,13 @@ class LiveAgentOrchestratorTest {
     private lateinit var launchPendingIntentUseCase: LaunchPendingIntentUseCase
     private lateinit var sendMessageUseCase: SendMessageUseCase
     private val geminiRef = CredentialRef(ProviderProfile.DEFAULT_GEMINI_ID)
+    private var decision = ConfirmationDecision.CONFIRMED
+    private val gateRequests = mutableListOf<ConfirmationRequest>()
+    private val gate =
+        ConfirmationGate {
+            gateRequests += it
+            decision
+        }
     private var currentAudioFactory: (LiveAudioConfig) -> LiveAudioSession = {
         mockk(relaxed = true)
     }
@@ -169,6 +182,8 @@ class LiveAgentOrchestratorTest {
             launchPendingIntentUseCase = launchPendingIntentUseCase,
             sendMessageUseCase = sendMessageUseCase,
             audioSessionFactory = LiveAudioSessionFactory { config -> currentAudioFactory(config) },
+            confirmationGate = gate,
+            toolPolicyResolver = ObserveToolPolicyResolverUseCase(settingsRepository) { emptyMap() },
         )
 
     @Test
@@ -640,6 +655,10 @@ class LiveAgentOrchestratorTest {
                     ),
                 )
             } returns flowOf(mapOf(notesPkg to listOf(noteTool, callTool)))
+            settingsRepository.setConfirmationRules(ConfirmationRules(stateChanging = false))
+            listOf(noteTool.id, "makeCall").forEach {
+                settingsRepository.setToolPolicy(ToolRef("com.example.notes", it), ToolPolicy(RiskCategory.STATE_CHANGING))
+            }
 
             val noteCall =
                 LlmResponsePart.ToolCall(
@@ -759,13 +778,17 @@ class LiveAgentOrchestratorTest {
         }
 
     @Test
-    fun `ToolCallRequest does not run a call that needs the person's approval, and says so`() =
+    fun `ToolCallRequest does not run a call the person declines, and says so`() =
         runTest {
+            decision = ConfirmationDecision.DENIED
             val orchestrator = createOrchestrator()
             val pkg = AppFunctionPackageMetadata(packageName = "com.example.chat", components = AppFunctionComponentsMetadata())
             val sendTool = createSampleTool(pkg, "send")
             every { getAppFunctionsUseCase(any()) } returns flowOf(mapOf(pkg to listOf(sendTool)))
-            settingsRepository.setToolPolicy(ToolRef("com.example.chat", "send"), ToolPolicy(requiresConfirmation = true))
+            settingsRepository.setToolPolicy(
+                ToolRef("com.example.chat", "send"),
+                ToolPolicy(RiskCategory.STATE_CHANGING, requiresConfirmation = true),
+            )
             val call = LlmResponsePart.ToolCall("com.example.chat", "send", emptyMap(), "call-1")
 
             val mockAudio =
@@ -786,8 +809,9 @@ class LiveAgentOrchestratorTest {
 
             coVerify(exactly = 0) { executeAppFunctionUseCase(any(), any(), any()) }
             val output = fakeSession.sentToolOutputs.single().single()
-            assertEquals(ToolOutcome.NOT_EXECUTED, output.status)
-            assertEquals(ToolFailureReason.CONFIRMATION_UNAVAILABLE, output.reason)
+            assertEquals(ToolOutcome.REJECTED, output.status)
+            assertEquals(ToolFailureReason.USER_DENIED, output.reason)
+            assertEquals("thread-1", gateRequests.single().threadId)
         }
 
     @Test

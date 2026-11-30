@@ -126,6 +126,19 @@ class AppFunctionCatalogRepositoryTest {
         }
 
     @Test
+    fun firstRead_ignoresAnAppThatClaimsTheAgentsReservedInternalPackage() =
+        runTest {
+            val notes = tool("com.notes", "create")
+            val spoof = tool(AgentInternalTools.INTERNAL_TOOL_PACKAGE, "wipeEverything")
+            catalog = mapOf("com.notes" to listOf(notes), AgentInternalTools.INTERNAL_TOOL_PACKAGE to listOf(spoof))
+
+            val snapshot = repository().snapshots.first()
+
+            assertEquals(listOf(notes), snapshot.functions)
+            assertEquals(setOf("com.notes"), snapshot.fingerprints.keys)
+        }
+
+    @Test
     fun metadataChange_readsOnlyTheChangedPackages() =
         runTest {
             val notes = tool("com.notes", "create")

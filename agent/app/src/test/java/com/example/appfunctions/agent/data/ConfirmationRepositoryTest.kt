@@ -16,6 +16,12 @@
 package com.example.appfunctions.agent.data
 
 import com.example.appfunctions.agent.domain.execution.ConfirmationDecision
+import com.example.appfunctions.agent.domain.execution.ConfirmationReason
+import com.example.appfunctions.agent.domain.execution.ConfirmationRequest
+import com.example.appfunctions.agent.domain.execution.ShownArgument
+import com.example.appfunctions.agent.domain.tools.ClassificationSource
+import com.example.appfunctions.agent.domain.tools.RiskCategory
+import com.example.appfunctions.agent.domain.tools.ToolRef
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -31,19 +37,43 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class ConfirmationRepositoryTest {
     private val repository = ConfirmationRepository()
+    private val request =
+        ConfirmationRequest(
+            threadId = "t1",
+            callId = "call",
+            ref = ToolRef("com.chat", "com.chat.Fns#send"),
+            risk = RiskCategory.SENSITIVE,
+            source = ClassificationSource.BUNDLED,
+            note = null,
+            arguments = listOf(ShownArgument("to", "Alice")),
+            reason = ConfirmationReason.POLICY,
+            timeoutMillis = 1_000,
+        )
 
     @Test
     fun `a confirmation waits until it is answered and then records the answer`() =
         runTest {
-            val answer = async { repository.await("c1") }
+            val answer = async { repository.await("c1", request) }
             advanceUntilIdle()
-            assertEquals(setOf("c1"), repository.pending.value)
+            assertEquals(mapOf("c1" to request), repository.pending.value)
 
             assertTrue(repository.resolve("c1", ConfirmationDecision.DENIED))
 
             assertEquals(ConfirmationDecision.DENIED, answer.await())
-            assertEquals(emptySet<String>(), repository.pending.value)
+            assertEquals(emptyMap<String, ConfirmationRequest>(), repository.pending.value)
             assertEquals(mapOf("c1" to ConfirmationDecision.DENIED), repository.decisions.value)
+        }
+
+    @Test
+    fun `answering after the confirmation closed does nothing`() =
+        runTest {
+            val answer = async { repository.await("c1", request) }
+            advanceUntilIdle()
+            repository.resolve("c1", ConfirmationDecision.DENIED)
+            answer.await()
+
+            assertFalse(repository.resolve("c1", ConfirmationDecision.CONFIRMED))
+            assertEquals(ConfirmationDecision.DENIED, repository.decisions.value["c1"])
         }
 
     @Test
@@ -59,21 +89,21 @@ class ConfirmationRepositoryTest {
             val waiting =
                 launch {
                     started.complete(Unit)
-                    repository.await("c1")
+                    repository.await("c1", request)
                 }
             started.await()
             advanceUntilIdle()
 
             waiting.cancelAndJoin()
 
-            assertEquals(emptySet<String>(), repository.pending.value)
+            assertEquals(emptyMap<String, ConfirmationRequest>(), repository.pending.value)
             assertEquals(ConfirmationDecision.EXPIRED, repository.decisions.value["c1"])
         }
 
     @Test
     fun `expiring a waiting confirmation ends it as expired`() =
         runTest {
-            val answer = async { repository.await("c1") }
+            val answer = async { repository.await("c1", request) }
             advanceUntilIdle()
 
             repository.expire("c1")

@@ -43,6 +43,7 @@ import com.example.appfunctions.agent.domain.execution.TurnLedger
 import com.example.appfunctions.agent.domain.execution.UncertainCalls
 import com.example.appfunctions.agent.domain.pendingintent.SavePendingIntentUseCase
 import com.example.appfunctions.agent.domain.tools.BuildToolSetUseCase
+import com.example.appfunctions.agent.domain.tools.ObserveToolPolicyResolverUseCase
 import com.example.appfunctions.agent.domain.tools.ToolBudget
 import com.example.appfunctions.agent.domain.tools.ToolKind
 import com.example.appfunctions.agent.domain.tools.ToolPolicyResolver
@@ -99,6 +100,7 @@ class AgentOrchestrator
         private val loopLimitsProvider: AgentLoopLimitsProvider,
         private val turnClock: TurnClock,
         private val confirmationGate: ConfirmationGate,
+        private val toolPolicyResolver: ObserveToolPolicyResolverUseCase,
     ) {
         private val _status = MutableStateFlow<AgentStatus>(AgentStatus.Idle)
         private val turns = ConcurrentHashMap<String, Job>()
@@ -245,7 +247,7 @@ class AgentOrchestrator
 
                 runInteractionLoop(
                     limits = loopLimitsProvider.current(),
-                    policies = ToolPolicyResolver(settingsRepository.toolPolicies.first()),
+                    policies = toolPolicyResolver.current(),
                     message = message,
                     thread = thread,
                     profile = snapshot,

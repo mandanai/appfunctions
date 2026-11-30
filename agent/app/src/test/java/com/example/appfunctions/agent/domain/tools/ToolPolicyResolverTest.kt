@@ -15,9 +15,6 @@
  */
 package com.example.appfunctions.agent.domain.tools
 
-import androidx.appfunctions.metadata.AppFunctionMetadata
-import io.mockk.every
-import io.mockk.mockk
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -25,56 +22,111 @@ import org.junit.Test
 
 class ToolPolicyResolverTest {
     private val ref = ToolRef("com.chat", "send")
+    private val other = ToolRef("com.chat", "other")
 
-    private fun declaration(
-        kind: ToolKind,
-        toolRef: ToolRef = ref,
-    ): ToolDeclaration {
-        val source = mockk<AppFunctionMetadata>(relaxed = true)
-        every { source.packageName } returns toolRef.packageName
-        every { source.id } returns toolRef.functionId
-        return ToolDeclaration(
-            "alias",
-            ToolCandidate(toolRef, kind, "", ToolSchema.Obj(emptyMap(), emptyList()), null, emptyList(), source),
-        )
+    private fun resolver(
+        user: Map<ToolRef, ToolPolicy> = emptyMap(),
+        bundled: Map<ToolRef, ToolPolicy> = emptyMap(),
+        rules: ConfirmationRules = ConfirmationRules(),
+    ) = ToolPolicyResolver(ToolPolicySettings(user), bundled, rules)
+
+    @Test
+    fun anUnclassifiedFunctionIsUnknownSequentialAndAskedAbout() {
+        val resolved = resolver().resolve(ref, ToolKind.APP_FUNCTION)
+
+        assertEquals(RiskCategory.UNKNOWN, resolved.risk)
+        assertEquals(ClassificationSource.NONE, resolved.source)
+        assertTrue(resolved.isSideEffecting)
+        assertTrue(resolved.needsConfirmation)
+        assertFalse(resolved.runsInParallel)
     }
 
     @Test
-    fun anAppFunctionIsSideEffectingSequentialAndUnconfirmedUntilTheUserSaysOtherwise() {
-        val policy = ToolPolicyResolver().policyFor(declaration(ToolKind.APP_FUNCTION))
+    fun thePersonsClassificationBeatsTheBundledOneWhichBeatsNone() {
+        val resolver =
+            resolver(
+                user = mapOf(ref to ToolPolicy(RiskCategory.DESTRUCTIVE)),
+                bundled = mapOf(ref to ToolPolicy(RiskCategory.READ_ONLY), other to ToolPolicy(RiskCategory.STATE_CHANGING)),
+            )
 
-        assertTrue(policy.isSideEffecting)
-        assertFalse(policy.runsInParallel)
-        assertFalse(policy.requiresConfirmation)
-        assertEquals(null, policy.idempotencyKeyParameter)
+        assertEquals(ClassificationSource.USER, resolver.resolve(ref, ToolKind.APP_FUNCTION).source)
+        assertEquals(RiskCategory.DESTRUCTIVE, resolver.resolve(ref, ToolKind.APP_FUNCTION).risk)
+        assertEquals(ClassificationSource.BUNDLED, resolver.resolve(other, ToolKind.APP_FUNCTION).source)
+        assertEquals(ClassificationSource.NONE, resolver.resolve(ToolRef("com.x", "y"), ToolKind.APP_FUNCTION).source)
     }
 
     @Test
-    fun anOverrideAppliesToThatFunctionOnly() {
-        val custom = ToolPolicy(SideEffect.READ_ONLY, parallelSafe = true)
-        val resolver = ToolPolicyResolver(ToolPolicySettings(mapOf(ref to custom)))
+    fun anExplicitUnknownFromThePersonStillBeatsABundledClassification() {
+        val resolver =
+            resolver(user = mapOf(ref to ToolPolicy(RiskCategory.UNKNOWN)), bundled = mapOf(ref to ToolPolicy(RiskCategory.READ_ONLY)))
 
-        assertEquals(custom, resolver.policyFor(declaration(ToolKind.APP_FUNCTION)))
-        assertEquals(ToolPolicy.DEFAULT, resolver.policyFor(declaration(ToolKind.APP_FUNCTION, ToolRef("com.chat", "other"))))
+        assertEquals(RiskCategory.UNKNOWN, resolver.resolve(ref, ToolKind.APP_FUNCTION).risk)
     }
 
     @Test
-    fun theAgentsOwnToolsAreReadOnlyNeverParallelAndCannotBeOverridden() {
-        val resolver = ToolPolicyResolver(ToolPolicySettings(mapOf(ref to ToolPolicy(requiresConfirmation = true))))
+    fun unknownSensitiveAndDestructiveAlwaysAskWhateverTheRulesSay() {
+        val lenient = ConfirmationRules(readOnly = false, stateChanging = false)
 
-        listOf(ToolKind.DISCOVERY, ToolKind.INTERNAL).forEach {
-            val policy = resolver.policyFor(declaration(it))
-            assertFalse(policy.isSideEffecting)
-            assertFalse(policy.runsInParallel)
-            assertFalse(policy.requiresConfirmation)
+        listOf(RiskCategory.UNKNOWN, RiskCategory.SENSITIVE, RiskCategory.DESTRUCTIVE).forEach {
+            val resolved = resolver(user = mapOf(ref to ToolPolicy(it)), rules = lenient).resolve(ref, ToolKind.APP_FUNCTION)
+            assertTrue("$it must ask", resolved.needsConfirmation)
         }
     }
 
     @Test
-    fun onlyAReadOnlyParallelSafeFunctionThatNeedsNoConfirmationRunsInParallel() {
-        assertTrue(ToolPolicy(SideEffect.READ_ONLY, parallelSafe = true).runsInParallel)
-        assertFalse(ToolPolicy(SideEffect.READ_ONLY, parallelSafe = false).runsInParallel)
-        assertFalse(ToolPolicy(SideEffect.SIDE_EFFECTING, parallelSafe = true).runsInParallel)
-        assertFalse(ToolPolicy(SideEffect.READ_ONLY, parallelSafe = true, requiresConfirmation = true).runsInParallel)
+    fun readOnlyAndStateChangingFollowTheRules() {
+        val read = mapOf(ref to ToolPolicy(RiskCategory.READ_ONLY))
+        val change = mapOf(ref to ToolPolicy(RiskCategory.STATE_CHANGING))
+
+        assertFalse(resolver(user = read).resolve(ref, ToolKind.APP_FUNCTION).needsConfirmation)
+        assertTrue(resolver(user = read, rules = ConfirmationRules(readOnly = true)).resolve(ref, ToolKind.APP_FUNCTION).needsConfirmation)
+        assertTrue(resolver(user = change).resolve(ref, ToolKind.APP_FUNCTION).needsConfirmation)
+        assertFalse(
+            resolver(user = change, rules = ConfirmationRules(stateChanging = false)).resolve(ref, ToolKind.APP_FUNCTION).needsConfirmation,
+        )
+    }
+
+    @Test
+    fun theFunctionsOwnAskFirstFlagOnlyAddsConfirmation() {
+        val resolved =
+            resolver(
+                user = mapOf(ref to ToolPolicy(RiskCategory.READ_ONLY, requiresConfirmation = true)),
+                rules = ConfirmationRules(readOnly = false),
+            ).resolve(ref, ToolKind.APP_FUNCTION)
+
+        assertTrue(resolved.needsConfirmation)
+    }
+
+    @Test
+    fun aCallThatMustBeApprovedNeverRunsInParallel() {
+        val parallel = ToolPolicy(RiskCategory.READ_ONLY, parallelSafe = true)
+
+        assertTrue(resolver(user = mapOf(ref to parallel)).resolve(ref, ToolKind.APP_FUNCTION).runsInParallel)
+        assertFalse(
+            resolver(
+                user = mapOf(ref to parallel),
+                rules = ConfirmationRules(readOnly = true),
+            ).resolve(ref, ToolKind.APP_FUNCTION).runsInParallel,
+        )
+        assertFalse(
+            resolver(user = mapOf(ref to parallel.copy(requiresConfirmation = true))).resolve(ref, ToolKind.APP_FUNCTION).runsInParallel,
+        )
+    }
+
+    @Test
+    fun theAgentsOwnToolsAreReadOnlyNeverAskedAboutAndCannotBeOverridden() {
+        val resolver =
+            resolver(
+                user = mapOf(ref to ToolPolicy(RiskCategory.DESTRUCTIVE, requiresConfirmation = true)),
+                rules = ConfirmationRules(readOnly = true),
+            )
+
+        listOf(ToolKind.DISCOVERY, ToolKind.INTERNAL).forEach {
+            val resolved = resolver.resolve(ref, it)
+            assertEquals(ClassificationSource.AGENT, resolved.source)
+            assertFalse(resolved.isSideEffecting)
+            assertFalse(resolved.needsConfirmation)
+            assertFalse(resolved.runsInParallel)
+        }
     }
 }

@@ -72,6 +72,8 @@ import com.example.appfunctions.agent.data.ServiceTier
 import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
 import com.example.appfunctions.agent.domain.execution.LimitField
 import com.example.appfunctions.agent.domain.providers.ProviderProfileItem
+import com.example.appfunctions.agent.domain.tools.ConfirmationRules
+import com.example.appfunctions.agent.domain.tools.RiskCategory
 import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveVoice
 import com.example.appfunctions.agent.ui.screens.providers.ProvidersSection
 import com.google.android.gms.oss.licenses.v2.OssLicensesMenuActivity
@@ -109,6 +111,8 @@ fun SettingsScreen(
         agentLoopLimits = uiState.agentLoopLimits,
         onAgentLoopLimitChange = viewModel::setAgentLoopLimit,
         onRestoreAgentLoopLimits = viewModel::restoreAgentLoopLimits,
+        confirmationRules = uiState.confirmationRules,
+        onConfirmationRequiredChange = viewModel::setConfirmationRequired,
         onOpenLicenses = onOpenLicensesClick,
         onNavigateToConnectedApps = onNavigateToConnectedApps,
         onNavigateToToolExposure = onNavigateToToolExposure,
@@ -137,6 +141,8 @@ fun SettingsScreenContent(
     agentLoopLimits: AgentLoopLimits = AgentLoopLimits(),
     onAgentLoopLimitChange: (LimitField, Long) -> Unit = { _, _ -> },
     onRestoreAgentLoopLimits: () -> Unit = {},
+    confirmationRules: ConfirmationRules = ConfirmationRules(),
+    onConfirmationRequiredChange: (RiskCategory, Boolean) -> Unit = { _, _ -> },
 ) {
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -297,6 +303,13 @@ fun SettingsScreenContent(
                 onLimitChange = onAgentLoopLimitChange,
                 onRestoreDefaults = onRestoreAgentLoopLimits,
             )
+
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 8.dp),
+                color = MaterialTheme.colorScheme.outlineVariant,
+            )
+
+            ConfirmationRulesSection(rules = confirmationRules, onRequiredChange = onConfirmationRequiredChange)
 
             HorizontalDivider(
                 modifier = Modifier.padding(vertical = 8.dp),

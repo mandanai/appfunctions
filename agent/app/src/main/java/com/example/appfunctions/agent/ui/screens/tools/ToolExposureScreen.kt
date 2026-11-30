@@ -66,16 +66,19 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.appfunctions.agent.R
+import com.example.appfunctions.agent.domain.tools.ClassificationSource
+import com.example.appfunctions.agent.domain.tools.ConfirmationRules
 import com.example.appfunctions.agent.domain.tools.ExclusionReason
 import com.example.appfunctions.agent.domain.tools.InspectedApp
 import com.example.appfunctions.agent.domain.tools.InspectedFunction
-import com.example.appfunctions.agent.domain.tools.SideEffect
+import com.example.appfunctions.agent.domain.tools.RiskCategory
 import com.example.appfunctions.agent.domain.tools.StrictStatus
 import com.example.appfunctions.agent.domain.tools.ToolAvailability
 import com.example.appfunctions.agent.domain.tools.ToolExposureMode
 import com.example.appfunctions.agent.domain.tools.ToolInspection
 import com.example.appfunctions.agent.domain.tools.ToolPolicy
 import com.example.appfunctions.agent.domain.tools.ToolRef
+import com.example.appfunctions.agent.ui.components.labelRes
 import java.text.DateFormat
 import java.util.Date
 
@@ -93,6 +96,7 @@ fun ToolExposureScreen(
         onPackageAllowedChange = viewModel::onPackageAllowedChange,
         onFunctionOfferedChange = viewModel::onFunctionOfferedChange,
         onPolicyChange = viewModel::onPolicyChange,
+        onPolicyClear = viewModel::onPolicyClear,
         onProfileSelected = viewModel::onProfileSelected,
         onToggleExpanded = viewModel::onToggleExpanded,
         onRefresh = viewModel::onRefresh,
@@ -108,6 +112,7 @@ fun ToolExposureScreenContent(
     onPackageAllowedChange: (String, Boolean) -> Unit,
     onFunctionOfferedChange: (ToolRef, Boolean) -> Unit,
     onPolicyChange: (ToolRef, ToolPolicy) -> Unit,
+    onPolicyClear: (ToolRef) -> Unit,
     onProfileSelected: (String) -> Unit,
     onToggleExpanded: (ToolRef) -> Unit,
     onRefresh: () -> Unit,
@@ -157,6 +162,7 @@ fun ToolExposureScreenContent(
                     onPackageAllowedChange = onPackageAllowedChange,
                     onFunctionOfferedChange = onFunctionOfferedChange,
                     onPolicyChange = onPolicyChange,
+                    onPolicyClear = onPolicyClear,
                     onToggleExpanded = onToggleExpanded,
                 )
             }
@@ -294,6 +300,7 @@ private fun AppSection(
     onPackageAllowedChange: (String, Boolean) -> Unit,
     onFunctionOfferedChange: (ToolRef, Boolean) -> Unit,
     onPolicyChange: (ToolRef, ToolPolicy) -> Unit,
+    onPolicyClear: (ToolRef) -> Unit,
     onToggleExpanded: (ToolRef) -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
@@ -329,6 +336,7 @@ private fun AppSection(
                 isExpanded = function.ref in expanded,
                 onOfferedChange = { onFunctionOfferedChange(function.ref, it) },
                 onPolicyChange = { onPolicyChange(function.ref, it) },
+                onPolicyClear = { onPolicyClear(function.ref) },
                 canSetPolicy = !app.isAgentTools,
                 onToggleExpanded = { onToggleExpanded(function.ref) },
             )
@@ -343,6 +351,7 @@ private fun FunctionRow(
     isExpanded: Boolean,
     onOfferedChange: (Boolean) -> Unit,
     onPolicyChange: (ToolPolicy) -> Unit,
+    onPolicyClear: () -> Unit,
     canSetPolicy: Boolean,
     onToggleExpanded: () -> Unit,
 ) {
@@ -370,7 +379,7 @@ private fun FunctionRow(
             }
         }
         if (isExpanded) {
-            if (canSetPolicy) PolicyControls(function, onPolicyChange)
+            if (canSetPolicy) PolicyControls(function, onPolicyChange, onPolicyClear)
             FunctionDetails(function)
         }
     }
@@ -381,14 +390,37 @@ private fun FunctionRow(
 private fun PolicyControls(
     function: InspectedFunction,
     onPolicyChange: (ToolPolicy) -> Unit,
+    onPolicyClear: () -> Unit,
 ) {
     val policy = function.policy
-    val readOnly = policy.sideEffect == SideEffect.READ_ONLY
+    val readOnly = policy.risk == RiskCategory.READ_ONLY
     Column(modifier = Modifier.fillMaxWidth().padding(start = 8.dp, top = 4.dp)) {
         SubHeading(R.string.tool_policy_heading)
-        PolicySwitch(R.string.tool_policy_read_only, R.string.tool_policy_read_only_hint, readOnly, true) {
-            onPolicyChange(policy.copy(sideEffect = if (it) SideEffect.READ_ONLY else SideEffect.SIDE_EFFECTING))
+        Text(stringResource(R.string.tool_policy_risk), style = MaterialTheme.typography.bodyMedium)
+        Caption(stringResource(R.string.tool_policy_risk_hint))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            RiskCategory.entries.forEach { risk ->
+                FilterChip(
+                    selected = policy.risk == risk,
+                    onClick = { onPolicyChange(policy.copy(risk = risk)) },
+                    label = { Text(stringResource(risk.labelRes())) },
+                )
+            }
+            if (function.classification == ClassificationSource.USER) {
+                TextButton(onClick = onPolicyClear) { Text(stringResource(R.string.tool_policy_use_default)) }
+            }
         }
+        Caption(stringResource(function.classification.labelRes()))
+        Caption(
+            stringResource(
+                when {
+                    policy.risk in ConfirmationRules.ALWAYS_CONFIRMED -> R.string.tool_policy_asks_always
+                    policy.requiresConfirmation -> R.string.tool_policy_asks_function
+                    function.needsConfirmation -> R.string.tool_policy_asks_rule
+                    else -> R.string.tool_policy_asks_never
+                },
+            ),
+        )
         PolicySwitch(R.string.tool_policy_parallel, R.string.tool_policy_parallel_hint, policy.parallelSafe, readOnly) {
             onPolicyChange(policy.copy(parallelSafe = it))
         }

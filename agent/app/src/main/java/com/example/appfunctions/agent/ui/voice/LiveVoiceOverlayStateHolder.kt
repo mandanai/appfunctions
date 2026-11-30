@@ -23,6 +23,8 @@ import com.example.appfunctions.agent.domain.LlmProviderFactory
 import com.example.appfunctions.agent.domain.appfunction.AppInfo
 import com.example.appfunctions.agent.domain.appfunction.GetInstalledAppsUseCase
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
+import com.example.appfunctions.agent.domain.execution.ObserveConfirmationsUseCase
+import com.example.appfunctions.agent.domain.execution.ResolveConfirmationUseCase
 import com.example.appfunctions.agent.domain.live.CheckAudioPermissionUseCase
 import com.example.appfunctions.agent.domain.liveProviderFor
 import com.example.appfunctions.agent.llm.configuration.ProviderProfileRepository
@@ -61,6 +63,8 @@ class LiveVoiceOverlayStateHolder
         private val llmProviderFactory: LlmProviderFactory,
         private val checkAudioPermissionUseCase: CheckAudioPermissionUseCase,
         private val getInstalledAppsUseCase: GetInstalledAppsUseCase,
+        private val observeConfirmationsUseCase: ObserveConfirmationsUseCase,
+        private val resolveConfirmationUseCase: ResolveConfirmationUseCase,
         mainDispatcher: CoroutineDispatcher,
         ioDispatcher: CoroutineDispatcher,
     ) : AutoCloseable {
@@ -73,6 +77,8 @@ class LiveVoiceOverlayStateHolder
             llmProviderFactory: LlmProviderFactory,
             checkAudioPermissionUseCase: CheckAudioPermissionUseCase,
             getInstalledAppsUseCase: GetInstalledAppsUseCase,
+            observeConfirmationsUseCase: ObserveConfirmationsUseCase,
+            resolveConfirmationUseCase: ResolveConfirmationUseCase,
         ) : this(
             liveAgentOrchestrator = liveAgentOrchestrator,
             manageThreadsUseCase = manageThreadsUseCase,
@@ -81,6 +87,8 @@ class LiveVoiceOverlayStateHolder
             llmProviderFactory = llmProviderFactory,
             checkAudioPermissionUseCase = checkAudioPermissionUseCase,
             getInstalledAppsUseCase = getInstalledAppsUseCase,
+            observeConfirmationsUseCase = observeConfirmationsUseCase,
+            resolveConfirmationUseCase = resolveConfirmationUseCase,
             mainDispatcher = Dispatchers.Main.immediate,
             ioDispatcher = Dispatchers.IO,
         )
@@ -99,7 +107,8 @@ class LiveVoiceOverlayStateHolder
                 localSessionState,
                 liveAgentOrchestrator.activeSession,
                 installedApps,
-            ) { visible, localState, activeSession, apps ->
+                observeConfirmationsUseCase(),
+            ) { visible, localState, activeSession, apps, confirmations ->
                 val resolvedThreadId: String?
                 val status: LiveOverlayStatus?
                 when (localState) {
@@ -132,7 +141,13 @@ class LiveVoiceOverlayStateHolder
                 val isActiveConversation =
                     status is LiveOverlayStatus.Connecting ||
                         status is LiveOverlayStatus.Listening ||
-                        status is LiveOverlayStatus.InvokingTool
+                        status is LiveOverlayStatus.InvokingTool ||
+                        status is LiveOverlayStatus.AwaitingConfirmation
+
+                val confirmation =
+                    resolvedThreadId?.let { id ->
+                        confirmations.pending.entries.firstOrNull { it.value.threadId == id }
+                    }?.let { PendingConfirmation(it.key, it.value) }
 
                 LiveOverlayUiState(
                     isVisible = visible,
@@ -140,6 +155,7 @@ class LiveVoiceOverlayStateHolder
                     status = status,
                     invokingApp = invokingApp,
                     keepVisibleOnSystemDialogsClose = visible && isActiveConversation,
+                    confirmation = confirmation,
                 )
             }
                 .stateIn(
@@ -174,7 +190,14 @@ class LiveVoiceOverlayStateHolder
                 LiveOverlayUiEvent.OnStopClicked,
                 -> stopAndHide()
                 LiveOverlayUiEvent.OnRetryClicked -> retrySession()
+                is LiveOverlayUiEvent.OnAnswerConfirmation -> answerConfirmation(event)
             }
+        }
+
+        /** Only a request of this session's own thread can be answered from here. */
+        private fun answerConfirmation(event: LiveOverlayUiEvent.OnAnswerConfirmation) {
+            if (uiState.value.confirmation?.confirmationId != event.confirmationId) return
+            resolveConfirmationUseCase(event.confirmationId, event.decision)
         }
 
         private fun stopAndHide() {
@@ -266,6 +289,7 @@ class LiveVoiceOverlayStateHolder
                             LiveAgentStatus.Connecting,
                             LiveAgentStatus.Listening,
                             is LiveAgentStatus.InvokingTool,
+                            is LiveAgentStatus.AwaitingConfirmation,
                             -> Unit
                         }
                     }
@@ -318,6 +342,11 @@ private fun LiveAgentStatus.toOverlayStatus(): LiveOverlayStatus? =
         LiveAgentStatus.Listening -> LiveOverlayStatus.Listening
         is LiveAgentStatus.InvokingTool ->
             LiveOverlayStatus.InvokingTool(
+                functionId = functionId,
+                packageName = packageName,
+            )
+        is LiveAgentStatus.AwaitingConfirmation ->
+            LiveOverlayStatus.AwaitingConfirmation(
                 functionId = functionId,
                 packageName = packageName,
             )

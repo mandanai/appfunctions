@@ -22,7 +22,7 @@ import javax.inject.Inject
 
 /** What the chat knows about confirmations: which wait for an answer and how the others ended. */
 data class ConfirmationState(
-    val pending: Set<String> = emptySet(),
+    val pending: Map<String, ConfirmationRequest> = emptyMap(),
     val decisions: Map<String, ConfirmationDecision> = emptyMap(),
 )
 

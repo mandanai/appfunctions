@@ -33,6 +33,7 @@ import com.example.appfunctions.agent.domain.appfunction.ResolveRemoteFileToLoca
 import com.example.appfunctions.agent.domain.appfunction.SkippedResultImage
 import com.example.appfunctions.agent.domain.filterNotNullValues
 import com.example.appfunctions.agent.domain.tools.BuildToolSetUseCase
+import com.example.appfunctions.agent.domain.tools.ResolvedPolicy
 import com.example.appfunctions.agent.domain.tools.ToolDeclaration
 import com.example.appfunctions.agent.domain.tools.ToolPolicy
 import com.example.appfunctions.agent.domain.tools.ToolPolicyResolver
@@ -42,6 +43,7 @@ import com.example.appfunctions.agent.domain.tools.ToolSet
 import com.example.appfunctions.agent.domain.tools.ToolSetOptions
 import com.example.appfunctions.agent.domain.tools.toToolRef
 import com.example.appfunctions.agent.llm.core.ToolOutcome
+import com.example.appfunctions.agent.llm.mapping.toJsonElement
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -103,14 +105,18 @@ private sealed interface Slot {
     class Run(val prepared: Prepared) : Slot
 }
 
+/** A call ready to run with exactly [inputs]; a confirmation shows these same inputs. */
 private class Prepared(
     val toolCall: LlmResponsePart.ToolCall,
     val ref: ToolRef,
     val key: CallKey,
     val declaration: ToolDeclaration,
-    val policy: ToolPolicy,
+    val resolved: ResolvedPolicy,
     val inputs: Map<String, Any>,
-)
+    val agentAddedParameter: String?,
+) {
+    val policy: ToolPolicy get() = resolved.policy
+}
 
 /** What running a call produced, before it is applied to the batch in call order. */
 private class Performed(
@@ -257,7 +263,7 @@ class ToolCallExecutor
 
                 for ((index, part) in calls.withIndex()) {
                     val slot = slotFor(part) ?: continue
-                    if (slot is Slot.Run && !slot.prepared.policy.runsInParallel) {
+                    if (slot is Slot.Run && !slot.prepared.resolved.runsInParallel) {
                         flush()
                         if (handedToUser()) {
                             skipRemaining(calls, index - 1)
@@ -276,16 +282,34 @@ class ToolCallExecutor
                 flush()
             }
 
-            /** Asks the person first when the call needs it; a call they decline or leave unanswered is settled here and not run. */
+            /**
+             * Asks the person first when the local policy or an earlier unknown outcome needs it; a call they
+             * decline, leave unanswered or already declined this turn is settled here and not run.
+             */
             private suspend fun confirmed(prepared: Prepared): Boolean {
+                val previousOutcomeUnknown = prepared.policy.isSideEffecting && context.ledger.wasUncertain(prepared.key)
                 val reason =
                     when {
-                        prepared.policy.requiresConfirmation -> ConfirmationReason.POLICY
-                        prepared.policy.isSideEffecting && context.ledger.wasUncertain(prepared.key) ->
-                            ConfirmationReason.PREVIOUS_OUTCOME_UNKNOWN
+                        previousOutcomeUnknown -> ConfirmationReason.PREVIOUS_OUTCOME_UNKNOWN
+                        prepared.resolved.needsConfirmation -> ConfirmationReason.POLICY
                         else -> return true
                     }
                 val toolCall = prepared.toolCall
+                if (context.ledger.wasDenied(prepared.key)) {
+                    emit(
+                        ToolResultEnvelope.output(
+                            toolCall.functionId,
+                            toolCall.callId,
+                            ToolOutcome.REJECTED,
+                            ToolFailureReason.USER_DENIED,
+                            "The user already declined this exact call in this turn, so it did not run. Do not ask again.",
+                            toolCall.packageName,
+                        ),
+                        prepared.key,
+                        prepared.policy.isSideEffecting,
+                    )
+                    return false
+                }
                 val gate = context.confirmationGate
                 val decision =
                     if (gate == null) {
@@ -299,12 +323,10 @@ class ToolCallExecutor
                                     threadId = context.threadId,
                                     callId = toolCall.callId,
                                     ref = prepared.ref,
-                                    arguments =
-                                        prepared.inputs.entries.joinToString(
-                                            ", ",
-                                            "{",
-                                            "}",
-                                        ) { "${it.key}: ${it.value}" }.take(MAX_SHOWN_ARGUMENT_CHARS),
+                                    risk = prepared.resolved.risk,
+                                    source = prepared.resolved.source,
+                                    note = prepared.policy.note,
+                                    arguments = shownArguments(prepared),
                                     reason = reason,
                                     timeoutMillis = context.limits.confirmationTimeoutMillis,
                                 ),
@@ -314,10 +336,15 @@ class ToolCallExecutor
                         }
                     }
                 if (decision == ConfirmationDecision.CONFIRMED) return true
+                if (decision == ConfirmationDecision.DENIED) context.ledger.markDenied(prepared.key)
                 val (status, failure, message) =
                     when (decision) {
                         ConfirmationDecision.DENIED ->
-                            Triple(ToolOutcome.REJECTED, ToolFailureReason.USER_DENIED, "The user declined this call, so it did not run.")
+                            Triple(
+                                ToolOutcome.REJECTED,
+                                ToolFailureReason.USER_DENIED,
+                                "The user declined this call, so it did not run. Do not retry it unless the user asks.",
+                            )
                         ConfirmationDecision.EXPIRED ->
                             Triple(
                                 ToolOutcome.NOT_EXECUTED,
@@ -437,10 +464,10 @@ class ToolCallExecutor
                 val declaration =
                     context.activeTools.toolSet.registry.declarationFor(ref)
                         ?: return Slot.Done(unavailable(toolCall.functionId, toolCall.callId, toolCall.packageName), key, false)
-                val policy = context.policies.policyFor(declaration)
-                val sideEffecting = policy.isSideEffecting
+                val resolved = context.policies.resolve(declaration.ref, declaration.kind)
+                val sideEffecting = resolved.isSideEffecting
 
-                val inputs = withIdempotencyKey(declaration, policy, key, modelInputs)
+                val inputs = withIdempotencyKey(declaration, resolved.policy, key, modelInputs)
                 val problems = ToolArgumentValidator.validate(declaration.input, inputs)
                 if (problems.isNotEmpty()) {
                     return Slot.Done(rejectedArguments(toolCall, problems.joinToString("; ")), key, sideEffecting)
@@ -460,8 +487,16 @@ class ToolCallExecutor
                         sideEffecting,
                     )
                 }
-                return Slot.Run(Prepared(toolCall, ref, key, declaration, policy, inputs))
+                val agentAdded = (inputs.keys - modelInputs.keys).firstOrNull()
+                return Slot.Run(Prepared(toolCall, ref, key, declaration, resolved, inputs, agentAdded))
             }
+
+            /** The arguments as the call will run with them, untruncated, so what is approved is what runs. */
+            private fun shownArguments(prepared: Prepared): List<ShownArgument> =
+                prepared.inputs.entries.map { (name, value) ->
+                    val shown = value as? String ?: value.toJsonElement().toString()
+                    ShownArgument(name, shown, addedByAgent = name == prepared.agentAddedParameter)
+                }
 
             /** Adds the key the function was told to take, unless the model supplied one. No other argument is ever invented. */
             private fun withIdempotencyKey(
@@ -737,6 +772,5 @@ class ToolCallExecutor
             const val TAG = "ToolCallExecutor"
             const val MILLIS_PER_SECOND = 1000L
             const val IDEMPOTENCY_KEY_CHARS = 32
-            const val MAX_SHOWN_ARGUMENT_CHARS = 600
         }
     }

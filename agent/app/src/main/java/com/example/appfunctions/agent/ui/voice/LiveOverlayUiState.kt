@@ -16,6 +16,8 @@
 package com.example.appfunctions.agent.ui.voice
 
 import com.example.appfunctions.agent.domain.appfunction.AppInfo
+import com.example.appfunctions.agent.domain.execution.ConfirmationDecision
+import com.example.appfunctions.agent.domain.execution.ConfirmationRequest
 
 /** UI state for the floating [LiveVoiceSessionOverlay] and its session window host. */
 data class LiveOverlayUiState(
@@ -24,6 +26,13 @@ data class LiveOverlayUiState(
     val status: LiveOverlayStatus? = null,
     val invokingApp: AppInfo? = null,
     val keepVisibleOnSystemDialogsClose: Boolean = false,
+    val confirmation: PendingConfirmation? = null,
+)
+
+/** A call of this session waiting for a tap on Allow or Don't allow; nothing said aloud can answer it. */
+data class PendingConfirmation(
+    val confirmationId: String,
+    val request: ConfirmationRequest,
 )
 
 /** Status displayed inside [LiveVoiceSessionOverlay]. */
@@ -31,6 +40,11 @@ sealed interface LiveOverlayStatus {
     data object Connecting : LiveOverlayStatus
 
     data object Listening : LiveOverlayStatus
+
+    data class AwaitingConfirmation(
+        val functionId: String,
+        val packageName: String,
+    ) : LiveOverlayStatus
 
     data class InvokingTool(
         val functionId: String,
@@ -56,4 +70,9 @@ sealed class LiveOverlayUiEvent {
     data object OnStopClicked : LiveOverlayUiEvent()
 
     data object OnRetryClicked : LiveOverlayUiEvent()
+
+    data class OnAnswerConfirmation(
+        val confirmationId: String,
+        val decision: ConfirmationDecision,
+    ) : LiveOverlayUiEvent()
 }

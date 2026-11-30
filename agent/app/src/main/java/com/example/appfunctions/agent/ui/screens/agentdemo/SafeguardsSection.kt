@@ -17,11 +17,13 @@ package com.example.appfunctions.agent.ui.screens.agentdemo
 
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -29,8 +31,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
@@ -39,6 +43,9 @@ import com.example.appfunctions.agent.R
 import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
 import com.example.appfunctions.agent.domain.execution.LimitField
 import com.example.appfunctions.agent.domain.execution.LimitUnit
+import com.example.appfunctions.agent.domain.tools.ConfirmationRules
+import com.example.appfunctions.agent.domain.tools.RiskCategory
+import com.example.appfunctions.agent.ui.components.labelRes
 
 /** The limits that stop an agent turn that runs too long, calls too much or grows too large. */
 @Composable
@@ -110,3 +117,47 @@ private fun LimitUnit.suffixRes(): Int? =
         LimitUnit.SECONDS -> R.string.settings_limit_unit_seconds
         LimitUnit.CHARACTERS -> R.string.settings_limit_unit_characters
     }
+
+/** Which risk categories are asked about before a call runs; the consequential ones are shown locked on. */
+@Composable
+fun ConfirmationRulesSection(
+    rules: ConfirmationRules,
+    onRequiredChange: (RiskCategory, Boolean) -> Unit,
+) {
+    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Text(
+            text = stringResource(R.string.confirmation_rules_title),
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(vertical = 8.dp).semantics { heading() },
+        )
+        Text(
+            text = stringResource(R.string.confirmation_rules_description),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+        RiskCategory.entries.forEach { risk ->
+            val locked = risk in ConfirmationRules.ALWAYS_CONFIRMED
+            val label = stringResource(risk.labelRes())
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(label, style = MaterialTheme.typography.bodyLarge)
+                    if (locked) {
+                        Text(
+                            stringResource(R.string.confirmation_rules_always),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Switch(
+                    checked = rules.requires(risk),
+                    onCheckedChange = { onRequiredChange(risk, it) },
+                    enabled = !locked,
+                    modifier = Modifier.semantics { contentDescription = label },
+                )
+            }
+        }
+    }
+}

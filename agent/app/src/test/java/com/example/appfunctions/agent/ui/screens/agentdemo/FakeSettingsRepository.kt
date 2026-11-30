@@ -18,6 +18,7 @@ package com.example.appfunctions.agent.ui.screens.agentdemo
 import com.example.appfunctions.agent.data.ServiceTier
 import com.example.appfunctions.agent.data.SettingsRepository
 import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
+import com.example.appfunctions.agent.domain.tools.ConfirmationRules
 import com.example.appfunctions.agent.domain.tools.ToolExposureMode
 import com.example.appfunctions.agent.domain.tools.ToolExposureSettings
 import com.example.appfunctions.agent.domain.tools.ToolPolicy
@@ -110,7 +111,18 @@ class FakeSettingsRepository : SettingsRepository {
         policy: ToolPolicy,
     ) {
         val current = _toolPolicies.value.overrides
-        _toolPolicies.value = ToolPolicySettings(if (policy == ToolPolicy.DEFAULT) current - function else current + (function to policy))
+        _toolPolicies.value = ToolPolicySettings(current + (function to policy))
+    }
+
+    override suspend fun clearToolPolicy(function: ToolRef) {
+        _toolPolicies.value = ToolPolicySettings(_toolPolicies.value.overrides - function)
+    }
+
+    private val _confirmationRules = MutableStateFlow(ConfirmationRules())
+    override val confirmationRules: Flow<ConfirmationRules> = _confirmationRules
+
+    override suspend fun setConfirmationRules(rules: ConfirmationRules) {
+        _confirmationRules.value = rules
     }
 
     private val _agentLoopLimits = MutableStateFlow(AgentLoopLimits())

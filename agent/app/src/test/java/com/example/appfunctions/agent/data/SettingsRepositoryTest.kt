@@ -22,7 +22,8 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
-import com.example.appfunctions.agent.domain.tools.SideEffect
+import com.example.appfunctions.agent.domain.tools.ConfirmationRules
+import com.example.appfunctions.agent.domain.tools.RiskCategory
 import com.example.appfunctions.agent.domain.tools.ToolExposureMode
 import com.example.appfunctions.agent.domain.tools.ToolExposureSettings
 import com.example.appfunctions.agent.domain.tools.ToolPolicy
@@ -170,17 +171,76 @@ class SettingsRepositoryTest {
         }
 
     @Test
-    fun setToolPolicy_persistsAndTheDefaultPolicyRemovesTheOverride() =
+    fun setToolPolicy_persistsAndClearingRemovesOnlyThatOverride() =
         runTest {
             val send = ToolRef("com.chat", "com.chat.Fns#send")
+            val read = ToolRef("com.chat", "com.chat.Fns#read")
             val policy =
-                ToolPolicy(SideEffect.READ_ONLY, parallelSafe = true, requiresConfirmation = false, idempotencyKeyParameter = "key")
+                ToolPolicy(
+                    RiskCategory.READ_ONLY,
+                    parallelSafe = true,
+                    requiresConfirmation = false,
+                    idempotencyKeyParameter = "key",
+                    note = "Reads.",
+                )
 
             repository.setToolPolicy(send, policy)
-            assertEquals(mapOf(send to policy), repository.toolPolicies.first().overrides)
+            repository.setToolPolicy(read, ToolPolicy(RiskCategory.SENSITIVE))
+            assertEquals(mapOf(send to policy, read to ToolPolicy(RiskCategory.SENSITIVE)), repository.toolPolicies.first().overrides)
+
+            repository.clearToolPolicy(send)
+            assertEquals(mapOf(read to ToolPolicy(RiskCategory.SENSITIVE)), repository.toolPolicies.first().overrides)
+        }
+
+    @Test
+    fun setToolPolicy_keepsAnExplicitUnknownDistinctFromNoOverride() =
+        runTest {
+            val send = ToolRef("com.chat", "com.chat.Fns#send")
 
             repository.setToolPolicy(send, ToolPolicy.DEFAULT)
-            assertEquals(emptyMap<ToolRef, ToolPolicy>(), repository.toolPolicies.first().overrides)
+
+            assertEquals(mapOf(send to ToolPolicy.DEFAULT), repository.toolPolicies.first().overrides)
+        }
+
+    @Test
+    fun toolPolicies_readTheFormatSavedBeforeRiskCategories() =
+        runTest {
+            dataStore.edit {
+                it[stringPreferencesKey("tool_policies")] =
+                    """{"com.chat/read":{"sideEffect":"READ_ONLY","parallelSafe":true,"idempotencyKeyParameter":"key"},""" +
+                    """"com.chat/send":{"sideEffect":"SIDE_EFFECTING","requiresConfirmation":true}}"""
+            }
+
+            val overrides = repository.toolPolicies.first().overrides
+
+            assertEquals(
+                ToolPolicy(RiskCategory.READ_ONLY, parallelSafe = true, idempotencyKeyParameter = "key"),
+                overrides.getValue(ToolRef("com.chat", "read")),
+            )
+            assertEquals(
+                ToolPolicy(RiskCategory.UNKNOWN, requiresConfirmation = true),
+                overrides.getValue(ToolRef("com.chat", "send")),
+            )
+        }
+
+    @Test
+    fun toolPolicies_treatAnUnrecognisedRiskAsUnknown() =
+        runTest {
+            dataStore.edit { it[stringPreferencesKey("tool_policies")] = """{"com.chat/send":{"risk":"HARMLESS","parallelSafe":true}}""" }
+
+            assertEquals(ToolPolicy(RiskCategory.UNKNOWN), repository.toolPolicies.first().overrides.getValue(ToolRef("com.chat", "send")))
+        }
+
+    @Test
+    fun confirmationRules_defaultPersistAndIgnoreUnreadableData() =
+        runTest {
+            assertEquals(ConfirmationRules(readOnly = false, stateChanging = true), repository.confirmationRules.first())
+
+            repository.setConfirmationRules(ConfirmationRules(readOnly = true, stateChanging = false))
+            assertEquals(ConfirmationRules(readOnly = true, stateChanging = false), repository.confirmationRules.first())
+
+            dataStore.edit { it[stringPreferencesKey("confirmation_rules")] = "{{" }
+            assertEquals(ConfirmationRules(), repository.confirmationRules.first())
         }
 
     @Test
