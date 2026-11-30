@@ -15,23 +15,17 @@
  */
 package com.example.appfunctions.agent.domain.appfunction
 
-import androidx.appfunctions.AppFunctionManager
-import androidx.appfunctions.AppFunctionSearchSpec
 import androidx.appfunctions.metadata.AppFunctionMetadata
 import androidx.appfunctions.metadata.AppFunctionPackageMetadata
 import com.example.appfunctions.agent.data.AgentInternalTools
+import com.example.appfunctions.agent.data.AppFunctionCatalogRepository
 import com.example.appfunctions.agent.data.SettingsRepository
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.mapLatest
-import kotlinx.coroutines.flow.onStart
 import javax.inject.Inject
-import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Filter parameters for [GetAppFunctionsUseCase].
@@ -51,12 +45,14 @@ data class GetAppFunctionsParams(
     val progressiveToolDisclosure: Boolean = false,
 )
 
-/** Use case to observe available AppFunctions grouped by package metadata with optional filters. */
+/**
+ * Use case to observe available AppFunctions grouped by package metadata with optional filters. The
+ * functions come from [AppFunctionCatalogRepository], so a call doesn't query the device again.
+ */
 class GetAppFunctionsUseCase
     @Inject
     constructor(
-        private val appFunctionManager: AppFunctionManager?,
-        private val getAppFunctionStatesUseCase: GetAppFunctionStatesUseCase,
+        private val catalog: AppFunctionCatalogRepository,
         private val settingsRepository: SettingsRepository,
         private val agentInternalTools: AgentInternalTools,
     ) {
@@ -65,31 +61,36 @@ class GetAppFunctionsUseCase
          *
          * @param params Optional [GetAppFunctionsParams] filters to apply.
          * @return A Flow emitting a map of [AppFunctionPackageMetadata] to their matching
-         *   [AppFunctionMetadata] list.
+         *   [AppFunctionMetadata] list, whenever that map changes.
          */
         operator fun invoke(
             params: GetAppFunctionsParams = GetAppFunctionsParams(),
         ): Flow<Map<AppFunctionPackageMetadata, List<AppFunctionMetadata>>> {
-            return observeExternalFunctions(params)
-                .filterByConnection(params.isConnected)
-                .filterByEnabledState(params.isEnabled)
-                .map { externalFunctions ->
-                    val internalFunctions =
-                        getInternalFunctions(params, agentInternalTools.isImageGenerationAvailable())
-                    val external =
-                        externalFunctions
-                            .sortedByDescending { it.id.startsWith(it.packageName) }
-                            .distinctBy { it.packageName to it.id }
-                    if (params.progressiveToolDisclosure) {
-                        val discoveryTools =
-                            agentInternalTools.buildToolDiscoveryTools(
-                                external.groupBy(AppFunctionMetadata::packageMetadata),
-                            )
-                        (internalFunctions + discoveryTools).groupBy(AppFunctionMetadata::packageMetadata)
-                    } else {
-                        (external + internalFunctions).groupBy(AppFunctionMetadata::packageMetadata)
-                    }
+            val disconnectedApps =
+                if (params.isConnected == null) flowOf(emptySet()) else settingsRepository.disconnectedApps
+            return combine(catalog.snapshots, disconnectedApps) { snapshot, disconnected ->
+                snapshot.functions.filter { function ->
+                    (params.targetPackageNames == null || function.packageName in params.targetPackageNames) &&
+                        (params.isConnected == null || (function.packageName !in disconnected) == params.isConnected) &&
+                        (params.isEnabled == null || snapshot.isEnabled(function) == params.isEnabled)
                 }
+            }.map { externalFunctions ->
+                val internalFunctions =
+                    getInternalFunctions(params, agentInternalTools.isImageGenerationAvailable())
+                val external =
+                    externalFunctions
+                        .sortedByDescending { it.id.startsWith(it.packageName) }
+                        .distinctBy { it.packageName to it.id }
+                if (params.progressiveToolDisclosure) {
+                    val discoveryTools =
+                        agentInternalTools.buildToolDiscoveryTools(
+                            external.groupBy(AppFunctionMetadata::packageMetadata),
+                        )
+                    (internalFunctions + discoveryTools).groupBy(AppFunctionMetadata::packageMetadata)
+                } else {
+                    (external + internalFunctions).groupBy(AppFunctionMetadata::packageMetadata)
+                }
+            }.distinctUntilChanged()
         }
 
         private fun getInternalFunctions(
@@ -110,48 +111,5 @@ class GetAppFunctionsUseCase
                     matchesPackage && matchesEnabled
                 }
                 .map { it.first }
-        }
-
-        @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
-        private fun observeExternalFunctions(params: GetAppFunctionsParams): Flow<List<AppFunctionMetadata>> {
-            if (appFunctionManager == null) {
-                return flowOf(emptyList())
-            }
-            val searchSpec = AppFunctionSearchSpec(packageNames = params.targetPackageNames)
-            return appFunctionManager
-                .observeAppFunctions()
-                .debounce(500.milliseconds)
-                .mapLatest { appFunctionManager.searchAppFunctions(searchSpec) }
-                .onStart { emit(appFunctionManager.searchAppFunctions(searchSpec)) }
-        }
-
-        private fun Flow<List<AppFunctionMetadata>>.filterByConnection(isConnected: Boolean?): Flow<List<AppFunctionMetadata>> {
-            if (isConnected == null) {
-                return this
-            }
-            return combine(this, settingsRepository.disconnectedApps) { functions, disconnectedApps ->
-                functions.filter { metadata ->
-                    val connected = metadata.packageName !in disconnectedApps
-                    connected == isConnected
-                }
-            }
-        }
-
-        private fun Flow<List<AppFunctionMetadata>>.filterByEnabledState(isEnabled: Boolean?): Flow<List<AppFunctionMetadata>> {
-            if (isEnabled == null) {
-                return this
-            }
-            return map { functions ->
-                if (functions.isEmpty()) {
-                    emptyList()
-                } else {
-                    val states = getAppFunctionStatesUseCase(functions.map { it.name })
-                    val stateMap = states.associateBy { it.functionName }
-                    functions.filter { metadata ->
-                        val enabled = stateMap[metadata.name]?.isEnabled ?: false
-                        enabled == isEnabled
-                    }
-                }
-            }
         }
     }
