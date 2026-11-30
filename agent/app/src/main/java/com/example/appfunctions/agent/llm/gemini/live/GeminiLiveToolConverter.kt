@@ -13,10 +13,11 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.example.appfunctions.agent.data
+package com.example.appfunctions.agent.llm.gemini.live
 
 import androidx.appfunctions.metadata.AppFunctionMetadata
 import com.example.appfunctions.agent.domain.appfunction.ToolConverter
+import com.example.appfunctions.agent.llm.gemini.GeminiToolConverter
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject

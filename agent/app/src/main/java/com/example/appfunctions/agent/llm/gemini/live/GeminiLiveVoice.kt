@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.example.appfunctions.agent.data
+package com.example.appfunctions.agent.llm.gemini.live
 
 /**
  * Prebuilt studio voices supported by Gemini Live (`models/gemini-3.8-live`) via

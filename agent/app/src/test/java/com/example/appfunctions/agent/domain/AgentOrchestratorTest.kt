@@ -1866,3 +1866,9 @@ class AgentOrchestratorTest {
         const val SET_WALLPAPER = "setWallpaper"
     }
 }
+
+private sealed class LlmInput {
+    data class UserMessage(val text: String) : LlmInput()
+
+    data class ToolResponse(val outputs: List<ToolOutput>) : LlmInput()
+}

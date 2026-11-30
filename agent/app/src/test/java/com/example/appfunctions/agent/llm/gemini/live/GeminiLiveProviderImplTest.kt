@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.example.appfunctions.agent.data
+package com.example.appfunctions.agent.llm.gemini.live
 
 import android.util.Log
 import androidx.appfunctions.metadata.AppFunctionComponentsMetadata
@@ -21,10 +21,13 @@ import androidx.appfunctions.metadata.AppFunctionMetadata
 import androidx.appfunctions.metadata.AppFunctionParameterMetadata
 import androidx.appfunctions.metadata.AppFunctionResponseMetadata
 import androidx.appfunctions.metadata.AppFunctionStringTypeMetadata
+import com.example.appfunctions.agent.data.LlmModel
+import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.domain.LiveAudioConfig
 import com.example.appfunctions.agent.domain.LiveLlmEvent
 import com.example.appfunctions.agent.domain.ToolOutput
 import com.example.appfunctions.agent.domain.withSession
+import com.example.appfunctions.agent.llm.gemini.GeminiToolConverter
 import io.ktor.websocket.CloseReason
 import io.ktor.websocket.DefaultWebSocketSession
 import io.ktor.websocket.Frame

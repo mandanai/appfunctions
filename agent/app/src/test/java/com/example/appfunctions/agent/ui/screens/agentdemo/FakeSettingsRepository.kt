@@ -15,9 +15,9 @@
  */
 package com.example.appfunctions.agent.ui.screens.agentdemo
 
-import com.example.appfunctions.agent.data.GeminiLiveVoice
 import com.example.appfunctions.agent.data.ServiceTier
 import com.example.appfunctions.agent.data.SettingsRepository
+import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveVoice
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 

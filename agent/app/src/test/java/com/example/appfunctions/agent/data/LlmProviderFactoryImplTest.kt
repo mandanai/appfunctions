@@ -22,6 +22,7 @@ import com.example.appfunctions.agent.llm.configuration.ProviderResolution
 import com.example.appfunctions.agent.llm.configuration.ProviderResolver
 import com.example.appfunctions.agent.llm.configuration.Secret
 import com.example.appfunctions.agent.llm.gemini.GeminiChatProvider
+import com.example.appfunctions.agent.llm.gemini.GeminiToolConverter
 import com.example.appfunctions.agent.llm.openai.OpenAiCompatibleProvider
 import com.example.appfunctions.agent.llm.openai.OpenAiToolConverter
 import io.ktor.client.HttpClient

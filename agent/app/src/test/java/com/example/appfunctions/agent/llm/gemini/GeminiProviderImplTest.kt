@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.example.appfunctions.agent.data
+package com.example.appfunctions.agent.llm.gemini
 
 import android.util.Log
 import androidx.appfunctions.metadata.AppFunctionComponentsMetadata
@@ -21,8 +21,9 @@ import androidx.appfunctions.metadata.AppFunctionMetadata
 import androidx.appfunctions.metadata.AppFunctionParameterMetadata
 import androidx.appfunctions.metadata.AppFunctionResponseMetadata
 import androidx.appfunctions.metadata.AppFunctionStringTypeMetadata
-import com.example.appfunctions.agent.domain.LlmInput
-import com.example.appfunctions.agent.domain.LlmResponse
+import com.example.appfunctions.agent.data.LlmModel
+import com.example.appfunctions.agent.data.LlmProviderName
+import com.example.appfunctions.agent.data.ServiceTier
 import com.example.appfunctions.agent.domain.LlmResponsePart
 import com.example.appfunctions.agent.domain.ToolOutput
 import com.example.appfunctions.agent.domain.ToolOutputImage
@@ -31,7 +32,6 @@ import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.configuration.Secret
 import com.example.appfunctions.agent.llm.core.ModelDiscoveryResult
 import com.example.appfunctions.agent.llm.core.resolveDefaultModel
-import com.example.appfunctions.agent.llm.gemini.GeminiChatProvider
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -167,7 +167,7 @@ class GeminiProviderImplTest {
 
     /** Sends [input] with [tools] to [modelName] and returns the body of the request. */
     private suspend fun sendInput(
-        input: LlmInput,
+        input: GeminiInput,
         modelName: String = "test_model",
         tools: List<AppFunctionMetadata> = emptyList(),
     ): String {
@@ -193,7 +193,7 @@ class GeminiProviderImplTest {
         output: ToolOutput,
         modelName: String = "test_model",
     ): JsonObject {
-        val requestBody = Json.parseToJsonElement(sendInput(LlmInput.ToolResponse(listOf(output)), modelName)).jsonObject
+        val requestBody = Json.parseToJsonElement(sendInput(GeminiInput.ToolResponse(listOf(output)), modelName)).jsonObject
         return requestBody["input"]!!.jsonArray.single().jsonObject
     }
 
@@ -272,14 +272,14 @@ class GeminiProviderImplTest {
             val response =
                 provider.generateResponse(
                     previousInteractionId = null,
-                    input = LlmInput.UserMessage("Hi"),
+                    input = GeminiInput.UserMessage("Hi"),
                     tools = emptyList(),
                     apiKey = "test_key",
                     modelName = "test_model",
                 )
 
-            assertTrue(response is LlmResponse.Error)
-            val error = response as LlmResponse.Error
+            assertTrue(response is GeminiInteractionResult.Error)
+            val error = response as GeminiInteractionResult.Error
             assertTrue(error.errorMessage.contains("Gemini API error"))
         }
 
@@ -293,14 +293,14 @@ class GeminiProviderImplTest {
             val response =
                 provider.generateResponse(
                     previousInteractionId = null,
-                    input = LlmInput.UserMessage("Hi"),
+                    input = GeminiInput.UserMessage("Hi"),
                     tools = emptyList(),
                     apiKey = "test_key",
                     modelName = "test_model",
                 )
 
-            assertTrue(response is LlmResponse.Error)
-            val error = response as LlmResponse.Error
+            assertTrue(response is GeminiInteractionResult.Error)
+            val error = response as GeminiInteractionResult.Error
             assertTrue(error.errorMessage.contains("Network error"))
         }
 
@@ -325,14 +325,14 @@ class GeminiProviderImplTest {
             val response =
                 provider.generateResponse(
                     previousInteractionId = null,
-                    input = LlmInput.UserMessage("Hi"),
+                    input = GeminiInput.UserMessage("Hi"),
                     tools = emptyList(),
                     apiKey = "test_key",
                     modelName = "test_model",
                 )
 
-            assertTrue(response is LlmResponse.Error)
-            val error = response as LlmResponse.Error
+            assertTrue(response is GeminiInteractionResult.Error)
+            val error = response as GeminiInteractionResult.Error
             assertTrue(error.errorMessage.contains("Called function without a name"))
         }
 
@@ -363,16 +363,16 @@ class GeminiProviderImplTest {
             val response =
                 provider.generateResponse(
                     previousInteractionId = null,
-                    input = LlmInput.UserMessage("Hi"),
+                    input = GeminiInput.UserMessage("Hi"),
                     tools = emptyList(),
                     apiKey = "test_key",
                     modelName = "test_model",
                 )
 
-            assertTrue(response is LlmResponse.Success)
+            assertTrue(response is GeminiInteractionResult.Success)
             assertEquals(
                 listOf(LlmResponsePart.UnknownToolCall(name = "unknown_function", callId = "call_456")),
-                (response as LlmResponse.Success).parts,
+                (response as GeminiInteractionResult.Success).parts,
             )
         }
 
@@ -423,7 +423,7 @@ class GeminiProviderImplTest {
             val response =
                 provider.generateResponse(
                     previousInteractionId = null,
-                    input = LlmInput.UserMessage("Which fields does a note have?"),
+                    input = GeminiInput.UserMessage("Which fields does a note have?"),
                     tools = tools,
                     apiKey = "test_key",
                     modelName = "test_model",
@@ -431,7 +431,7 @@ class GeminiProviderImplTest {
             provider.generateResponse(
                 previousInteractionId = "interaction_123",
                 input =
-                    LlmInput.ToolResponse(
+                    GeminiInput.ToolResponse(
                         listOf(
                             ToolOutput(
                                 functionId = "$notesService#getNoteFieldDescriptions",
@@ -460,7 +460,7 @@ class GeminiProviderImplTest {
                 declaredNames,
             )
             assertEquals(
-                LlmResponse.Success(
+                GeminiInteractionResult.Success(
                     interactionId = "interaction_123",
                     parts =
                         listOf(
@@ -500,7 +500,7 @@ class GeminiProviderImplTest {
 
             provider.generateResponse(
                 previousInteractionId = null,
-                input = LlmInput.UserMessage("Hi"),
+                input = GeminiInput.UserMessage("Hi"),
                 tools = emptyList(),
                 apiKey = "test_key",
                 modelName = "test_model",
@@ -549,14 +549,14 @@ class GeminiProviderImplTest {
             val response =
                 provider.generateResponse(
                     previousInteractionId = null,
-                    input = LlmInput.UserMessage("Hi"),
+                    input = GeminiInput.UserMessage("Hi"),
                     tools = emptyList(),
                     apiKey = "test_key",
                     modelName = "test_model",
                 )
 
-            assertTrue(response is LlmResponse.Error)
-            val error = response as LlmResponse.Error
+            assertTrue(response is GeminiInteractionResult.Error)
+            val error = response as GeminiInteractionResult.Error
             assertTrue(error.errorMessage.contains("Missing interaction ID in response"))
         }
 
@@ -626,14 +626,14 @@ class GeminiProviderImplTest {
             val response =
                 provider.generateResponse(
                     previousInteractionId = null,
-                    input = LlmInput.UserMessage("Hi"),
+                    input = GeminiInput.UserMessage("Hi"),
                     tools = listOf(tool),
                     apiKey = "test_key",
                     modelName = "test_model",
                 )
 
-            assertTrue(response is LlmResponse.Success)
-            val success = response as LlmResponse.Success
+            assertTrue(response is GeminiInteractionResult.Success)
+            val success = response as GeminiInteractionResult.Success
             val toolCall = success.parts.filterIsInstance<LlmResponsePart.ToolCall>().first()
 
             val args = toolCall.arguments["request"]
@@ -685,14 +685,14 @@ class GeminiProviderImplTest {
             val response =
                 provider.generateResponse(
                     previousInteractionId = null,
-                    input = LlmInput.UserMessage("Hi"),
+                    input = GeminiInput.UserMessage("Hi"),
                     tools = emptyList(),
                     apiKey = "test_key",
                     modelName = "test_model",
                 )
 
-            assertTrue(response is LlmResponse.Success)
-            val success = response as LlmResponse.Success
+            assertTrue(response is GeminiInteractionResult.Success)
+            val success = response as GeminiInteractionResult.Success
             assertEquals("interaction_123", success.interactionId)
             assertEquals(1, success.parts.size)
             val textPart = success.parts.first() as LlmResponsePart.Text
@@ -715,7 +715,7 @@ class GeminiProviderImplTest {
 
             provider.generateResponse(
                 previousInteractionId = null,
-                input = LlmInput.UserMessage("Hi"),
+                input = GeminiInput.UserMessage("Hi"),
                 tools = emptyList(),
                 apiKey = "test_key",
                 modelName = "test_model",
@@ -737,7 +737,7 @@ class GeminiProviderImplTest {
 
             provider.generateResponse(
                 previousInteractionId = null,
-                input = LlmInput.UserMessage("Hi"),
+                input = GeminiInput.UserMessage("Hi"),
                 tools = emptyList(),
                 apiKey = "test_key",
                 modelName = "test_model",
@@ -785,15 +785,15 @@ class GeminiProviderImplTest {
             val response =
                 provider.generateResponse(
                     previousInteractionId = null,
-                    input = LlmInput.UserMessage("Hi"),
+                    input = GeminiInput.UserMessage("Hi"),
                     tools = emptyList(),
                     apiKey = "test_key",
                     modelName = "test_model",
                     serviceTier = ServiceTier.PRIORITY,
                 )
 
-            assertTrue(response is LlmResponse.Success)
-            val success = response as LlmResponse.Success
+            assertTrue(response is GeminiInteractionResult.Success)
+            val success = response as GeminiInteractionResult.Success
             val textPart = success.parts.first() as LlmResponsePart.Text
             assertEquals("Served on standard", textPart.text)
         }
@@ -954,7 +954,7 @@ class GeminiProviderImplTest {
 
             val requestBody =
                 sendInput(
-                    LlmInput.ToolResponse(
+                    GeminiInput.ToolResponse(
                         listOf(
                             ToolOutput(
                                 functionId = "getPhoto",
@@ -1002,7 +1002,7 @@ class GeminiProviderImplTest {
                     deprecation = null,
                 )
 
-            val requestBody = sendInput(LlmInput.UserMessage("Create a note"), tools = listOf(tool))
+            val requestBody = sendInput(GeminiInput.UserMessage("Create a note"), tools = listOf(tool))
 
             assertEquals(Json.parseToJsonElement(requestBody), loggedRequestBody(loggedMessages))
         }

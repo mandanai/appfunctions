@@ -26,6 +26,8 @@ import com.example.appfunctions.agent.llm.configuration.ProviderResolver
 import com.example.appfunctions.agent.llm.configuration.failureMessage
 import com.example.appfunctions.agent.llm.core.LlmProvider
 import com.example.appfunctions.agent.llm.gemini.GeminiChatProvider
+import com.example.appfunctions.agent.llm.gemini.GeminiProviderImpl
+import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveProviderImpl
 import com.example.appfunctions.agent.llm.openai.OpenAiCompatibleProvider
 import com.example.appfunctions.agent.llm.openai.OpenAiToolConverter
 import io.ktor.client.HttpClient

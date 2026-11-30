@@ -20,7 +20,6 @@ import androidx.appfunctions.AppFunctionName
 import androidx.appfunctions.metadata.AppFunctionComponentsMetadata
 import androidx.appfunctions.metadata.AppFunctionMetadata
 import androidx.appfunctions.metadata.AppFunctionPackageMetadata
-import com.example.appfunctions.agent.data.GeminiToolConverter
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.llm.configuration.AuthHeader
 import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
@@ -37,6 +36,7 @@ import com.example.appfunctions.agent.llm.core.LlmRequest
 import com.example.appfunctions.agent.llm.core.LlmResponse
 import com.example.appfunctions.agent.llm.core.LlmStreamEvent
 import com.example.appfunctions.agent.llm.core.NetworkFailureKind
+import com.example.appfunctions.agent.llm.gemini.GeminiToolConverter
 import com.example.appfunctions.agent.llm.transport.RetryPolicy
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine

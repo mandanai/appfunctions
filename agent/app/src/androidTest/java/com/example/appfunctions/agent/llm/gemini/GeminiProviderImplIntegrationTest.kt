@@ -13,14 +13,14 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.example.appfunctions.agent.data
+package com.example.appfunctions.agent.llm.gemini
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.example.appfunctions.agent.data.LlmProviderIntegrationTestBase
 import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.configuration.Secret
 import com.example.appfunctions.agent.llm.core.LlmProvider
-import com.example.appfunctions.agent.llm.gemini.GeminiChatProvider
 import io.ktor.client.HttpClient
 import org.junit.runner.RunWith
 

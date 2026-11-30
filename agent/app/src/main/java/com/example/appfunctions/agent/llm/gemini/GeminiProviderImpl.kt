@@ -13,13 +13,12 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.example.appfunctions.agent.data
+package com.example.appfunctions.agent.llm.gemini
 
 import android.util.Log
 import androidx.appfunctions.metadata.AppFunctionMetadata
+import com.example.appfunctions.agent.data.ServiceTier
 import com.example.appfunctions.agent.domain.AgentSystemInstruction
-import com.example.appfunctions.agent.domain.LlmInput
-import com.example.appfunctions.agent.domain.LlmResponse
 import com.example.appfunctions.agent.domain.LlmResponsePart
 import com.example.appfunctions.agent.domain.ToolOutput
 import com.example.appfunctions.agent.domain.appfunction.findToolByName
@@ -47,6 +46,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -163,16 +163,16 @@ class GeminiProviderImpl
         private fun isSpecializedModel(modelId: String): Boolean =
             SPECIALIZED_MODEL_NAME_PARTS.any { part -> "-$modelId-".contains("-$part-") }
 
-        suspend fun generateResponse(
+        internal suspend fun generateResponse(
             previousInteractionId: String?,
-            input: LlmInput,
+            input: GeminiInput,
             tools: List<AppFunctionMetadata>,
             apiKey: String,
             modelName: String,
             serviceTier: ServiceTier = ServiceTier.STANDARD,
             systemInstruction: String = AgentSystemInstruction.build(),
             timeouts: ProviderTimeouts = ProviderTimeouts(),
-        ): LlmResponse {
+        ): GeminiInteractionResult {
             val convertedTools =
                 toolConverter
                     .selectDistinctTools(tools)
@@ -200,7 +200,7 @@ class GeminiProviderImpl
                     put(KEY_SYSTEM_INSTRUCTION, JsonPrimitive(systemInstruction))
 
                     when (input) {
-                        is LlmInput.ToolResponse -> {
+                        is GeminiInput.ToolResponse -> {
                             val inputElement =
                                 buildJsonArray {
                                     input.outputs.forEach { output ->
@@ -221,7 +221,7 @@ class GeminiProviderImpl
                                 }
                             put(KEY_INPUT, inputElement)
                         }
-                        is LlmInput.UserMessage -> {
+                        is GeminiInput.UserMessage -> {
                             put(KEY_INPUT, JsonPrimitive(input.text))
                         }
                     }
@@ -249,7 +249,7 @@ class GeminiProviderImpl
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    return LlmResponse.Error("Network error: ${e.message}", LlmError.Network("Network error: ${e.message}", e))
+                    return GeminiInteractionResult.Error("Network error: ${e.message}", LlmError.Network("Network error: ${e.message}", e))
                 }
 
             val responseBodyText = response.bodyAsText()
@@ -257,12 +257,30 @@ class GeminiProviderImpl
 
             if (response.status.value !in 200..299) {
                 val message = "Gemini API error: ${response.status} - $responseBodyText"
-                return LlmResponse.Error(
+                return GeminiInteractionResult.Error(
                     message,
                     llmErrorForStatus(response.status.value, message, response.headers[HttpHeaders.RetryAfter]),
                 )
             }
 
+            return try {
+                parseInteraction(responseBodyText, tools, serviceTier)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IllegalArgumentException) {
+                Log.w(TAG, "Unexpected Gemini response shape: ${e.message}")
+                GeminiInteractionResult.Error(
+                    "Gemini returned a response that could not be parsed",
+                    LlmError.MalformedResponse("Gemini returned a response that could not be parsed"),
+                )
+            }
+        }
+
+        private fun parseInteraction(
+            responseBodyText: String,
+            tools: List<AppFunctionMetadata>,
+            serviceTier: ServiceTier,
+        ): GeminiInteractionResult {
             val jsonResponse = Json.parseToJsonElement(responseBodyText).jsonObject
 
             // The Interactions API reports the served tier in the response body
@@ -286,7 +304,7 @@ class GeminiProviderImpl
 
             val newInteractionId =
                 jsonResponse[KEY_ID]?.jsonPrimitive?.content
-                    ?: return LlmResponse.Error("Missing interaction ID in response")
+                    ?: return GeminiInteractionResult.Error("Missing interaction ID in response")
             val steps = jsonResponse[KEY_STEPS]?.jsonArray
 
             val parts = mutableListOf<LlmResponsePart>()
@@ -313,10 +331,10 @@ class GeminiProviderImpl
                     } else if (stepType == VALUE_FUNCTION_CALL) {
                         val name =
                             stepObj[KEY_NAME]?.jsonPrimitive?.content
-                                ?: return LlmResponse.Error("Called function without a name")
+                                ?: return GeminiInteractionResult.Error("Called function without a name")
                         val callId =
                             stepObj["id"]?.jsonPrimitive?.content
-                                ?: return LlmResponse.Error(
+                                ?: return GeminiInteractionResult.Error(
                                     "Function call missing call_id in response",
                                 )
                         val matchingTool = toolConverter.findToolByName(name, tools)
@@ -328,10 +346,22 @@ class GeminiProviderImpl
                             continue
                         }
 
+                        val rawArguments = stepObj[KEY_ARGUMENTS]
+                        if (rawArguments != null && rawArguments !is JsonObject && rawArguments !is JsonNull) {
+                            parts.add(
+                                LlmResponsePart.InvalidToolCallArguments(
+                                    name = name,
+                                    callId = callId,
+                                    reason = "arguments are not a JSON object",
+                                ),
+                            )
+                            continue
+                        }
+
                         val packageName = matchingTool.packageName
                         val functionId = matchingTool.id
 
-                        val argumentsMap = stepObj[KEY_ARGUMENTS]?.jsonObject.toArgumentsMap()
+                        val argumentsMap = (rawArguments as? JsonObject).toArgumentsMap()
                         parts.add(
                             LlmResponsePart.ToolCall(
                                 packageName = packageName,
@@ -346,7 +376,7 @@ class GeminiProviderImpl
                 }
             }
 
-            return LlmResponse.Success(
+            return GeminiInteractionResult.Success(
                 interactionId = newInteractionId,
                 parts = parts,
             )

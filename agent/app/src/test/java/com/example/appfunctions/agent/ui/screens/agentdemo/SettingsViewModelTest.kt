@@ -15,7 +15,6 @@
  */
 package com.example.appfunctions.agent.ui.screens.agentdemo
 
-import com.example.appfunctions.agent.data.GeminiLiveVoice
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.ServiceTier
 import com.example.appfunctions.agent.domain.LlmProviderFactory
@@ -29,6 +28,7 @@ import com.example.appfunctions.agent.llm.configuration.FakeCredentialRepository
 import com.example.appfunctions.agent.llm.configuration.FakeProviderProfileRepository
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.configuration.Secret
+import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveVoice
 import com.example.appfunctions.agent.security.TransportPolicy
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers

@@ -15,15 +15,6 @@
  */
 package com.example.appfunctions.agent.domain
 
-/** The new input of a Gemini Interactions request: a user message or the results of tool calls. */
-sealed class LlmInput {
-    /** Represents a new message from the user. */
-    data class UserMessage(val text: String) : LlmInput()
-
-    /** Represents the results of tool executions to be sent back to the LLM. */
-    data class ToolResponse(val outputs: List<ToolOutput>) : LlmInput()
-}
-
 /**
  * Represents the result of a tool execution to be sent back to the LLM.
  *

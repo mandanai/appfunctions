@@ -15,28 +15,6 @@
  */
 package com.example.appfunctions.agent.domain
 
-import com.example.appfunctions.agent.llm.core.LlmError
-
-/** Sealed class representing the response from an LLM. */
-sealed class LlmResponse {
-    /**
-     * Represents a successful response from the LLM.
-     *
-     * @property interactionId The unique ID for this conversation turn, required for follow-ups.
-     * @property parts The ordered list of outputs (text, tool calls, etc.) from the model.
-     */
-    data class Success(
-        val interactionId: String,
-        val parts: List<LlmResponsePart>,
-    ) : LlmResponse()
-
-    /** Represents an error response (API error, network failure, etc.). */
-    data class Error(
-        val errorMessage: String,
-        val error: LlmError? = null,
-    ) : LlmResponse()
-}
-
 /** Represents a specific component of a model's output turn. */
 sealed class LlmResponsePart {
     data class Text(val text: String) : LlmResponsePart()

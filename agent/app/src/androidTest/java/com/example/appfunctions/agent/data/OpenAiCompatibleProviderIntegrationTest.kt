@@ -20,6 +20,7 @@ import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.configuration.Secret
 import com.example.appfunctions.agent.llm.core.LlmProvider
+import com.example.appfunctions.agent.llm.gemini.GeminiToolConverter
 import com.example.appfunctions.agent.llm.openai.OpenAiCompatibleProvider
 import com.example.appfunctions.agent.llm.openai.OpenAiToolConverter
 import io.ktor.client.HttpClient

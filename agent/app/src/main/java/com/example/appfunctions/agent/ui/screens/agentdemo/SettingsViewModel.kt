@@ -17,10 +17,10 @@ package com.example.appfunctions.agent.ui.screens.agentdemo
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.appfunctions.agent.data.GeminiLiveVoice
 import com.example.appfunctions.agent.data.ServiceTier
 import com.example.appfunctions.agent.data.SettingsRepository
 import com.example.appfunctions.agent.domain.providers.ManageProviderProfilesUseCase
+import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveVoice
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow

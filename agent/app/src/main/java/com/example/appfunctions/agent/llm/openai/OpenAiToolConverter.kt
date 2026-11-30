@@ -16,8 +16,8 @@
 package com.example.appfunctions.agent.llm.openai
 
 import androidx.appfunctions.metadata.AppFunctionMetadata
-import com.example.appfunctions.agent.data.GeminiToolConverter
 import com.example.appfunctions.agent.domain.appfunction.ToolConverter
+import com.example.appfunctions.agent.llm.gemini.GeminiToolConverter
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive

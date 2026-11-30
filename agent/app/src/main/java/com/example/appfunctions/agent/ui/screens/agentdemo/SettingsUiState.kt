@@ -15,9 +15,9 @@
  */
 package com.example.appfunctions.agent.ui.screens.agentdemo
 
-import com.example.appfunctions.agent.data.GeminiLiveVoice
 import com.example.appfunctions.agent.data.ServiceTier
 import com.example.appfunctions.agent.domain.providers.ProviderProfileItem
+import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveVoice
 
 /** UI State for the Settings screen. */
 data class SettingsUiState(

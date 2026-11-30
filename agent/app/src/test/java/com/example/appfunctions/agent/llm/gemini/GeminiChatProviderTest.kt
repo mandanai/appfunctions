@@ -20,11 +20,8 @@ import androidx.appfunctions.AppFunctionName
 import androidx.appfunctions.metadata.AppFunctionComponentsMetadata
 import androidx.appfunctions.metadata.AppFunctionMetadata
 import androidx.appfunctions.metadata.AppFunctionPackageMetadata
-import com.example.appfunctions.agent.data.GeminiProviderImpl
-import com.example.appfunctions.agent.data.GeminiToolConverter
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.ServiceTier
-import com.example.appfunctions.agent.domain.LlmInput
 import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.configuration.ProviderTimeouts
@@ -251,7 +248,7 @@ class GeminiChatProviderTest {
             val direct = engine { json(okResponse) }
             direct.generateResponse(
                 previousInteractionId = "i1",
-                input = LlmInput.UserMessage("new"),
+                input = GeminiInput.UserMessage("new"),
                 tools = emptyList(),
                 apiKey = "key",
                 modelName = "gemini-3-flash",
@@ -369,6 +366,35 @@ class GeminiChatProviderTest {
             assertNull((parts[2] as AssistantPart.ToolCall).functionId)
             assertEquals("i9", response.turn.origin!!.raw[GEMINI_INTERACTION_ID_KEY]!!.jsonPrimitive.content)
             assertEquals(LlmProviderName.GEMINI, response.turn.origin!!.providerType)
+        }
+
+    @Test
+    fun `a malformed success body is a malformed-response failure, not an exception`() =
+        runTest {
+            suspend fun errorFor(body: String) =
+                (provider { json(body) }.chat(request(listOf(UserMessage("hi")))) as LlmResponse.Failure).error
+
+            assertTrue(errorFor("not json at all") is LlmError.MalformedResponse)
+            assertTrue(errorFor("""["a"]""") is LlmError.MalformedResponse)
+            assertTrue(errorFor("""{"id":{"nested":1},"steps":[]}""") is LlmError.MalformedResponse)
+            assertTrue(errorFor("""{"id":"i1","steps":["oops"]}""") is LlmError.MalformedResponse)
+        }
+
+    @Test
+    fun `a call with non-object arguments is kept so it can be answered`() =
+        runTest {
+            val create = tool("com.example.notes.NoteFunctions#createNote")
+            val name = toolConverter.getToolName(create)
+            val response =
+                provider {
+                    json("""{"id":"i2","steps":[{"type":"function_call","id":"c7","name":"$name","arguments":"oops"}]}""")
+                }.chat(request(listOf(UserMessage("hi")), tools = listOf(create))) as LlmResponse.Success
+
+            val call = response.turn.parts.single() as AssistantPart.ToolCall
+            assertEquals("c7", call.callId)
+            assertEquals(name, call.wireName)
+            assertNull(call.functionId)
+            assertEquals(FinishReason.TOOL_CALLS, response.finishReason)
         }
 
     @Test

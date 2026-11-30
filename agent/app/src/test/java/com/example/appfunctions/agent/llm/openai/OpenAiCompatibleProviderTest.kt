@@ -20,7 +20,6 @@ import androidx.appfunctions.AppFunctionName
 import androidx.appfunctions.metadata.AppFunctionComponentsMetadata
 import androidx.appfunctions.metadata.AppFunctionMetadata
 import androidx.appfunctions.metadata.AppFunctionPackageMetadata
-import com.example.appfunctions.agent.data.GeminiToolConverter
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.domain.ToolOutputImage
 import com.example.appfunctions.agent.llm.configuration.AuthHeader
@@ -46,6 +45,7 @@ import com.example.appfunctions.agent.llm.core.ModelInfo
 import com.example.appfunctions.agent.llm.core.ReasoningEffort
 import com.example.appfunctions.agent.llm.core.ToolResult
 import com.example.appfunctions.agent.llm.core.resolveDefaultModel
+import com.example.appfunctions.agent.llm.gemini.GeminiToolConverter
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope

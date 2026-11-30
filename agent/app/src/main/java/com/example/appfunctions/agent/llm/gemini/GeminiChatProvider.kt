@@ -17,10 +17,8 @@ package com.example.appfunctions.agent.llm.gemini
 
 import android.util.Log
 import androidx.appfunctions.metadata.AppFunctionMetadata
-import com.example.appfunctions.agent.data.GeminiProviderImpl
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.ServiceTier
-import com.example.appfunctions.agent.domain.LlmInput
 import com.example.appfunctions.agent.domain.LlmResponsePart
 import com.example.appfunctions.agent.domain.ToolOutput
 import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
@@ -48,7 +46,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import kotlin.time.TimeSource
-import com.example.appfunctions.agent.domain.LlmResponse as GeminiResponse
 
 /** Key of the Gemini interaction ID inside [ProviderOrigin.raw]. */
 const val GEMINI_INTERACTION_ID_KEY = "interaction_id"
@@ -116,9 +113,9 @@ class GeminiChatProvider(
                 timeouts = profile.timeouts,
             )
         return when (response) {
-            is GeminiResponse.Error ->
+            is GeminiInteractionResult.Error ->
                 LlmResponse.Failure(response.error ?: LlmError.MalformedResponse(response.errorMessage))
-            is GeminiResponse.Success -> response.toNeutral(request.model, request.tools, restricted.dropped)
+            is GeminiInteractionResult.Success -> response.toNeutral(request.model, request.tools, restricted.dropped)
         }
     }
 
@@ -132,9 +129,9 @@ class GeminiChatProvider(
 
     override suspend fun listModels(): ModelDiscoveryResult = engine.discoverModels(apiKey, profile.timeouts)
 
-    private class GeminiInput(
+    private class AnchoredInput(
         val previousInteractionId: String?,
-        val input: LlmInput,
+        val input: GeminiInput,
     )
 
     /**
@@ -142,7 +139,7 @@ class GeminiChatProvider(
      * from another provider, or another Gemini profile whose key may belong to a different account,
      * isn't in the server's state for this key, so then the whole history is sent as text.
      */
-    private fun buildInput(conversation: List<ConversationItem>): GeminiInput? {
+    private fun buildInput(conversation: List<ConversationItem>): AnchoredInput? {
         val last = conversation.lastOrNull() ?: return null
         val earlier = conversation.dropLast(1)
         val anchorId =
@@ -155,16 +152,16 @@ class GeminiChatProvider(
                 ?.contentOrNull
         return when {
             last is ConversationItem.UserMessage && anchorId != null ->
-                GeminiInput(anchorId, LlmInput.UserMessage(last.text))
+                AnchoredInput(anchorId, GeminiInput.UserMessage(last.text))
             last is ConversationItem.ToolResults && anchorId != null ->
-                GeminiInput(
+                AnchoredInput(
                     anchorId,
-                    LlmInput.ToolResponse(
+                    GeminiInput.ToolResponse(
                         last.results.map { ToolOutput(it.functionId, it.callId, it.result, it.images) },
                     ),
                 )
             last is ConversationItem.AssistantTurn -> null
-            else -> GeminiInput(null, LlmInput.UserMessage(renderAsText(earlier, last)))
+            else -> AnchoredInput(null, GeminiInput.UserMessage(renderAsText(earlier, last)))
         }
     }
 
@@ -193,7 +190,7 @@ class GeminiChatProvider(
             is ConversationItem.ToolResults -> results.joinToString("\n") { "Tool ${it.wireName} returned: ${it.result}" }
         }
 
-    private fun GeminiResponse.Success.toNeutral(
+    private fun GeminiInteractionResult.Success.toNeutral(
         model: String,
         tools: List<AppFunctionMetadata>,
         dropped: List<com.example.appfunctions.agent.llm.core.DroppedParameter>,
@@ -213,7 +210,8 @@ class GeminiChatProvider(
                         )
                     is LlmResponsePart.UnknownToolCall ->
                         AssistantPart.ToolCall(callId = part.callId, wireName = part.name, rawArguments = "{}")
-                    is LlmResponsePart.InvalidToolCallArguments -> null
+                    is LlmResponsePart.InvalidToolCallArguments ->
+                        AssistantPart.ToolCall(callId = part.callId, wireName = part.name, rawArguments = INVALID_ARGUMENTS)
                 }
             }
         return LlmResponse.Success(
@@ -231,5 +229,8 @@ class GeminiChatProvider(
 
     private companion object {
         const val TAG = "GeminiChatProvider"
+
+        // A JSON string, so the orchestrator answers the call with an invalid-arguments error.
+        const val INVALID_ARGUMENTS = "\"<invalid>\""
     }
 }

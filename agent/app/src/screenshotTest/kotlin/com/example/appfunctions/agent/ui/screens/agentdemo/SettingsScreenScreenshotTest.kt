@@ -18,12 +18,12 @@ package com.example.appfunctions.agent.ui.screens.agentdemo
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.tooling.preview.Preview
 import com.android.tools.screenshot.PreviewTest
-import com.example.appfunctions.agent.data.GeminiLiveVoice
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.ServiceTier
 import com.example.appfunctions.agent.domain.providers.ProfileStatus
 import com.example.appfunctions.agent.domain.providers.ProviderProfileItem
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
+import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveVoice
 
 private val previewGemini = ProviderProfile.defaultGemini()
 private val previewLocal =
