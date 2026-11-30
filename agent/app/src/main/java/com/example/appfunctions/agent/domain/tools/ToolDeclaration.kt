@@ -74,12 +74,16 @@ data class RejectedTool(
     val path: String,
     val typeName: String?,
     val reason: String,
-)
+) {
+    /** The reason with where in the function's metadata it applies, for a message to the model or a developer. */
+    val summary: String get() = "$reason (at $path)"
+}
 
 enum class ExclusionReason {
     BUDGET,
     HIDDEN,
     NOT_ALLOWLISTED,
+    DISCONNECTED,
 }
 
 /** A function that could be exposed but wasn't, by policy or budget. */

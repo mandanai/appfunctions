@@ -20,6 +20,7 @@ import android.util.Log
 import androidx.annotation.RequiresPermission
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.SettingsRepository
+import com.example.appfunctions.agent.data.currentExposurePolicy
 import com.example.appfunctions.agent.data.db.entities.MessageAttachment
 import com.example.appfunctions.agent.data.db.entities.MessageProcessingStatus
 import com.example.appfunctions.agent.data.db.entities.MessageRole
@@ -221,9 +222,10 @@ class LiveAgentOrchestrator
                             isEnabled = true,
                             isConnected = true,
                             includeInternalTools = true,
+                            exposedOnly = true,
                         ),
                     ).first().values.flatten()
-                val toolSet = buildToolSetUseCase.build(tools, ToolNamingPolicy.GEMINI)
+                val toolSet = buildToolSetUseCase.build(tools, ToolNamingPolicy.GEMINI, settingsRepository.currentExposurePolicy())
                 currentCoroutineContext().ensureActive()
 
                 val voiceName = getVoiceName(providerName)

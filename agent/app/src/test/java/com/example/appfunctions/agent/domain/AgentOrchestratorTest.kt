@@ -58,6 +58,8 @@ import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
 import com.example.appfunctions.agent.domain.chat.UpdateMessageParams
 import com.example.appfunctions.agent.domain.chat.UpdateMessageUseCase
 import com.example.appfunctions.agent.domain.pendingintent.SavePendingIntentUseCase
+import com.example.appfunctions.agent.domain.tools.ToolExposureSettings
+import com.example.appfunctions.agent.domain.tools.ToolRef
 import com.example.appfunctions.agent.domain.tools.buildToolSetUseCase
 import com.example.appfunctions.agent.domain.tools.sources
 import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
@@ -283,6 +285,7 @@ class AgentOrchestratorTest {
                         isEnabled = true,
                         isConnected = true,
                         includeInternalTools = true,
+                        exposedOnly = true,
                     ),
                 )
             }
@@ -326,6 +329,7 @@ class AgentOrchestratorTest {
                         isEnabled = true,
                         isConnected = true,
                         includeInternalTools = true,
+                        exposedOnly = true,
                     ),
                 )
             }
@@ -867,6 +871,66 @@ class AgentOrchestratorTest {
                 listOf(EXPAND_TOOL_DESCRIPTION, EXPAND_FUNCTION_DECLARATIONS),
                 capturedTools[2].map { it.id },
             )
+        }
+
+    @Test
+    fun `a function the exposure settings hide is never declared to the model`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "Create a note")
+            val thread = createThread(threadId)
+            val llmProvider = mockk<LlmProvider>()
+            val create = createMockTool(NOTES_PKG, CREATE_NOTE)
+            val delete = createMockTool(NOTES_PKG, "deleteNote")
+            // The catalog is asked to leave hidden functions out; the tool set must not rely on that alone.
+            mockAppFunctions(listOf(create, delete))
+            setupDefaultMocks(threadId, message, thread, llmProvider = llmProvider)
+            every { settingsRepository.toolExposure } returns
+                flowOf(ToolExposureSettings(hiddenFunctions = setOf(ToolRef(NOTES_PKG, "deleteNote"))))
+
+            val capturedTools = mutableListOf<List<AppFunctionMetadata>>()
+            mockLlmResponses(
+                llmProvider,
+                capturedTools,
+                mutableListOf(),
+                mutableListOf(),
+                geminiTurn("i1", listOf(LlmResponsePart.Text("Done"))),
+            )
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(listOf(create), capturedTools.single())
+        }
+
+    @Test
+    fun `a call to a hidden function is answered as unavailable and never executed`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "Delete my note")
+            val thread = createThread(threadId)
+            val llmProvider = mockk<LlmProvider>()
+            val create = createMockTool(NOTES_PKG, CREATE_NOTE)
+            val delete = createMockTool(NOTES_PKG, "deleteNote")
+            mockAppFunctions(listOf(create, delete))
+            setupDefaultMocks(threadId, message, thread, llmProvider = llmProvider)
+            every { settingsRepository.toolExposure } returns
+                flowOf(ToolExposureSettings(hiddenFunctions = setOf(ToolRef(NOTES_PKG, "deleteNote"))))
+
+            val capturedInputs = mutableListOf<LlmInput>()
+            mockLlmResponses(
+                llmProvider,
+                mutableListOf(),
+                capturedInputs,
+                mutableListOf(),
+                success("i1", LlmResponsePart.ToolCall(NOTES_PKG, "deleteNote", emptyMap(), "c1")),
+                geminiTurn("i2", listOf(LlmResponsePart.Text("Done"))),
+            )
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            val output = (capturedInputs[1] as LlmInput.ToolResponse).outputs.single()
+            assertTrue(output.result.contains("is not loaded"))
+            coVerify(exactly = 0) { executeAppFunctionUseCase(any(), any(), any()) }
         }
 
     @Test
@@ -1757,6 +1821,8 @@ class AgentOrchestratorTest {
         if (stubCapabilities) every { llmProvider.capabilitiesFor(any()) } returns FULL_TEST_CAPABILITIES
         coEvery { chatRepository.getMessagesForThread(any()) } returns flowOf(emptyList())
         coEvery { settingsRepository.serviceTier } returns flowOf(ServiceTier.STANDARD)
+        every { settingsRepository.toolExposure } returns flowOf(ToolExposureSettings())
+        every { settingsRepository.disconnectedApps } returns flowOf(emptySet())
         coEvery { settingsRepository.progressiveToolDisclosure } returns
             flowOf(progressiveToolDisclosure)
         coEvery { llmProviderFactory.getProvider(any<ProviderProfile>()) } returns

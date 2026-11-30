@@ -17,6 +17,9 @@ package com.example.appfunctions.agent.ui.screens.agentdemo
 
 import com.example.appfunctions.agent.data.ServiceTier
 import com.example.appfunctions.agent.data.SettingsRepository
+import com.example.appfunctions.agent.domain.tools.ToolExposureMode
+import com.example.appfunctions.agent.domain.tools.ToolExposureSettings
+import com.example.appfunctions.agent.domain.tools.ToolRef
 import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveVoice
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -69,5 +72,30 @@ class FakeSettingsRepository : SettingsRepository {
         } else {
             _disconnectedApps.value += packageName
         }
+    }
+
+    private val _toolExposure = MutableStateFlow(ToolExposureSettings())
+    override val toolExposure: Flow<ToolExposureSettings> = _toolExposure
+
+    override suspend fun setToolExposureMode(mode: ToolExposureMode) {
+        _toolExposure.value = _toolExposure.value.copy(mode = mode)
+    }
+
+    override suspend fun setPackageAllowed(
+        packageName: String,
+        allowed: Boolean,
+    ) {
+        val current = _toolExposure.value
+        _toolExposure.value =
+            current.copy(allowedPackages = if (allowed) current.allowedPackages + packageName else current.allowedPackages - packageName)
+    }
+
+    override suspend fun setFunctionHidden(
+        function: ToolRef,
+        hidden: Boolean,
+    ) {
+        val current = _toolExposure.value
+        _toolExposure.value =
+            current.copy(hiddenFunctions = if (hidden) current.hiddenFunctions + function else current.hiddenFunctions - function)
     }
 }

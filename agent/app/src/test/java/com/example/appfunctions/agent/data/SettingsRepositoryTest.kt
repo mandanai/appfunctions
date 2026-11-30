@@ -20,6 +20,10 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import com.example.appfunctions.agent.domain.tools.ToolExposureMode
+import com.example.appfunctions.agent.domain.tools.ToolExposureSettings
+import com.example.appfunctions.agent.domain.tools.ToolRef
 import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveVoice
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -84,5 +88,74 @@ class SettingsRepositoryTest {
 
             val value = repository.geminiLiveVoice.first()
             assertEquals(GeminiLiveVoice.DEFAULT, value)
+        }
+
+    @Test
+    fun toolExposure_defaultsToOfferingEverything() =
+        runTest {
+            assertEquals(ToolExposureSettings(), repository.toolExposure.first())
+        }
+
+    @Test
+    fun setToolExposureMode_persistsValue() =
+        runTest {
+            repository.setToolExposureMode(ToolExposureMode.ALLOWLIST)
+
+            assertEquals(ToolExposureMode.ALLOWLIST, repository.toolExposure.first().mode)
+        }
+
+    @Test
+    fun toolExposureMode_unrecognizedStoredValue_fallsBackToDefault() =
+        runTest {
+            dataStore.edit { preferences -> preferences[stringPreferencesKey("tool_exposure_mode")] = "SOMETHING_ELSE" }
+
+            assertEquals(ToolExposureMode.ALL_DISCOVERED, repository.toolExposure.first().mode)
+        }
+
+    @Test
+    fun setPackageAllowed_addsAndRemoves() =
+        runTest {
+            repository.setPackageAllowed("com.notes", true)
+            repository.setPackageAllowed("com.chat", true)
+            repository.setPackageAllowed("com.notes", false)
+
+            assertEquals(setOf("com.chat"), repository.toolExposure.first().allowedPackages)
+        }
+
+    @Test
+    fun setFunctionHidden_addsAndRemoves() =
+        runTest {
+            val send = ToolRef("com.chat", "com.chat.Svc#send")
+            val create = ToolRef("com.notes", "create")
+            repository.setFunctionHidden(send, true)
+            repository.setFunctionHidden(create, true)
+            repository.setFunctionHidden(create, false)
+
+            assertEquals(setOf(send), repository.toolExposure.first().hiddenFunctions)
+        }
+
+    @Test
+    fun hiddenFunctions_malformedStoredKeysAreIgnored() =
+        runTest {
+            dataStore.edit { preferences ->
+                preferences[
+                    stringSetPreferencesKey(
+                        "tool_exposure_hidden_functions",
+                    ),
+                ] = setOf("com.notes/create", "no-separator", "/leading")
+            }
+
+            assertEquals(setOf(ToolRef("com.notes", "create")), repository.toolExposure.first().hiddenFunctions)
+        }
+
+    @Test
+    fun currentExposurePolicy_leavesOutDisconnectedApps() =
+        runTest {
+            repository.setAppConnected("com.chat", false)
+
+            val policy = repository.currentExposurePolicy()
+
+            assertEquals(false, policy.permits(ToolRef("com.chat", "send")))
+            assertEquals(true, policy.permits(ToolRef("com.notes", "create")))
         }
 }

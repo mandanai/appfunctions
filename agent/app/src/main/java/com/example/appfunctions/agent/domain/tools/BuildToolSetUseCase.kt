@@ -26,21 +26,40 @@ class BuildToolSetUseCase
     constructor(
         private val mapper: AppFunctionSchemaMapper,
     ) {
+        /** Declares the functions of [tools] that [exposure] permits and that map to a schema. */
         fun build(
             tools: List<AppFunctionMetadata>,
             policy: ToolNamingPolicy,
+            exposure: ToolExposurePolicy = ToolExposurePolicy.OPEN,
         ): ToolSet {
-            val (candidates, rejected) = map(tools)
-            return ToolSet(ToolRegistry.build(candidates, policy, rejected))
+            val (permitted, excluded) = partition(tools, exposure)
+            val (candidates, rejected) = map(permitted)
+            return ToolSet(ToolRegistry.build(candidates, policy, rejected, excluded))
         }
 
         /** Adds [tools] declared mid-turn; tools already in [toolSet] keep their names. */
         fun append(
             toolSet: ToolSet,
             tools: List<AppFunctionMetadata>,
+            exposure: ToolExposurePolicy = ToolExposurePolicy.OPEN,
         ): ToolSet {
-            val (candidates, rejected) = map(tools)
-            return toolSet.copy(registry = toolSet.registry.append(candidates).withRejected(rejected))
+            val (permitted, excluded) = partition(tools, exposure)
+            val (candidates, rejected) = map(permitted)
+            return toolSet.copy(registry = toolSet.registry.append(candidates).withRejected(rejected).withExcluded(excluded))
+        }
+
+        private fun partition(
+            tools: List<AppFunctionMetadata>,
+            exposure: ToolExposurePolicy,
+        ): Pair<List<AppFunctionMetadata>, List<ExcludedTool>> {
+            val excluded = mutableListOf<ExcludedTool>()
+            val permitted =
+                tools.filter { tool ->
+                    val reason = exposure.denial(tool.toToolRef())
+                    if (reason != null) excluded += ExcludedTool(tool.toToolRef(), reason)
+                    reason == null
+                }
+            return permitted to excluded
         }
 
         private fun map(tools: List<AppFunctionMetadata>): Pair<List<ToolCandidate>, List<RejectedTool>> {

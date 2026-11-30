@@ -97,4 +97,41 @@ class BuildToolSetUseCaseTest {
         assertTrue(appended.registry.declarations.isEmpty())
         assertEquals(1, appended.registry.rejected.size)
     }
+
+    @Test
+    fun build_leavesOutFunctionsTheExposureDeniesAndSaysWhy() {
+        val notes = metadata("create", packageName = "com.notes")
+        val chat = metadata("send", packageName = "com.chat")
+        val other = metadata("share", packageName = "com.other")
+        val exposure =
+            ToolExposurePolicy(
+                ToolExposureSettings(ToolExposureMode.ALLOWLIST, allowedPackages = setOf("com.notes"), hiddenFunctions = emptySet()),
+                disconnectedPackages = setOf("com.other"),
+            )
+
+        val registry = useCase.build(listOf(notes, chat, other), policy, exposure).registry
+
+        assertEquals(listOf(notes.toToolRef()), registry.declarations.map { it.ref })
+        assertEquals(
+            setOf(
+                ExcludedTool(chat.toToolRef(), ExclusionReason.NOT_ALLOWLISTED),
+                ExcludedTool(other.toToolRef(), ExclusionReason.DISCONNECTED),
+            ),
+            registry.excluded.toSet(),
+        )
+        assertNull(registry.resolve("send"))
+    }
+
+    @Test
+    fun append_keepsDeniedFunctionsOutOfTheModelsReach() {
+        val notes = metadata("create", packageName = "com.notes")
+        val hidden = metadata("delete", packageName = "com.notes")
+        val exposure = ToolExposurePolicy(ToolExposureSettings(hiddenFunctions = setOf(hidden.toToolRef())))
+
+        val appended = useCase.append(useCase.build(emptyList(), policy), listOf(notes, hidden), exposure)
+
+        assertEquals(listOf(notes.toToolRef()), appended.registry.declarations.map { it.ref })
+        assertEquals(listOf(ExcludedTool(hidden.toToolRef(), ExclusionReason.HIDDEN)), appended.registry.excluded)
+        assertNull(appended.registry.declarationFor(hidden.toToolRef()))
+    }
 }

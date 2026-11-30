@@ -20,6 +20,9 @@ import androidx.appfunctions.metadata.AppFunctionPackageMetadata
 import com.example.appfunctions.agent.data.AgentInternalTools
 import com.example.appfunctions.agent.data.AppFunctionCatalogRepository
 import com.example.appfunctions.agent.data.SettingsRepository
+import com.example.appfunctions.agent.domain.tools.ToolExposurePolicy
+import com.example.appfunctions.agent.domain.tools.ToolExposureSettings
+import com.example.appfunctions.agent.domain.tools.toToolRef
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -36,6 +39,8 @@ import javax.inject.Inject
  *   the internal tools are returned together with the tool discovery tools
  *   ([AgentInternalTools.EXPAND_TOOL_DESCRIPTION], [AgentInternalTools.EXPAND_FUNCTION_DECLARATIONS])
  *   built for the matching apps, so the model can load app functions on demand.
+ * @property exposedOnly If true, only the functions the model may be offered are returned: those
+ *   the tool exposure settings allow, of apps that are connected to the agent.
  */
 data class GetAppFunctionsParams(
     val targetPackageNames: Set<String>? = null,
@@ -43,6 +48,7 @@ data class GetAppFunctionsParams(
     val isConnected: Boolean? = null,
     val includeInternalTools: Boolean = true,
     val progressiveToolDisclosure: Boolean = false,
+    val exposedOnly: Boolean = false,
 )
 
 /**
@@ -67,12 +73,15 @@ class GetAppFunctionsUseCase
             params: GetAppFunctionsParams = GetAppFunctionsParams(),
         ): Flow<Map<AppFunctionPackageMetadata, List<AppFunctionMetadata>>> {
             val disconnectedApps =
-                if (params.isConnected == null) flowOf(emptySet()) else settingsRepository.disconnectedApps
-            return combine(catalog.snapshots, disconnectedApps) { snapshot, disconnected ->
+                if (params.isConnected == null && !params.exposedOnly) flowOf(emptySet()) else settingsRepository.disconnectedApps
+            val exposure = if (params.exposedOnly) settingsRepository.toolExposure else flowOf(ToolExposureSettings())
+            return combine(catalog.snapshots, disconnectedApps, exposure) { snapshot, disconnected, exposureSettings ->
+                val policy = if (params.exposedOnly) ToolExposurePolicy(exposureSettings, disconnected) else ToolExposurePolicy.OPEN
                 snapshot.functions.filter { function ->
                     (params.targetPackageNames == null || function.packageName in params.targetPackageNames) &&
                         (params.isConnected == null || (function.packageName !in disconnected) == params.isConnected) &&
-                        (params.isEnabled == null || snapshot.isEnabled(function) == params.isEnabled)
+                        (params.isEnabled == null || snapshot.isEnabled(function) == params.isEnabled) &&
+                        policy.permits(function.toToolRef())
                 }
             }.map { externalFunctions ->
                 val internalFunctions =

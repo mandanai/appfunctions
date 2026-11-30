@@ -33,6 +33,7 @@ import com.example.appfunctions.agent.di.credentialsDataStore
 import com.example.appfunctions.agent.di.settingsDataStore
 import com.example.appfunctions.agent.domain.appfunction.GetAppFunctionsParams
 import com.example.appfunctions.agent.domain.appfunction.GetAppFunctionsUseCase
+import com.example.appfunctions.agent.domain.tools.AppFunctionSchemaMapper
 import com.example.appfunctions.agent.llm.configuration.BuiltInGeminiKey
 import com.example.appfunctions.agent.llm.configuration.DefaultProviderResolver
 import kotlinx.coroutines.CoroutineScope
@@ -73,7 +74,7 @@ class GetAppFunctionsUseCaseTest {
                     AgentInternalTools(
                         context = context,
                         providerResolver = providerResolver,
-                        toolDiscoveryTools = ToolDiscoveryTools(context),
+                        toolDiscoveryTools = ToolDiscoveryTools(context, AppFunctionSchemaMapper()),
                     ),
             )
 

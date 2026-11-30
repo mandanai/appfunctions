@@ -178,6 +178,7 @@ class ExecuteAppFunctionUseCaseTest {
                         isEnabled = true,
                         isConnected = true,
                         includeInternalTools = false,
+                        exposedOnly = true,
                     ),
                 )
             } returns flowOf(availableApps)

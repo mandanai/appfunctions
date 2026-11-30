@@ -22,6 +22,7 @@ import androidx.appfunctions.AppFunctionData
 import androidx.appfunctions.AppFunctionName
 import androidx.appfunctions.metadata.AppFunctionAppMetadata
 import androidx.appfunctions.metadata.AppFunctionArrayTypeMetadata
+import androidx.appfunctions.metadata.AppFunctionBytesTypeMetadata
 import androidx.appfunctions.metadata.AppFunctionComponentsMetadata
 import androidx.appfunctions.metadata.AppFunctionMetadata
 import androidx.appfunctions.metadata.AppFunctionPackageMetadata
@@ -32,11 +33,13 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.appfunctions.agent.data.AgentInternalTools.Companion.EXPAND_FUNCTION_DECLARATIONS
 import com.example.appfunctions.agent.data.AgentInternalTools.Companion.EXPAND_TOOL_DESCRIPTION
 import com.example.appfunctions.agent.domain.appfunction.ExecuteAppFunctionResult
+import com.example.appfunctions.agent.domain.tools.AppFunctionSchemaMapper
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -62,7 +65,7 @@ class ToolDiscoveryToolsTest {
     private val sendMessage = function(chatPackage, "sendMessage", "Sends a message.")
     private val apps = mapOf(notesPackage to listOf(createNote, deleteNote), chatPackage to listOf(sendMessage))
 
-    private val toolDiscoveryTools = ToolDiscoveryTools(context)
+    private val toolDiscoveryTools = ToolDiscoveryTools(context, AppFunctionSchemaMapper())
 
     @Before
     fun setUp() {
@@ -174,6 +177,91 @@ class ToolDiscoveryToolsTest {
                 json["not_found"]!!.jsonArray.map { it.jsonPrimitive.content },
             )
         }
+
+    @Test
+    fun `expand_function_declarations does not load a function the model could not call and says why`() =
+        runTest {
+            val upload = functionWithBytes(notesPackage, "uploadFile")
+            val withUpload = mapOf(notesPackage to listOf(createNote, upload))
+            val tool = toolDiscoveryTools.buildTools(withUpload)[1]
+
+            val result =
+                toolDiscoveryTools.execute(
+                    tool,
+                    data(tool, packageName = NOTES_PKG, functionIds = listOf("createNote", "uploadFile")),
+                    withUpload,
+                )
+
+            val discovered = result as ExecuteAppFunctionResult.ToolsDiscovered
+            assertEquals(listOf(createNote), discovered.tools)
+            val json = Json.parseToJsonElement(discovered.formattedJson).jsonObject
+            assertEquals(listOf("createNote"), json["loaded"]!!.jsonArray.map { it.jsonPrimitive.content })
+            val notLoaded = json["not_loaded"]!!.jsonArray.single().jsonObject
+            assertEquals("uploadFile", notLoaded["function_id"]!!.jsonPrimitive.content)
+            assertTrue(notLoaded["reason"]!!.jsonPrimitive.content.contains("params.blob"))
+        }
+
+    @Test
+    fun `expand_function_declarations that loads nothing tells the model so`() =
+        runTest {
+            val upload = functionWithBytes(notesPackage, "uploadFile")
+            val withUpload = mapOf(notesPackage to listOf(upload))
+            val tool = toolDiscoveryTools.buildTools(withUpload)[1]
+
+            val result =
+                toolDiscoveryTools.execute(
+                    tool,
+                    data(tool, packageName = NOTES_PKG, functionIds = listOf("uploadFile")),
+                    withUpload,
+                )
+
+            val discovered = result as ExecuteAppFunctionResult.ToolsDiscovered
+            assertTrue(discovered.tools.isEmpty())
+            val json = Json.parseToJsonElement(discovered.formattedJson).jsonObject
+            assertTrue(json["next_step"]!!.jsonPrimitive.content.startsWith("No functions were loaded"))
+        }
+
+    @Test
+    fun `expand_tool_description marks a function the model could not call as unavailable`() =
+        runTest {
+            val upload = functionWithBytes(notesPackage, "uploadFile")
+            val withUpload = mapOf(notesPackage to listOf(createNote, upload))
+            val tool = toolDiscoveryTools.buildTools(withUpload)[0]
+
+            val result = toolDiscoveryTools.execute(tool, data(tool, packageName = NOTES_PKG), withUpload)
+
+            val functions = (result as ExecuteAppFunctionResult.Data).json()["functions"]!!.jsonArray.map { it.jsonObject }
+            val create = functions.single { it["function_id"]!!.jsonPrimitive.content == "createNote" }
+            val unavailable = functions.single { it["function_id"]!!.jsonPrimitive.content == "uploadFile" }
+            assertFalse("available" in create)
+            assertEquals(false, unavailable["available"]!!.jsonPrimitive.boolean)
+            assertTrue(unavailable["unavailable_reason"]!!.jsonPrimitive.content.contains("params.blob"))
+        }
+
+    private fun functionWithBytes(
+        packageMetadata: AppFunctionPackageMetadata,
+        id: String,
+    ) = AppFunctionMetadata(
+        name = AppFunctionName(packageMetadata.packageName, id),
+        schema = null,
+        parameters =
+            listOf(
+                AppFunctionParameterMetadata(
+                    name = "blob",
+                    isRequired = true,
+                    dataType = AppFunctionBytesTypeMetadata(isNullable = false),
+                    description = "The bytes.",
+                ),
+            ),
+        response =
+            AppFunctionResponseMetadata(
+                valueType = AppFunctionStringTypeMetadata(isNullable = false),
+                description = "The result.",
+            ),
+        description = "Uploads a file.",
+        deprecation = null,
+        packageMetadata = packageMetadata,
+    )
 
     private fun ExecuteAppFunctionResult.Data.json(): JsonObject = Json.parseToJsonElement(formattedJson).jsonObject
 

@@ -15,8 +15,13 @@
  */
 package com.example.appfunctions.agent.data
 
+import com.example.appfunctions.agent.domain.tools.ToolExposureMode
+import com.example.appfunctions.agent.domain.tools.ToolExposurePolicy
+import com.example.appfunctions.agent.domain.tools.ToolExposureSettings
+import com.example.appfunctions.agent.domain.tools.ToolRef
 import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveVoice
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 
 /** Repository to manage user settings; provider profiles and credentials live in their own repositories. */
 interface SettingsRepository {
@@ -58,4 +63,25 @@ interface SettingsRepository {
         packageName: String,
         connected: Boolean,
     )
+
+    /** Flow of which functions the model may be offered. */
+    val toolExposure: Flow<ToolExposureSettings>
+
+    suspend fun setToolExposureMode(mode: ToolExposureMode)
+
+    /** Adds [packageName] to or removes it from the packages offered in allowlist mode. */
+    suspend fun setPackageAllowed(
+        packageName: String,
+        allowed: Boolean,
+    )
+
+    /** Hides [function] from, or offers it to, the model whatever the mode. */
+    suspend fun setFunctionHidden(
+        function: ToolRef,
+        hidden: Boolean,
+    )
 }
+
+/** The exposure policy as the settings stand now, with the apps disconnected from the agent left out. */
+suspend fun SettingsRepository.currentExposurePolicy(): ToolExposurePolicy =
+    ToolExposurePolicy(toolExposure.first(), disconnectedApps.first())

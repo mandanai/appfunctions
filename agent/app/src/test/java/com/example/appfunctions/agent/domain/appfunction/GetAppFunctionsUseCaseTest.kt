@@ -24,12 +24,17 @@ import com.example.appfunctions.agent.data.AgentInternalTools
 import com.example.appfunctions.agent.data.AppFunctionCatalogRepository
 import com.example.appfunctions.agent.data.CatalogSnapshot
 import com.example.appfunctions.agent.data.SettingsRepository
+import com.example.appfunctions.agent.domain.tools.ToolExposureMode
+import com.example.appfunctions.agent.domain.tools.ToolExposureSettings
+import com.example.appfunctions.agent.domain.tools.ToolRef
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -43,6 +48,7 @@ class GetAppFunctionsUseCaseTest {
     private val agentInternalTools: AgentInternalTools = mockk()
 
     private val disconnectedAppsFlow = MutableStateFlow<Set<String>>(emptySet())
+    private val exposureFlow = MutableStateFlow(ToolExposureSettings())
 
     private lateinit var useCase: GetAppFunctionsUseCase
 
@@ -50,6 +56,7 @@ class GetAppFunctionsUseCaseTest {
     fun setUp() {
         every { catalog.snapshots } returns snapshots
         every { settingsRepository.disconnectedApps } returns disconnectedAppsFlow
+        every { settingsRepository.toolExposure } returns exposureFlow
         every { agentInternalTools.getInternalToolsMetadata(any()) } returns emptyList()
         coEvery { agentInternalTools.isImageGenerationAvailable() } returns true
 
@@ -246,6 +253,85 @@ class GetAppFunctionsUseCaseTest {
             val withoutInternal =
                 useCase(GetAppFunctionsParams(includeInternalTools = false)).first()
             assertTrue(withoutInternal.isEmpty())
+        }
+
+    @Test
+    fun `exposedOnly in allowlist mode keeps the allowed apps and the agent's own tools`() =
+        runTest {
+            val notesPkg = createPackage("com.example.notes")
+            val chatPkg = createPackage("com.example.chat")
+            val internalPkg = createPackage(AgentInternalTools.INTERNAL_TOOL_PACKAGE)
+            val notesTool = createTool(notesPkg, "createNote")
+            val chatTool = createTool(chatPkg, "sendMessage")
+            val internalTool = createTool(internalPkg, "getCurrentLocation")
+            snapshots.value = snapshotOf(listOf(notesTool, chatTool))
+            every { agentInternalTools.getInternalToolsMetadata(any()) } returns
+                listOf(internalTool to createState(internalTool.name, isEnabled = true))
+            exposureFlow.value = ToolExposureSettings(ToolExposureMode.ALLOWLIST, allowedPackages = setOf("com.example.notes"))
+
+            val result = useCase(GetAppFunctionsParams(exposedOnly = true)).first()
+
+            assertEquals(mapOf(notesPkg to listOf(notesTool), internalPkg to listOf(internalTool)), result)
+        }
+
+    @Test
+    fun `exposedOnly leaves out hidden functions of an allowed app`() =
+        runTest {
+            val notesPkg = createPackage("com.example.notes")
+            val create = createTool(notesPkg, "createNote")
+            val delete = createTool(notesPkg, "deleteNote")
+            snapshots.value = snapshotOf(listOf(create, delete))
+            exposureFlow.value = ToolExposureSettings(hiddenFunctions = setOf(ToolRef("com.example.notes", "deleteNote")))
+
+            val result = useCase(GetAppFunctionsParams(exposedOnly = true)).first()
+
+            assertEquals(mapOf(notesPkg to listOf(create)), result)
+        }
+
+    @Test
+    fun `without exposedOnly the exposure settings do not apply`() =
+        runTest {
+            val notesPkg = createPackage("com.example.notes")
+            val create = createTool(notesPkg, "createNote")
+            snapshots.value = snapshotOf(listOf(create))
+            exposureFlow.value = ToolExposureSettings(ToolExposureMode.ALLOWLIST)
+
+            val result = useCase().first()
+
+            assertEquals(mapOf(notesPkg to listOf(create)), result)
+        }
+
+    @Test
+    fun `exposedOnly leaves out disconnected apps even when isConnected is not set`() =
+        runTest {
+            val notesPkg = createPackage("com.example.notes")
+            val chatPkg = createPackage("com.example.chat")
+            val create = createTool(notesPkg, "createNote")
+            val send = createTool(chatPkg, "sendMessage")
+            snapshots.value = snapshotOf(listOf(create, send))
+            disconnectedAppsFlow.value = setOf("com.example.chat")
+
+            val result = useCase(GetAppFunctionsParams(exposedOnly = true)).first()
+
+            assertEquals(mapOf(notesPkg to listOf(create)), result)
+        }
+
+    @Test
+    fun `changing the exposure settings emits the new set of functions`() =
+        runTest {
+            val notesPkg = createPackage("com.example.notes")
+            val create = createTool(notesPkg, "createNote")
+            snapshots.value = snapshotOf(listOf(create))
+            val results = mutableListOf<Map<AppFunctionPackageMetadata, List<AppFunctionMetadata>>>()
+            val job =
+                launch(
+                    UnconfinedTestDispatcher(testScheduler),
+                ) { useCase(GetAppFunctionsParams(exposedOnly = true)).collect { results += it } }
+
+            exposureFlow.value = ToolExposureSettings(ToolExposureMode.ALLOWLIST)
+            job.cancel()
+
+            assertEquals(listOf(mapOf(notesPkg to listOf(create)), emptyMap()), results)
         }
 
     private fun snapshotOf(

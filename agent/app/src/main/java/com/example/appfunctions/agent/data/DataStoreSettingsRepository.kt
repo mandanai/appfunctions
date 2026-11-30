@@ -21,6 +21,9 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
+import com.example.appfunctions.agent.domain.tools.ToolExposureMode
+import com.example.appfunctions.agent.domain.tools.ToolExposureSettings
+import com.example.appfunctions.agent.domain.tools.ToolRef
 import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveVoice
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -38,6 +41,9 @@ class DataStoreSettingsRepository
             val PINNED_APPS = stringSetPreferencesKey("pinned_apps")
             val DISCONNECTED_APPS = stringSetPreferencesKey("disconnected_apps")
             val PROGRESSIVE_TOOL_DISCLOSURE = booleanPreferencesKey("progressive_tool_disclosure")
+            val TOOL_EXPOSURE_MODE = stringPreferencesKey("tool_exposure_mode")
+            val ALLOWED_PACKAGES = stringSetPreferencesKey("tool_exposure_allowed_packages")
+            val HIDDEN_FUNCTIONS = stringSetPreferencesKey("tool_exposure_hidden_functions")
         }
 
         override val progressiveToolDisclosure: Flow<Boolean> =
@@ -110,6 +116,42 @@ class DataStoreSettingsRepository
                         currentDisconnected + packageName
                     }
                 preferences[PreferencesKeys.DISCONNECTED_APPS] = newDisconnected
+            }
+        }
+
+        override val toolExposure: Flow<ToolExposureSettings> =
+            dataStore.data.map { preferences ->
+                ToolExposureSettings(
+                    mode =
+                        ToolExposureMode.entries.find { it.name == preferences[PreferencesKeys.TOOL_EXPOSURE_MODE] }
+                            ?: ToolExposureMode.ALL_DISCOVERED,
+                    allowedPackages = preferences[PreferencesKeys.ALLOWED_PACKAGES] ?: emptySet(),
+                    hiddenFunctions =
+                        preferences[PreferencesKeys.HIDDEN_FUNCTIONS].orEmpty().mapNotNullTo(mutableSetOf(), ToolRef::fromKey),
+                )
+            }
+
+        override suspend fun setToolExposureMode(mode: ToolExposureMode) {
+            dataStore.edit { preferences -> preferences[PreferencesKeys.TOOL_EXPOSURE_MODE] = mode.name }
+        }
+
+        override suspend fun setPackageAllowed(
+            packageName: String,
+            allowed: Boolean,
+        ) {
+            dataStore.edit { preferences ->
+                val current = preferences[PreferencesKeys.ALLOWED_PACKAGES] ?: emptySet()
+                preferences[PreferencesKeys.ALLOWED_PACKAGES] = if (allowed) current + packageName else current - packageName
+            }
+        }
+
+        override suspend fun setFunctionHidden(
+            function: ToolRef,
+            hidden: Boolean,
+        ) {
+            dataStore.edit { preferences ->
+                val current = preferences[PreferencesKeys.HIDDEN_FUNCTIONS] ?: emptySet()
+                preferences[PreferencesKeys.HIDDEN_FUNCTIONS] = if (hidden) current + function.key else current - function.key
             }
         }
     }

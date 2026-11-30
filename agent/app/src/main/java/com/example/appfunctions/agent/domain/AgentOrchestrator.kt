@@ -21,6 +21,7 @@ import androidx.appfunctions.metadata.AppFunctionMetadata
 import com.example.appfunctions.agent.data.AgentInternalTools
 import com.example.appfunctions.agent.data.SettingsRepository
 import com.example.appfunctions.agent.data.ToolDiscoveryTools
+import com.example.appfunctions.agent.data.currentExposurePolicy
 import com.example.appfunctions.agent.data.db.entities.MessageAttachment
 import com.example.appfunctions.agent.data.db.entities.MessageEntity
 import com.example.appfunctions.agent.data.db.entities.MessageProcessingStatus
@@ -43,6 +44,7 @@ import com.example.appfunctions.agent.domain.chat.UpdateMessageParams
 import com.example.appfunctions.agent.domain.chat.UpdateMessageUseCase
 import com.example.appfunctions.agent.domain.pendingintent.SavePendingIntentUseCase
 import com.example.appfunctions.agent.domain.tools.BuildToolSetUseCase
+import com.example.appfunctions.agent.domain.tools.ToolExposurePolicy
 import com.example.appfunctions.agent.domain.tools.ToolKind
 import com.example.appfunctions.agent.domain.tools.ToolRef
 import com.example.appfunctions.agent.domain.tools.ToolSet
@@ -164,6 +166,7 @@ class AgentOrchestrator
 
                 // A profile that turns tool calling off gets no tools at all, discovery and internal ones included.
                 val capabilities = llmProvider.capabilitiesFor(thread.llmModel.modelName)
+                val exposure = settingsRepository.currentExposurePolicy()
                 val toolCallingEnabled = capabilities.toolCalling.isSupported
                 val tools =
                     if (toolCallingEnabled) {
@@ -174,6 +177,7 @@ class AgentOrchestrator
                                 isConnected = true,
                                 includeInternalTools = true,
                                 progressiveToolDisclosure = progressiveToolDisclosure,
+                                exposedOnly = true,
                             ),
                         ).first().values.flatten()
                     } else {
@@ -185,7 +189,8 @@ class AgentOrchestrator
                     thread = thread,
                     profile = snapshot,
                     llmProvider = llmProvider,
-                    toolSet = buildToolSetUseCase.build(tools, capabilities.toolNaming),
+                    toolSet = buildToolSetUseCase.build(tools, capabilities.toolNaming, exposure),
+                    exposure = exposure,
                     progressiveToolDisclosure = progressiveToolDisclosure,
                     initialInput = message.textContent,
                 )
@@ -218,6 +223,7 @@ class AgentOrchestrator
             profile: ProviderProfile,
             llmProvider: LlmProvider,
             toolSet: ToolSet,
+            exposure: ToolExposurePolicy,
             progressiveToolDisclosure: Boolean,
             initialInput: String,
         ) {
@@ -244,7 +250,7 @@ class AgentOrchestrator
             val capturedAttachments = mutableListOf<MessageAttachment>()
             // Tools declared to the model. Functions loaded through tool discovery are appended for
             // the rest of this agent turn only; nothing is kept across messages.
-            val activeTools = ActiveTools(toolSet)
+            val activeTools = ActiveTools(toolSet, exposure)
 
             if (progressiveToolDisclosure && toolSet.registry.declarations.any { it.kind == ToolKind.DISCOVERY }) {
                 _status.value = AgentStatus.CheckingCapabilities
@@ -292,7 +298,10 @@ class AgentOrchestrator
             }
         }
 
-        private class ActiveTools(var toolSet: ToolSet)
+        private class ActiveTools(
+            var toolSet: ToolSet,
+            val exposure: ToolExposurePolicy,
+        )
 
         private sealed class HandleResult {
             object Continue : HandleResult()
@@ -557,7 +566,7 @@ class AgentOrchestrator
                             ),
                         )
                         discoveredTools.addAll(executionResult.tools)
-                        activeTools.toolSet = buildToolSetUseCase.append(activeTools.toolSet, executionResult.tools)
+                        activeTools.toolSet = buildToolSetUseCase.append(activeTools.toolSet, executionResult.tools, activeTools.exposure)
                     }
 
                     is ExecuteAppFunctionResult.PendingIntentAction -> {

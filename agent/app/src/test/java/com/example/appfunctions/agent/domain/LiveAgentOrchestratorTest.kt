@@ -618,6 +618,7 @@ class LiveAgentOrchestratorTest {
                         isEnabled = true,
                         isConnected = true,
                         includeInternalTools = true,
+                        exposedOnly = true,
                     ),
                 )
             } returns flowOf(mapOf(notesPkg to listOf(noteTool, callTool)))
