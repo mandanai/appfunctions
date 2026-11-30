@@ -22,6 +22,7 @@ import androidx.appfunctions.AppFunctionName
 import androidx.appfunctions.AppFunctionState
 import androidx.appfunctions.metadata.AppFunctionMetadata
 import androidx.appfunctions.metadata.AppFunctionPackageMetadata
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.appfunctions.agent.R
@@ -65,6 +66,7 @@ class DebuggingViewModel
         private val launchPendingIntentUseCase: LaunchPendingIntentUseCase,
         private val settingsRepository: SettingsRepository,
         @ApplicationContext private val context: android.content.Context,
+        savedStateHandle: SavedStateHandle = SavedStateHandle(),
     ) : ViewModel() {
         private val _uiState = MutableStateFlow(DebuggingUiState())
         val uiState: StateFlow<DebuggingUiState> = _uiState.asStateFlow()
@@ -74,6 +76,10 @@ class DebuggingViewModel
         private var allAppFunctions: Map<AppFunctionPackageMetadata, List<AppFunctionMetadata>> =
             emptyMap()
         private var allAppFunctionStates: Map<AppFunctionName, AppFunctionState> = emptyMap()
+
+        /** A function to open as soon as its app and functions are loaded, when another screen sent the person here to test it. */
+        private var pendingTarget: Pair<String, String>? =
+            savedStateHandle.get<String>(ARG_PACKAGE)?.let { pkg -> savedStateHandle.get<String>(ARG_FUNCTION)?.let { pkg to it } }
 
         init {
             loadInstalledApps()
@@ -117,6 +123,16 @@ class DebuggingViewModel
             _uiState.update { state ->
                 state.copy(filteredApps = filterApps(state.searchQuery), isLoading = false)
             }
+            openPendingTarget()
+        }
+
+        private fun openPendingTarget() {
+            val (packageName, functionId) = pendingTarget ?: return
+            val app = allInstalledApps.firstOrNull { it.packageName == packageName } ?: return
+            if (allAppFunctions.keys.none { it.packageName == packageName }) return
+            pendingTarget = null
+            onAppSelected(app)
+            onFunctionExpandedChange(functionId, true)
         }
 
         /** Handles app selection. */
@@ -381,8 +397,12 @@ class DebuggingViewModel
             return AppsGroupState(sections = sections)
         }
 
-        private companion object {
-            const val TAG = "DebuggingViewModel"
+        companion object {
+            /** Navigation arguments naming a function to open, set when another screen sends the person here to test it. */
+            const val ARG_PACKAGE = "package"
+            const val ARG_FUNCTION = "function"
+
+            private const val TAG = "DebuggingViewModel"
 
             /**
              * Default thread ID for executions from the Debugging screen, which has no chat thread.
@@ -390,6 +410,6 @@ class DebuggingViewModel
              * [android.app.AppInteractionSession]. Real thread IDs are UUIDs, so this cannot
              * collide.
              */
-            const val DEBUG_THREAD_ID = "debugging-thread"
+            private const val DEBUG_THREAD_ID = "debugging-thread"
         }
     }

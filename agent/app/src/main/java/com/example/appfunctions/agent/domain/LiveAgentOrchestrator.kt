@@ -27,6 +27,8 @@ import com.example.appfunctions.agent.data.db.entities.MessageRole
 import com.example.appfunctions.agent.data.db.entities.ThreadEntity
 import com.example.appfunctions.agent.domain.appfunction.GetAppFunctionsParams
 import com.example.appfunctions.agent.domain.appfunction.GetAppFunctionsUseCase
+import com.example.appfunctions.agent.domain.chat.ChatNotice
+import com.example.appfunctions.agent.domain.chat.ChatNoticeKind
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
 import com.example.appfunctions.agent.domain.execution.ActiveTools
@@ -200,6 +202,7 @@ class LiveAgentOrchestrator
                         role = MessageRole.ASSISTANT,
                         textContent = errorMsg,
                         processingStatus = MessageProcessingStatus.FAILED,
+                        notice = ChatNotice(ChatNoticeKind.LIVE_NOT_AVAILABLE, listOf(providerName.displayName)),
                     )
                     statusSink(LiveAgentStatus.Error(errorMsg))
                     return
@@ -216,6 +219,12 @@ class LiveAgentOrchestrator
                         role = MessageRole.ASSISTANT,
                         textContent = errorMsg,
                         processingStatus = MessageProcessingStatus.FAILED,
+                        notice =
+                            if (resolution == null) {
+                                ChatNotice(ChatNoticeKind.PROVIDER_NOT_CONFIGURED, listOf(providerName.displayName))
+                            } else {
+                                ChatNotice(ChatNoticeKind.PROVIDER_UNAVAILABLE, listOf(errorMsg))
+                            },
                     )
                     statusSink(LiveAgentStatus.Error(errorMsg))
                     return
@@ -325,6 +334,7 @@ class LiveAgentOrchestrator
                         role = MessageRole.ASSISTANT,
                         textContent = errorText,
                         processingStatus = MessageProcessingStatus.FAILED,
+                        notice = ChatNotice(ChatNoticeKind.LIVE_SESSION_ERROR, listOf(e.message ?: "")),
                     )
                 } catch (sendError: CancellationException) {
                     throw sendError
@@ -417,6 +427,7 @@ class LiveAgentOrchestrator
                         role = MessageRole.ASSISTANT,
                         textContent = errorText,
                         processingStatus = MessageProcessingStatus.FAILED,
+                        notice = ChatNotice(ChatNoticeKind.LIVE_SESSION_ERROR, listOf(event.message)),
                     )
                     statusSink(LiveAgentStatus.Error(errorText))
                 }
@@ -492,6 +503,7 @@ class LiveAgentOrchestrator
                     role = MessageRole.ASSISTANT,
                     textContent = "Launched $shortName (${toolCall.packageName})",
                     processingStatus = MessageProcessingStatus.PROCESSED,
+                    notice = ChatNotice(ChatNoticeKind.ACTION_LAUNCHED, listOf(shortName, toolCall.packageName)),
                 )
                 return ToolOutput(
                     functionId = toolCall.functionId,
@@ -507,6 +519,7 @@ class LiveAgentOrchestrator
                 role = MessageRole.ASSISTANT,
                 textContent = "Failed to launch $shortName (${toolCall.packageName}): $reason",
                 processingStatus = MessageProcessingStatus.FAILED,
+                notice = ChatNotice(ChatNoticeKind.ACTION_LAUNCH_FAILED, listOf(shortName, toolCall.packageName, reason)),
             )
             return ToolResultEnvelope.output(
                 functionId = toolCall.functionId,

@@ -48,6 +48,7 @@ import com.example.appfunctions.agent.data.db.MIGRATION_4_5
 import com.example.appfunctions.agent.data.db.MIGRATION_5_6
 import com.example.appfunctions.agent.data.db.MIGRATION_6_7
 import com.example.appfunctions.agent.data.db.MIGRATION_7_8
+import com.example.appfunctions.agent.data.db.MIGRATION_8_9
 import com.example.appfunctions.agent.data.db.dao.ChatDao
 import com.example.appfunctions.agent.data.db.dao.ConversationDao
 import com.example.appfunctions.agent.data.db.dao.ToolExecutionDao
@@ -191,7 +192,7 @@ abstract class DataModule {
                 AppDatabase::class.java,
                 "app_database",
             )
-                .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+                .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
                 .fallbackToDestructiveMigration()
                 .build()
         }

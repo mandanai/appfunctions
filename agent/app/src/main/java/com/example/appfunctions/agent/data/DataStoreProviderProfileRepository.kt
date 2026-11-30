@@ -26,6 +26,7 @@ import com.example.appfunctions.agent.llm.configuration.CredentialRepository
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.configuration.ProviderProfileJson
 import com.example.appfunctions.agent.llm.configuration.ProviderProfileRepository
+import com.example.appfunctions.agent.llm.configuration.secretHeaderRef
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
@@ -105,6 +106,7 @@ class DataStoreProviderProfileRepository
         override suspend fun delete(id: String): Boolean {
             legacyMigration.migrateIfNeeded()
             var deleted = false
+            var headerRefs = emptyList<CredentialRef>()
             dataStore.edit { preferences ->
                 val all = preferences.profileList()
                 val target = all.find { it.id == id }
@@ -113,9 +115,13 @@ class DataStoreProviderProfileRepository
                 if (preferences[ProviderProfileKeys.ACTIVE_PROFILE_ID] == id) {
                     preferences[ProviderProfileKeys.ACTIVE_PROFILE_ID] = ProviderProfile.DEFAULT_GEMINI_ID
                 }
+                headerRefs = target.secretHeaderNames.map(target::secretHeaderRef)
                 deleted = true
             }
-            if (deleted) credentials.delete(CredentialRef(id))
+            if (deleted) {
+                credentials.delete(CredentialRef(id))
+                headerRefs.forEach { credentials.delete(it) }
+            }
             return deleted
         }
 

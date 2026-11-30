@@ -52,6 +52,21 @@ data class MessageEntity(
     val attachments: List<MessageAttachment> = emptyList(),
     /** An ID that matches a confirmation of the agent's in this process; null for any other message. */
     val confirmationId: String? = null,
+    /**
+     * Set when the agent wrote this message itself rather than the model: which notice it is, so the chat
+     * can show it in the person's language. [textContent] still holds an English version for older readers.
+     */
+    val noticeKind: String? = null,
+    /** The details of the notice, as a JSON array of strings. */
+    val noticeArgs: String? = null,
+    /** How long the agent's turn took, excluding time spent waiting for approval; set on the last message of a turn. */
+    val durationMillis: Long? = null,
+    /** Tokens the turn's requests used, when the provider reported them; set on the last message of a turn. */
+    val promptTokens: Int? = null,
+    val completionTokens: Int? = null,
+    val totalTokens: Int? = null,
+    /** How a confirmation ended, so it still reads correctly after the app restarts; null while it waits. */
+    val confirmationDecision: String? = null,
 )
 
 @Serializable

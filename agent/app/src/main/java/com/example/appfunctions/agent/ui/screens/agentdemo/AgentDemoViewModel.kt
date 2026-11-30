@@ -34,6 +34,7 @@ import com.example.appfunctions.agent.domain.appfunction.GetAppFunctionsUseCase
 import com.example.appfunctions.agent.domain.appfunction.GetInstalledAppsUseCase
 import com.example.appfunctions.agent.domain.chat.GetChatHistoryUseCase
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
+import com.example.appfunctions.agent.domain.chat.ObserveToolCallsUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
 import com.example.appfunctions.agent.domain.execution.ConfirmationState
 import com.example.appfunctions.agent.domain.execution.ObserveConfirmationsUseCase
@@ -57,7 +58,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
@@ -84,6 +89,7 @@ class AgentDemoViewModel
         private val getAppFunctionsUseCase: GetAppFunctionsUseCase,
         private val observeConfirmationsUseCase: ObserveConfirmationsUseCase,
         private val resolveConfirmationUseCase: ResolveConfirmationUseCase,
+        private val observeToolCallsUseCase: ObserveToolCallsUseCase,
     ) : ViewModel() {
         private val _uiState = MutableStateFlow<AgentUiState>(AgentUiState.Loading)
         val uiState: StateFlow<AgentUiState> = _uiState.asStateFlow()
@@ -146,6 +152,19 @@ class AgentDemoViewModel
             }
 
             viewModelScope.launch {
+                _uiState
+                    .map { (it as? AgentUiState.Loaded)?.currentThread?.threadId }
+                    .distinctUntilChanged()
+                    .flatMapLatest { threadId -> threadId?.let(agentOrchestrator::statusOf) ?: flowOf(AgentStatus.Idle) }
+                    .collect { status ->
+                        val currentState = _uiState.value
+                        if (currentState is AgentUiState.Loaded && currentState.status != status) {
+                            _uiState.value = currentState.copy(status = status)
+                        }
+                    }
+            }
+
+            viewModelScope.launch {
                 observeConfirmationsUseCase().collect { confirmations ->
                     val currentState = _uiState.value
                     if (currentState is AgentUiState.Loaded) {
@@ -169,10 +188,9 @@ class AgentDemoViewModel
                     combine(
                         manageThreadsUseCase.getThreads(),
                         profiles.activeProviderType,
-                        agentOrchestrator.status,
                         liveAgentOrchestrator.activeSession,
-                    ) { threads, provider, status, activeLiveSession ->
-                        AgentStatusSnapshot(threads, provider, status, activeLiveSession)
+                    ) { threads, provider, activeLiveSession ->
+                        AgentStatusSnapshot(threads, provider, activeLiveSession)
                     },
                     savedStateHandle.getStateFlow<String?>(MainActivity.ARG_THREAD_ID, null),
                     installedApps,
@@ -188,7 +206,6 @@ class AgentDemoViewModel
                     ThreadConfig(
                         threads = snapshot.threads,
                         provider = snapshot.provider,
-                        status = snapshot.status,
                         activeLiveSession = snapshot.activeLiveSession,
                         targetThreadId = targetThreadId,
                         installedApps = apps,
@@ -219,6 +236,7 @@ class AgentDemoViewModel
                                 activeLiveSession.threadId != currentThread?.threadId
 
                         val currentLoadedState = _uiState.value as? AgentUiState.Loaded
+                        val isSameThread = currentThread != null && currentThread.threadId == previousThreadId
                         val isCurrentThreadLive =
                             currentThread != null &&
                                 currentThread.llmModel ==
@@ -229,13 +247,10 @@ class AgentDemoViewModel
                             AgentUiState.Loaded(
                                 currentThread = currentThread,
                                 isCurrentThreadLive = isCurrentThreadLive,
-                                messages =
-                                    if (currentThread != null && currentThread.threadId == previousThreadId) {
-                                        currentLoadedState?.messages ?: emptyList()
-                                    } else {
-                                        emptyList()
-                                    },
-                                status = config.status,
+                                messages = if (isSameThread) currentLoadedState?.messages ?: emptyList() else emptyList(),
+                                toolCalls = if (isSameThread) currentLoadedState?.toolCalls ?: emptyList() else emptyList(),
+                                timeline = if (isSameThread) currentLoadedState?.timeline ?: emptyList() else emptyList(),
+                                status = if (isSameThread) currentLoadedState?.status ?: AgentStatus.Idle else AgentStatus.Idle,
                                 liveStatus = liveStatusForCurrentThread,
                                 isAnotherThreadLiveBusy = isAnotherThreadLiveBusy,
                                 liveSetupPrompt = config.liveSetupPrompt,
@@ -261,7 +276,22 @@ class AgentDemoViewModel
                                             val currentState = _uiState.value
                                             if (currentState is AgentUiState.Loaded) {
                                                 _uiState.value =
-                                                    currentState.copy(messages = messages)
+                                                    currentState.copy(
+                                                        messages = messages,
+                                                        timeline = buildTimeline(messages, currentState.toolCalls),
+                                                    )
+                                            }
+                                        }
+                                    }
+                                    launch {
+                                        observeToolCallsUseCase(currentThread.threadId).collect { toolCalls ->
+                                            val currentState = _uiState.value
+                                            if (currentState is AgentUiState.Loaded) {
+                                                _uiState.value =
+                                                    currentState.copy(
+                                                        toolCalls = toolCalls,
+                                                        timeline = buildTimeline(currentState.messages, toolCalls),
+                                                    )
                                             }
                                         }
                                     }
@@ -455,14 +485,12 @@ class AgentDemoViewModel
 private data class AgentStatusSnapshot(
     val threads: List<ThreadEntity>,
     val provider: LlmProviderName,
-    val status: AgentStatus,
     val activeLiveSession: ActiveLiveSession?,
 )
 
 private data class ThreadConfig(
     val threads: List<ThreadEntity>,
     val provider: LlmProviderName,
-    val status: AgentStatus,
     val activeLiveSession: ActiveLiveSession?,
     val targetThreadId: String?,
     val installedApps: List<AppInfo>,

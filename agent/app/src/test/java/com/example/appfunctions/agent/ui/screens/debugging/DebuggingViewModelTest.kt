@@ -25,6 +25,7 @@ import androidx.appfunctions.AppFunctionName
 import androidx.appfunctions.AppFunctionState
 import androidx.appfunctions.metadata.AppFunctionMetadata
 import androidx.appfunctions.metadata.AppFunctionPackageMetadata
+import androidx.lifecycle.SavedStateHandle
 import androidx.test.core.app.ApplicationProvider
 import com.example.appfunctions.agent.R
 import com.example.appfunctions.agent.data.SettingsRepository
@@ -106,6 +107,72 @@ class DebuggingViewModelTest {
     fun tearDown() {
         Dispatchers.resetMain()
     }
+
+    @Test
+    fun `a function named in the arguments is selected and opened once its app has loaded`() =
+        runTest {
+            val mockMetadata =
+                mockk<AppFunctionMetadata>(relaxed = true) {
+                    every { name } returns AppFunctionName("com.example.app", "AppFunctions#send")
+                    every { id } returns "AppFunctions#send"
+                }
+            val mockPackageMetadata = mockk<AppFunctionPackageMetadata>()
+            every { mockPackageMetadata.packageName } returns "com.example.app"
+            val app = AppInfo("com.example.app", "App", null)
+            every { mockGetAppFunctionsUseCase(GetAppFunctionsParams(includeInternalTools = false)) } returns
+                flowOf(mapOf(mockPackageMetadata to listOf(mockMetadata)))
+            every { mockGetInstalledAppsUseCase() } returns listOf(app)
+            val arguments =
+                SavedStateHandle(
+                    mapOf(DebuggingViewModel.ARG_PACKAGE to "com.example.app", DebuggingViewModel.ARG_FUNCTION to "AppFunctions#send"),
+                )
+
+            viewModel =
+                DebuggingViewModel(
+                    mockGetAppFunctionsUseCase,
+                    mockGetAppFunctionStatesUseCase,
+                    mockConvertInputToAppFunctionDataUseCase,
+                    mockExecuteAppFunctionUseCase,
+                    mockGetInstalledAppsUseCase,
+                    mockTroubleshootAppUseCase,
+                    mockLaunchPendingIntentUseCase,
+                    mockSettingsRepository,
+                    context,
+                    arguments,
+                )
+            advanceUntilIdle()
+
+            val state = viewModel.uiState.value
+            assertEquals(app, state.selectedApp)
+            val found = state.searchAppResultState as SearchAppResultState.FunctionsFoundState
+            assertEquals(setOf("AppFunctions#send"), found.expandedFunctions)
+        }
+
+    @Test
+    fun `without arguments no app is selected on its own`() =
+        runTest {
+            val mockPackageMetadata = mockk<AppFunctionPackageMetadata>()
+            every { mockPackageMetadata.packageName } returns "com.example.app"
+            every { mockGetAppFunctionsUseCase(GetAppFunctionsParams(includeInternalTools = false)) } returns
+                flowOf(mapOf(mockPackageMetadata to emptyList()))
+            every { mockGetInstalledAppsUseCase() } returns listOf(AppInfo("com.example.app", "App", null))
+
+            viewModel =
+                DebuggingViewModel(
+                    mockGetAppFunctionsUseCase,
+                    mockGetAppFunctionStatesUseCase,
+                    mockConvertInputToAppFunctionDataUseCase,
+                    mockExecuteAppFunctionUseCase,
+                    mockGetInstalledAppsUseCase,
+                    mockTroubleshootAppUseCase,
+                    mockLaunchPendingIntentUseCase,
+                    mockSettingsRepository,
+                    context,
+                )
+            advanceUntilIdle()
+
+            assertEquals(null, viewModel.uiState.value.selectedApp)
+        }
 
     @Test
     fun `initial state loads apps`() =

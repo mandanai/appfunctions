@@ -90,6 +90,8 @@ private fun ProfileProblem.describe(): String =
         is ProfileProblem.InvalidHeaderName -> "'$name' is not a valid header name"
         is ProfileProblem.ReservedHeaderName -> "the header '$name' is reserved"
         is ProfileProblem.InvalidHeaderValue -> "the value for header '$name' contains invalid characters"
+        is ProfileProblem.HeaderDefinedTwice -> "the header '$name' is defined more than once"
+        is ProfileProblem.MissingSecretHeader -> "the secret header '$name' has no stored value"
         is ProfileProblem.ReservedBodyKey -> "the body field '$key' is set by the app"
     }
 
@@ -131,20 +133,24 @@ class DefaultProviderResolver
         override suspend fun resolve(profile: ProviderProfile): ProviderResolution {
             val secret = secretFor(profile)
             val effective = ProviderProfileUpgrade.apply(profile, hasCredential = secret != null, policy = transportPolicy)
+            val headerSecrets = headerSecretsFor(effective)
+            val missingHeaders = secretHeaderNamesFor(effective).filterNot { it in headerSecrets }
             val problems =
                 (
                     ProviderProfileValidator.validate(
                         effective,
                         hasCredential = secret != null,
                         policy = transportPolicy,
+                        missingSecretHeaders = missingHeaders,
                     ) as? ProfileValidation.Invalid
                 )?.problems
-            val otherProblems = problems.orEmpty().filterNot { it == ProfileProblem.MissingCredential }
+            val otherProblems =
+                problems.orEmpty().filterNot { it == ProfileProblem.MissingCredential || it is ProfileProblem.MissingSecretHeader }
             return when {
                 otherProblems.isNotEmpty() -> ProviderResolution.Invalid(effective.displayName, otherProblems)
-                secret == null && (problems != null || effective.credentialRef != null) ->
+                (secret == null && (problems != null || effective.credentialRef != null)) || missingHeaders.isNotEmpty() ->
                     ProviderResolution.CredentialMissing(effective.displayName, profileDeleted = profiles.get(effective.id) == null)
-                else -> ProviderResolution.Ready(configurationFor(effective, secret))
+                else -> ProviderResolution.Ready(configurationFor(effective, secret, headerSecrets))
             }
         }
 
@@ -185,9 +191,19 @@ class DefaultProviderResolver
             return credentials.get(profile.effectiveCredentialRef) ?: baked
         }
 
+        private fun secretHeaderNamesFor(profile: ProviderProfile): Set<String> =
+            if (profile.providerType == LlmProviderName.OPENAI_COMPATIBLE) profile.secretHeaderNames else emptySet()
+
+        /** The stored value of each secret header the profile names; a header with no readable value is left out. */
+        private suspend fun headerSecretsFor(profile: ProviderProfile): Map<String, Secret> =
+            secretHeaderNamesFor(profile).mapNotNull { name ->
+                credentials.get(profile.secretHeaderRef(name))?.let { name to it }
+            }.toMap()
+
         private fun configurationFor(
             profile: ProviderProfile,
             secret: Secret?,
+            headerSecrets: Map<String, Secret>,
         ): ProviderConfiguration =
             when (profile.providerType) {
                 LlmProviderName.GEMINI -> ProviderConfiguration.Gemini(profile, requireNotNull(secret))
@@ -197,7 +213,7 @@ class DefaultProviderResolver
                             profile.baseUrl.orEmpty(),
                             allowCleartext = transportPolicy.cleartextAvailable && profile.allowCleartextHttp,
                         ) as BaseUrlValidator.Result.Valid
-                    ProviderConfiguration.OpenAiCompatible(profile, url.normalizedUrl, secret)
+                    ProviderConfiguration.OpenAiCompatible(profile, url.normalizedUrl, secret, headerSecrets)
                 }
             }
     }

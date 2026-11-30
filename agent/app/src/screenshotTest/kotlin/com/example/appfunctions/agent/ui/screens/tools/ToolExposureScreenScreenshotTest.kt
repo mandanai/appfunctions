@@ -20,6 +20,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import com.android.tools.screenshot.PreviewTest
 import com.example.appfunctions.agent.domain.tools.ClassificationSource
 import com.example.appfunctions.agent.domain.tools.ExclusionReason
+import com.example.appfunctions.agent.domain.tools.FunctionFilter
 import com.example.appfunctions.agent.domain.tools.InspectedApp
 import com.example.appfunctions.agent.domain.tools.InspectedFunction
 import com.example.appfunctions.agent.domain.tools.InspectedProfile
@@ -33,6 +34,7 @@ import com.example.appfunctions.agent.domain.tools.ToolInspection
 import com.example.appfunctions.agent.domain.tools.ToolPolicy
 import com.example.appfunctions.agent.domain.tools.ToolRef
 import com.example.appfunctions.agent.domain.tools.ToolUsage
+import com.example.appfunctions.agent.domain.tools.filterBy
 
 private const val SEND_JSON = """{
   "name": "com_example_chatapp_BaseChatAppFunctionService_sendMessage",
@@ -200,4 +202,43 @@ fun ToolExposureOverBudgetScreenshotPreview() {
 @Composable
 fun ToolExposureEmptyScreenshotPreview() {
     Screen(inspection(apps = emptyList()).copy(isLoaded = true, refreshedAtMillis = 0))
+}
+
+private val sendThai =
+    InspectedFunction(
+        ref = ToolRef("com.example.chatapp", "com.example.chatapp.BaseChatAppFunctionService#sendThai"),
+        description = "ส่งข้อความถึงผู้ติดต่อหรือกลุ่ม",
+        availability = ToolAvailability.Exposed,
+        isHidden = false,
+        alias = "com_example_chatapp_sendThai",
+        sizeChars = 300,
+        policy = ToolPolicy(RiskCategory.STATE_CHANGING),
+        askedByRule = false,
+    )
+
+/** Screenshot test for the search field and filters, with a Thai query matching a Thai description. */
+@PreviewTest
+@Preview(showBackground = true, heightDp = 1100)
+@Composable
+fun ToolExposureSearchScreenshotPreview() {
+    val inspection = inspection(apps = listOf(chatApp.copy(functions = listOf(send, search, sendThai)), notesApp))
+    ToolExposureScreenContent(
+        uiState =
+            ToolExposureUiState(
+                inspection = inspection,
+                query = "ข้อความ",
+                filter = FunctionFilter.OFFERED,
+                visibleApps = inspection.apps.filterBy("ข้อความ", FunctionFilter.OFFERED),
+            ),
+        onBack = {},
+        onAllowlistOnlyChange = {},
+        onPackageAllowedChange = { _, _ -> },
+        onFunctionOfferedChange = { _, _ -> },
+        onPolicyChange = { _, _ -> },
+        onPolicyClear = {},
+        onProfileSelected = {},
+        onToggleExpanded = {},
+        onRefresh = {},
+        formatTime = { "12:00:00" },
+    )
 }

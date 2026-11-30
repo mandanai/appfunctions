@@ -40,6 +40,24 @@ interface ChatDao {
         status: MessageProcessingStatus,
     )
 
+    @Query(
+        "UPDATE messages SET durationMillis = :durationMillis, promptTokens = :promptTokens, " +
+            "completionTokens = :completionTokens, totalTokens = :totalTokens WHERE messageId = :messageId",
+    )
+    suspend fun updateMessageStats(
+        messageId: String,
+        durationMillis: Long?,
+        promptTokens: Int?,
+        completionTokens: Int?,
+        totalTokens: Int?,
+    )
+
+    @Query("UPDATE messages SET confirmationDecision = :decision WHERE confirmationId = :confirmationId")
+    suspend fun updateConfirmationDecision(
+        confirmationId: String,
+        decision: String,
+    )
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertThread(thread: ThreadEntity)
 

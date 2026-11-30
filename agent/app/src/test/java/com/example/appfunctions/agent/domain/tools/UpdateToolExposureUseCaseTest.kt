@@ -64,4 +64,46 @@ class UpdateToolExposureUseCaseTest {
                 settings.toolPolicies.first().overrides.getValue(send),
             )
         }
+
+    private val notes = ToolRef("com.notes", "create")
+
+    @Test
+    fun block_hidesTheFunctionAndLeavesItsPolicyAlone() =
+        runTest {
+            useCase.setExecutionMode(notes, ExecutionMode.BLOCK, ToolPolicy(RiskCategory.STATE_CHANGING))
+
+            assertEquals(setOf(notes), settings.toolExposure.first().hiddenFunctions)
+            assertEquals(emptyMap<ToolRef, ToolPolicy>(), settings.toolPolicies.first().overrides)
+        }
+
+    @Test
+    fun ask_offersTheFunctionAndMarksItAsAskedAbout() =
+        runTest {
+            useCase.setFunctionHidden(notes, true)
+
+            useCase.setExecutionMode(notes, ExecutionMode.ASK, ToolPolicy(RiskCategory.READ_ONLY))
+
+            assertEquals(emptySet<ToolRef>(), settings.toolExposure.first().hiddenFunctions)
+            assertEquals(true, settings.toolPolicies.first().overrides.getValue(notes).requiresConfirmation)
+            assertEquals(RiskCategory.READ_ONLY, settings.toolPolicies.first().overrides.getValue(notes).risk)
+        }
+
+    @Test
+    fun allow_offersTheFunctionAndLiftsOnlyItsOwnConfirmationFlag() =
+        runTest {
+            useCase.setFunctionHidden(notes, true)
+
+            useCase.setExecutionMode(notes, ExecutionMode.ALLOW, ToolPolicy(RiskCategory.READ_ONLY, requiresConfirmation = true))
+
+            assertEquals(emptySet<ToolRef>(), settings.toolExposure.first().hiddenFunctions)
+            assertEquals(false, settings.toolPolicies.first().overrides.getValue(notes).requiresConfirmation)
+        }
+
+    @Test
+    fun allow_writesNoOverrideWhenTheFunctionDidNotAskOnItsOwn() =
+        runTest {
+            useCase.setExecutionMode(notes, ExecutionMode.ALLOW, ToolPolicy(RiskCategory.READ_ONLY))
+
+            assertEquals(emptyMap<ToolRef, ToolPolicy>(), settings.toolPolicies.first().overrides)
+        }
 }

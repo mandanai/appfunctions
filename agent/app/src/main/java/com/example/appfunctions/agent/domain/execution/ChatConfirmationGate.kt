@@ -18,8 +18,14 @@ package com.example.appfunctions.agent.domain.execution
 import com.example.appfunctions.agent.data.ConfirmationRepository
 import com.example.appfunctions.agent.data.db.entities.MessageProcessingStatus
 import com.example.appfunctions.agent.data.db.entities.MessageRole
+import com.example.appfunctions.agent.domain.chat.ChatNotice
+import com.example.appfunctions.agent.domain.chat.ChatNoticeKind
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
+import com.example.appfunctions.agent.domain.chat.UpdateMessageUseCase
 import com.example.appfunctions.agent.domain.toShortFunctionName
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import javax.inject.Inject
@@ -33,6 +39,7 @@ class ChatConfirmationGate
     constructor(
         private val sendMessageUseCase: SendMessageUseCase,
         private val confirmations: ConfirmationRepository,
+        private val updateMessageUseCase: UpdateMessageUseCase,
     ) : ConfirmationGate {
         override suspend fun request(request: ConfirmationRequest): ConfirmationDecision {
             val confirmationId = UUID.randomUUID().toString()
@@ -42,9 +49,32 @@ class ChatConfirmationGate
                 textContent = describe(request),
                 processingStatus = MessageProcessingStatus.PROCESSED,
                 confirmationId = confirmationId,
+                notice = notice(request),
             )
-            return withTimeoutOrNull(request.timeoutMillis) { confirmations.await(confirmationId, request) }
-                ?: ConfirmationDecision.EXPIRED.also { confirmations.expire(confirmationId) }
+            val decision =
+                try {
+                    withTimeoutOrNull(request.timeoutMillis) { confirmations.await(confirmationId, request) }
+                        ?: ConfirmationDecision.EXPIRED.also { confirmations.expire(confirmationId) }
+                } catch (e: CancellationException) {
+                    // The turn was stopped while the question waited, so it can never be answered.
+                    withContext(
+                        NonCancellable,
+                    ) { updateMessageUseCase.recordConfirmationDecision(confirmationId, ConfirmationDecision.EXPIRED) }
+                    throw e
+                }
+            withContext(NonCancellable) { updateMessageUseCase.recordConfirmationDecision(confirmationId, decision) }
+            return decision
+        }
+
+        private fun notice(request: ConfirmationRequest): ChatNotice {
+            val args = listOf(request.ref.functionId.toShortFunctionName(), request.ref.packageName)
+            return ChatNotice(
+                when (request.reason) {
+                    ConfirmationReason.POLICY -> ChatNoticeKind.CONFIRMATION_POLICY
+                    ConfirmationReason.PREVIOUS_OUTCOME_UNKNOWN -> ChatNoticeKind.CONFIRMATION_REPEAT
+                },
+                args,
+            )
         }
 
         private fun describe(request: ConfirmationRequest): String {

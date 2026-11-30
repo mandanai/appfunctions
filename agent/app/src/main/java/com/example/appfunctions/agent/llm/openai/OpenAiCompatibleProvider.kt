@@ -38,6 +38,7 @@ import com.example.appfunctions.agent.llm.core.LlmResponse
 import com.example.appfunctions.agent.llm.core.LlmStreamEvent
 import com.example.appfunctions.agent.llm.core.ModelDiscoveryResult
 import com.example.appfunctions.agent.llm.core.ModelInfo
+import com.example.appfunctions.agent.llm.core.ModelProbeResult
 import com.example.appfunctions.agent.llm.core.NetworkFailureKind
 import com.example.appfunctions.agent.llm.core.OutputLimit
 import com.example.appfunctions.agent.llm.core.ProviderCapabilities
@@ -282,6 +283,15 @@ class OpenAiCompatibleProvider(
         }
     }
 
+    override suspend fun probeModels(): ModelProbeResult =
+        when (val models = fetchModels()) {
+            is ModelsFetch.Failure -> ModelProbeResult.Failure(models.error)
+            is ModelsFetch.Listed -> ModelProbeResult.Listed(models.ids)
+            ModelsFetch.NotAvailable -> ModelProbeResult.NotListed
+        }
+
+    override suspend fun probe(request: LlmRequest): LlmResponse = chat(request, RetryPolicy.NONE)
+
     override suspend fun listModels(): ModelDiscoveryResult =
         when (val models = fetchModels()) {
             is ModelsFetch.Failure -> ModelDiscoveryResult.Failure(models.error)
@@ -449,6 +459,16 @@ class OpenAiCompatibleProvider(
                     !ProviderProfileValidator.isTransportHeader(name)
             if (sendable) header(name, value) else Log.w(TAG, "Not sending custom header '${name.take(MAX_LOGGED_HEADER_NAME)}'")
         }
+        val credentialName = ProviderProfileValidator.credentialHeaderName(profile.authHeader)
+        configuration.secretHeaders.forEach { (name, secret) ->
+            val value = secret.reveal()
+            val sendable =
+                ProviderProfileValidator.isValidHeaderName(name) &&
+                    ProviderProfileValidator.isValidHeaderValue(value) &&
+                    !name.equals(credentialName, ignoreCase = true) &&
+                    !ProviderProfileValidator.isTransportHeader(name)
+            if (sendable) header(name, value) else Log.w(TAG, "Not sending secret header '${name.take(MAX_LOGGED_HEADER_NAME)}'")
+        }
         val key = configuration.apiKey?.reveal() ?: return
         when (val auth = profile.authHeader) {
             AuthHeader.Bearer -> header(HttpHeaders.Authorization, "Bearer $key")
@@ -614,12 +634,14 @@ class OpenAiCompatibleProvider(
     private fun Reply.toError(): LlmError {
         val hint = if (status == HTTP_NOT_FOUND) " (check the base URL and the model name)" else ""
         val statusText = HttpStatusCode.fromValue(status)
-        return llmErrorForStatus(
-            status,
-            "OpenAI-compatible API error: $statusText - ${errorDetail(text, JSON)}$hint",
-            retryAfterHeader,
-            locationHeader,
-        )
+        val error =
+            llmErrorForStatus(
+                status,
+                "OpenAI-compatible API error: $statusText - ${errorDetail(text, JSON)}$hint",
+                retryAfterHeader,
+                locationHeader,
+            )
+        return if (error is LlmError.RateLimited) error.copy(quotaExhausted = isQuotaExhausted(text)) else error
     }
 
     private companion object {

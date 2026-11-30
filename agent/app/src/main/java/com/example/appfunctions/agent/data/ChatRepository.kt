@@ -35,6 +35,21 @@ interface ChatRepository {
         status: MessageProcessingStatus,
     )
 
+    /** Records what a turn cost, on the last message it wrote. */
+    suspend fun updateMessageStats(
+        messageId: String,
+        durationMillis: Long?,
+        promptTokens: Int?,
+        completionTokens: Int?,
+        totalTokens: Int?,
+    )
+
+    /** Records how the confirmation [confirmationId] ended, so the chat shows it correctly in a later process. */
+    suspend fun updateConfirmationDecision(
+        confirmationId: String,
+        decision: String,
+    )
+
     /** Creates a new thread. */
     suspend fun createThread(thread: ThreadEntity)
 

@@ -46,6 +46,7 @@ import com.example.appfunctions.agent.llm.core.LlmStreamEvent
 import com.example.appfunctions.agent.llm.core.ModelDiscoveryResult
 import com.example.appfunctions.agent.llm.core.ProviderOrigin
 import com.example.appfunctions.agent.llm.core.Support
+import com.example.appfunctions.agent.llm.core.TokenUsage
 import com.example.appfunctions.agent.llm.core.ToolResult
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -174,6 +175,43 @@ class GeminiChatProviderTest {
             val response = provider().chat(request(listOf(UserMessage("hi")))) as LlmResponse.Success
 
             assertEquals(ProviderProfile.DEFAULT_GEMINI_ID, response.turn.origin?.profileId)
+        }
+
+    @Test
+    fun `token usage in the response is passed on, whatever the field is called`() =
+        runTest {
+            val spellings =
+                listOf(
+                    """{"total_input_tokens":11,"total_output_tokens":4,"total_tokens":15}""",
+                    """{"prompt_token_count":11,"candidates_token_count":4,"total_token_count":15}""",
+                    """{"promptTokenCount":11,"candidatesTokenCount":4,"totalTokenCount":15}""",
+                )
+            spellings.forEach { usage ->
+                val body = """{"id":"i1","usage":$usage,"steps":[{"type":"model_output","content":[{"type":"text","text":"Hi"}]}]}"""
+
+                val response = provider { json(body) }.chat(request(listOf(ConversationItem.UserMessage("hi"))))
+
+                assertEquals(TokenUsage(11, 4, 15), (response as LlmResponse.Success).usage)
+            }
+        }
+
+    @Test
+    fun `a response without usage reports none rather than zeros`() =
+        runTest {
+            val response = provider().chat(request(listOf(ConversationItem.UserMessage("hi"))))
+
+            assertEquals(null, (response as LlmResponse.Success).usage)
+        }
+
+    @Test
+    fun `partial usage keeps only what was reported`() =
+        runTest {
+            val body =
+                """{"id":"i1","usage":{"total_tokens":9},"steps":[{"type":"model_output","content":[{"type":"text","text":"Hi"}]}]}"""
+
+            val response = provider { json(body) }.chat(request(listOf(ConversationItem.UserMessage("hi"))))
+
+            assertEquals(TokenUsage(null, null, 9), (response as LlmResponse.Success).usage)
         }
 
     @Test

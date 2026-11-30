@@ -19,8 +19,11 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.appfunctions.agent.data.LlmProviderName
-import com.example.appfunctions.agent.domain.providers.ConnectionTestOutcome
+import com.example.appfunctions.agent.domain.providers.DiagnosticScope
+import com.example.appfunctions.agent.domain.providers.DiagnosticsOutcome
 import com.example.appfunctions.agent.domain.providers.ManageProviderProfilesUseCase
+import com.example.appfunctions.agent.domain.providers.ModelListOutcome
+import com.example.appfunctions.agent.domain.providers.RunConnectionDiagnosticsUseCase
 import com.example.appfunctions.agent.domain.providers.ValidateProviderProfileUseCase
 import com.example.appfunctions.agent.llm.configuration.ProfileProblem
 import com.example.appfunctions.agent.llm.configuration.ProfileValidation
@@ -48,6 +51,7 @@ class ProviderEditorViewModel
         savedStateHandle: SavedStateHandle,
         private val manageProfiles: ManageProviderProfilesUseCase,
         private val validateProfile: ValidateProviderProfileUseCase,
+        private val diagnostics: RunConnectionDiagnosticsUseCase,
     ) : ViewModel() {
         private val profileId: String? = savedStateHandle[ARG_PROFILE_ID]
         private val newType: LlmProviderName? =
@@ -59,6 +63,7 @@ class ProviderEditorViewModel
         private var base: ProviderProfile? = null
         private var validationJob: Job? = null
         private var testJob: Job? = null
+        private var modelsJob: Job? = null
 
         init {
             viewModelScope.launch { load() }
@@ -84,7 +89,7 @@ class ProviderEditorViewModel
                     isBuiltIn = profile.isBuiltIn,
                     cleartextAvailable = manageProfiles.cleartextAvailable,
                     providerType = profile.providerType,
-                    form = profile.toForm(),
+                    form = profile.toForm(manageProfiles.storedSecretHeaders(profile)),
                     credential = CredentialUiState(state = manageProfiles.credentialState(profile)),
                 )
             }
@@ -93,12 +98,32 @@ class ProviderEditorViewModel
 
         fun onFormChange(form: ProviderForm) {
             discardConnectionTest()
-            _uiState.update { it.copy(form = form) }
+            if (form.serverIdentity() != _uiState.value.form.serverIdentity()) discardModelList()
+            val rowKeys = form.headers.map { it.key }.toSet()
+            _uiState.update { it.copy(form = form, revealedHeaders = it.revealedHeaders.intersect(rowKeys)) }
             revalidate()
+        }
+
+        fun onToggleRevealApiKey() {
+            _uiState.update { it.copy(revealApiKey = !it.revealApiKey) }
+        }
+
+        fun onToggleRevealHeader(key: Long) {
+            _uiState.update {
+                it.copy(
+                    revealedHeaders = if (key in it.revealedHeaders) it.revealedHeaders - key else it.revealedHeaders + key,
+                )
+            }
+        }
+
+        /** Masks everything again; the screen calls this when it leaves the foreground. */
+        fun onHideSecrets() {
+            _uiState.update { it.copy(revealApiKey = false, revealedHeaders = emptySet()) }
         }
 
         fun onCredentialInput(input: String) {
             discardConnectionTest()
+            discardModelList()
             _uiState.update { it.copy(credential = it.credential.copy(input = input, clearOnSave = false)) }
             revalidate()
         }
@@ -109,12 +134,14 @@ class ProviderEditorViewModel
 
         fun onClearCredential() {
             discardConnectionTest()
+            discardModelList()
             _uiState.update { it.copy(credential = it.credential.copy(input = "", replacing = false, clearOnSave = true)) }
             revalidate()
         }
 
         fun onKeepCredential() {
             discardConnectionTest()
+            discardModelList()
             _uiState.update { it.copy(credential = it.credential.copy(input = "", replacing = false, clearOnSave = false)) }
             revalidate()
         }
@@ -133,13 +160,18 @@ class ProviderEditorViewModel
                     return@launch
                 }
                 withContext(NonCancellable) {
-                    manageProfiles.save(parsed.profile, newSecret = typedSecret(state), clearCredential = state.credential.clearOnSave)
+                    manageProfiles.save(
+                        parsed.profile,
+                        newSecret = typedSecret(state),
+                        clearCredential = state.credential.clearOnSave,
+                        headerSecrets = state.form.headerSecretEdits(),
+                    )
                 }
-                _uiState.update { it.copy(isSaving = false, exit = EditorExit.Back) }
+                _uiState.update { it.copy(isSaving = false, revealApiKey = false, revealedHeaders = emptySet(), exit = EditorExit.Back) }
             }
         }
 
-        fun testConnection() {
+        fun runDiagnostics(scope: DiagnosticScope) {
             val state = _uiState.value
             val parsed = base?.let { state.form.toProfile(it) } ?: return
             if (parsed.errors.isNotEmpty()) {
@@ -149,14 +181,36 @@ class ProviderEditorViewModel
             testJob?.cancel()
             testJob =
                 viewModelScope.launch {
-                    _uiState.update { it.copy(connectionTest = ConnectionTestUiState.Testing) }
+                    _uiState.update { it.copy(connectionTest = ConnectionTestUiState.Running(scope)) }
                     val result =
-                        when (val outcome = manageProfiles.testConnection(parsed.profile, typedSecret(state))) {
-                            is ConnectionTestOutcome.Success -> ConnectionTestUiState.Success(outcome.latencyMillis)
-                            is ConnectionTestOutcome.Invalid -> ConnectionTestUiState.Invalid
-                            is ConnectionTestOutcome.Failed -> ConnectionTestUiState.Failure(outcome.error.message)
+                        when (val outcome = diagnostics(parsed.profile, typedSecret(state), state.form.headerSecretEdits(), scope)) {
+                            is DiagnosticsOutcome.Completed -> ConnectionTestUiState.Done(outcome.report)
+                            is DiagnosticsOutcome.Invalid -> ConnectionTestUiState.Invalid
                         }
                     _uiState.update { it.copy(connectionTest = result) }
+                }
+        }
+
+        /** Asks the server for its models; only ever started by the person, since it makes a request. */
+        fun loadModels() {
+            val state = _uiState.value
+            val parsed = base?.let { state.form.toProfile(it) } ?: return
+            if (parsed.errors.isNotEmpty()) {
+                _uiState.update { it.copy(modelList = ModelListUiState.Invalid) }
+                return
+            }
+            modelsJob?.cancel()
+            modelsJob =
+                viewModelScope.launch {
+                    _uiState.update { it.copy(modelList = ModelListUiState.Loading) }
+                    val result =
+                        when (val outcome = manageProfiles.listModels(parsed.profile, typedSecret(state), state.form.headerSecretEdits())) {
+                            is ModelListOutcome.Loaded -> ModelListUiState.Loaded(outcome.models)
+                            ModelListOutcome.Unsupported -> ModelListUiState.Unsupported
+                            is ModelListOutcome.Invalid -> ModelListUiState.Invalid
+                            is ModelListOutcome.Failed -> ModelListUiState.Failed(outcome.error)
+                        }
+                    _uiState.update { it.copy(modelList = result) }
                 }
         }
 
@@ -185,6 +239,12 @@ class ProviderEditorViewModel
             _uiState.update { it.copy(connectionTest = ConnectionTestUiState.Idle) }
         }
 
+        /** A model list belongs to the server and credential it was asked of, so a change to either drops it. */
+        private fun discardModelList() {
+            modelsJob?.cancel()
+            _uiState.update { it.copy(modelList = ModelListUiState.Idle) }
+        }
+
         private fun typedSecret(state: ProviderEditorUiState): Secret? =
             state.credential.input.trim().takeIf { it.isNotEmpty() }?.let(::Secret)
 
@@ -197,8 +257,9 @@ class ProviderEditorViewModel
                     parsed.profile,
                     hasNewCredential = typedSecret(state) != null,
                     clearCredential = state.credential.clearOnSave,
+                    missingSecretHeaders = state.form.missingSecretHeaders(),
                 )
-            return (validation as? ProfileValidation.Invalid)?.problems.orEmpty()
+            return (validation as? ProfileValidation.Invalid)?.problems.orEmpty() + state.form.secretHeaderValueProblems()
         }
 
         /** Recomputes what is wrong with the form; the text itself is already in the state, so typing never waits on this. */

@@ -55,6 +55,28 @@ class MigrationTest {
         }
     }
 
+    @Test
+    fun migrate8To9_keepsMessagesAndAddsTheChatDetailColumns() {
+        helper.createDatabase(TEST_DB, 8).apply {
+            execSQL("INSERT INTO threads (threadId, createdAt, llmModel) VALUES ('t1', 1, '{}')")
+            execSQL(
+                "INSERT INTO messages (messageId, threadId, role, textContent, timestamp, processingStatus, attachments) " +
+                    "VALUES ('m1', 't1', 'ASSISTANT', 'Stopped.', 1, 'PROCESSED', '[]')",
+            )
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(TEST_DB, 9, true, MIGRATION_8_9)
+
+        db.query("SELECT textContent, noticeKind, durationMillis, confirmationDecision FROM messages WHERE messageId = 'm1'").use {
+            it.moveToFirst()
+            assertEquals("Stopped.", it.getString(0))
+            assertEquals(true, it.isNull(1))
+            assertEquals(true, it.isNull(2))
+            assertEquals(true, it.isNull(3))
+        }
+    }
+
     private companion object {
         const val TEST_DB = "migration-test"
     }

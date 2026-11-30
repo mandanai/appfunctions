@@ -54,10 +54,13 @@ import com.example.appfunctions.agent.domain.appfunction.GetAppFunctionsParams
 import com.example.appfunctions.agent.domain.appfunction.GetAppFunctionsUseCase
 import com.example.appfunctions.agent.domain.appfunction.LoadResultImagesUseCase
 import com.example.appfunctions.agent.domain.appfunction.ResolveRemoteFileToLocalUriUseCase
+import com.example.appfunctions.agent.domain.chat.ChatNotice
+import com.example.appfunctions.agent.domain.chat.ChatNoticeKind
 import com.example.appfunctions.agent.domain.chat.ManageConversationUseCase
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.chat.ObservePendingMessagesUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
+import com.example.appfunctions.agent.domain.chat.TurnStats
 import com.example.appfunctions.agent.domain.chat.UpdateMessageParams
 import com.example.appfunctions.agent.domain.chat.UpdateMessageUseCase
 import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
@@ -98,6 +101,7 @@ import com.example.appfunctions.agent.llm.core.NetworkFailureKind
 import com.example.appfunctions.agent.llm.core.ProviderOrigin
 import com.example.appfunctions.agent.llm.core.ReasoningEffort
 import com.example.appfunctions.agent.llm.core.Support
+import com.example.appfunctions.agent.llm.core.TokenUsage
 import com.example.appfunctions.agent.llm.core.ToolOutcome
 import com.example.appfunctions.agent.llm.core.ToolResult
 import com.example.appfunctions.agent.llm.gemini.GEMINI_INTERACTION_ID_KEY
@@ -112,6 +116,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -241,6 +246,8 @@ class AgentOrchestratorTest {
                         "Gemini has no stored credential. Add one in its settings, " +
                             "or pick another model for this conversation.",
                     processingStatus = MessageProcessingStatus.FAILED,
+                    notice = any(),
+                    stats = any(),
                 )
             }
         }
@@ -274,6 +281,8 @@ class AgentOrchestratorTest {
                     role = MessageRole.ASSISTANT,
                     textContent = errorMsg,
                     processingStatus = MessageProcessingStatus.FAILED,
+                    notice = any(),
+                    stats = any(),
                 )
             }
         }
@@ -428,6 +437,8 @@ class AgentOrchestratorTest {
                     role = MessageRole.ASSISTANT,
                     textContent = "Host not found",
                     processingStatus = MessageProcessingStatus.FAILED,
+                    notice = any(),
+                    stats = any(),
                 )
             }
             assertEquals(AgentStatus.Idle, agentOrchestrator.status.value)
@@ -466,6 +477,8 @@ class AgentOrchestratorTest {
                             ) && "createNote: succeeded" in it
                         },
                     processingStatus = MessageProcessingStatus.FAILED,
+                    notice = any(),
+                    stats = any(),
                 )
             }
         }
@@ -1155,6 +1168,8 @@ class AgentOrchestratorTest {
                     role = any(),
                     textContent = any(),
                     processingStatus = MessageProcessingStatus.FAILED,
+                    notice = any(),
+                    stats = any(),
                 )
             }
             coVerify {
@@ -1500,6 +1515,8 @@ class AgentOrchestratorTest {
                     role = MessageRole.ASSISTANT,
                     textContent = "Gemini is not configured. Check its settings.",
                     processingStatus = MessageProcessingStatus.FAILED,
+                    notice = match { it?.kind == ChatNoticeKind.PROVIDER_NOT_CONFIGURED },
+                    stats = any(),
                 )
             }
         }
@@ -1606,6 +1623,8 @@ class AgentOrchestratorTest {
                     role = MessageRole.ASSISTANT,
                     textContent = missingWorkCredential,
                     processingStatus = MessageProcessingStatus.FAILED,
+                    notice = any(),
+                    stats = any(),
                 )
             }
         }
@@ -1893,6 +1912,26 @@ class AgentOrchestratorTest {
         }
 
     @Test
+    fun `a call that ran is saved with how long running it took, and one that never ran has no duration`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1"), noteCall("c2", extra = mapOf("priority" to "high")))))
+            fake.enqueueResponse(textTurn("i2", "done"))
+            every { convertInputToAppFunctionDataUseCase(any(), any(), any()) } returns Result.success(AppFunctionData.EMPTY)
+            coEvery { executeAppFunctionUseCase(any(), any(), any()) } coAnswers {
+                nowMillis += 250
+                ExecuteAppFunctionResult.Data(AppFunctionData.EMPTY, """{"ok":true}""")
+            }
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            val results = allToolResults(threadId).single().associateBy { it.callId }
+            assertEquals(250L, results.getValue("c1").durationMillis)
+            assertEquals(ToolOutcome.REJECTED, results.getValue("c2").status)
+        }
+
+    @Test
     fun `identical side-effecting calls in one message run once`() =
         runTest {
             val fake = FakeLlmProvider()
@@ -1990,6 +2029,8 @@ class AgentOrchestratorTest {
                     role = MessageRole.ASSISTANT,
                     textContent = match { it.startsWith("Stopped because the turn took longer") && "- createNote: succeeded" in it },
                     processingStatus = MessageProcessingStatus.FAILED,
+                    notice = match { it?.kind == ChatNoticeKind.TURN_TIME_LIMIT },
+                    stats = any(),
                 )
             }
         }
@@ -2012,6 +2053,8 @@ class AgentOrchestratorTest {
                     role = MessageRole.ASSISTANT,
                     textContent = match { it.startsWith("Stopped because every tool call of the last 2 rounds was refused.") },
                     processingStatus = MessageProcessingStatus.FAILED,
+                    notice = match { it?.kind == ChatNoticeKind.ALL_CALLS_REFUSED },
+                    stats = any(),
                 )
             }
         }
@@ -2517,6 +2560,8 @@ class AgentOrchestratorTest {
                     role = MessageRole.ASSISTANT,
                     textContent = match { it.startsWith("Stopped.") && "- createNote: uncertain" in it },
                     processingStatus = MessageProcessingStatus.PROCESSED,
+                    notice = match { it?.kind == ChatNoticeKind.STOPPED_BY_USER },
+                    stats = any(),
                 )
             }
             watching.cancelAndJoin()
@@ -2825,6 +2870,102 @@ class AgentOrchestratorTest {
         const val WALLPAPER_PKG = "com.example.wallpaper"
         const val SET_WALLPAPER = "setWallpaper"
     }
+
+    @Test
+    fun `a failed request is saved with a notice that keeps the kind of error`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "Hello", messageId = "msg_1")
+            val llmProvider = mockk<LlmProvider>()
+            setupDefaultMocks(threadId, message, createThread(threadId), llmProvider = llmProvider)
+            coEvery { llmProvider.chat(any()) } returns LlmResponse.Failure(LlmError.Authentication("bad key"))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            coVerify {
+                sendMessageUseCase(
+                    threadId = threadId,
+                    role = MessageRole.ASSISTANT,
+                    textContent = "bad key",
+                    processingStatus = MessageProcessingStatus.FAILED,
+                    notice = ChatNotice(ChatNoticeKind.LLM_ERROR, listOf("auth", "bad key")),
+                    stats = any(),
+                )
+            }
+        }
+
+    @Test
+    fun `the last message of a turn gets the tokens the provider reported and how long the turn took`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "Hello", messageId = "msg_1")
+            val llmProvider = mockk<LlmProvider>()
+            setupDefaultMocks(threadId, message, createThread(threadId), llmProvider = llmProvider)
+            coEvery {
+                sendMessageUseCase(
+                    threadId,
+                    MessageRole.ASSISTANT,
+                    "Hi there",
+                    MessageProcessingStatus.PROCESSED,
+                    any(),
+                    any(),
+                    any(),
+                    any(),
+                    any(),
+                    any(),
+                )
+            } returns "reply-1"
+            coEvery { llmProvider.chat(any()) } coAnswers {
+                nowMillis += 1_500
+                LlmResponse.Success(
+                    ConversationItem.AssistantTurn(listOf(AssistantPart.Text("Hi there"))),
+                    usage = TokenUsage(promptTokens = 10, completionTokens = 5, totalTokens = 15),
+                )
+            }
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            coVerify {
+                updateMessageUseCase("reply-1", UpdateMessageParams(stats = TurnStats(1_500, 10, 5, 15)))
+            }
+        }
+
+    @Test
+    fun `a provider that reports no usage leaves the token counts empty`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "Hello", messageId = "msg_1")
+            val llmProvider = mockk<LlmProvider>()
+            setupDefaultMocks(threadId, message, createThread(threadId), llmProvider = llmProvider)
+            coEvery { sendMessageUseCase(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } returns "reply-1"
+            coEvery { llmProvider.chat(any()) } returns geminiTurn("i1", listOf(LlmResponsePart.Text("Hi")))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            coVerify { updateMessageUseCase("reply-1", UpdateMessageParams(stats = TurnStats(0, null, null, null))) }
+        }
+
+    @Test
+    fun `each thread has its own status while its turn runs`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "Hello", messageId = "msg_1")
+            val llmProvider = mockk<LlmProvider>()
+            setupDefaultMocks(threadId, message, createThread(threadId), llmProvider = llmProvider)
+            var own: AgentStatus? = null
+            var other: AgentStatus? = null
+            coEvery { llmProvider.chat(any()) } coAnswers {
+                own = agentOrchestrator.statusOf(threadId).first()
+                other = agentOrchestrator.statusOf("another-thread").first()
+                geminiTurn("i1", listOf(LlmResponsePart.Text("Hi")))
+            }
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(AgentStatus.Thinking, own)
+            assertEquals(AgentStatus.Idle, other)
+            assertEquals(AgentStatus.Idle, agentOrchestrator.statusOf(threadId).first())
+        }
 }
 
 private sealed class LlmInput {

@@ -53,9 +53,11 @@ sealed interface LlmError {
 
     data class Authentication(override val message: String) : LlmError
 
+    /** [quotaExhausted] means waiting won't help: the account is out of quota or credit. */
     data class RateLimited(
         override val message: String,
         val retryAfterSeconds: Long? = null,
+        val quotaExhausted: Boolean = false,
     ) : LlmError
 
     data class InvalidRequest(override val message: String) : LlmError
@@ -104,6 +106,16 @@ sealed interface ConnectionTestResult {
 
 data class ModelInfo(val id: String) {
     fun toLlmModel(provider: LlmProviderName): LlmModel = LlmModel(provider, id)
+}
+
+/** What a server itself lists as its models, with nothing added, for checking that a chosen model exists. */
+sealed interface ModelProbeResult {
+    data class Listed(val ids: List<String>) : ModelProbeResult
+
+    /** The server has no model listing. */
+    data object NotListed : ModelProbeResult
+
+    data class Failure(val error: LlmError) : ModelProbeResult
 }
 
 sealed interface ModelDiscoveryResult {

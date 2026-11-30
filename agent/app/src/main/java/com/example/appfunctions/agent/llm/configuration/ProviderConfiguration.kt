@@ -31,10 +31,14 @@ sealed interface ProviderConfiguration {
         override val apiKey: Secret,
     ) : ProviderConfiguration
 
-    /** [baseUrl] is the validated, normalized form of the profile's URL. */
+    /**
+     * [baseUrl] is the validated, normalized form of the profile's URL. [secretHeaders] holds the
+     * loaded value of each of the profile's secret headers, by the name the profile gives it.
+     */
     data class OpenAiCompatible(
         override val profile: ProviderProfile,
         val baseUrl: String,
         override val apiKey: Secret?,
+        val secretHeaders: Map<String, Secret> = emptyMap(),
     ) : ProviderConfiguration
 }

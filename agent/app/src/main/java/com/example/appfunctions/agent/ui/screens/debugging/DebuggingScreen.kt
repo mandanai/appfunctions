@@ -210,7 +210,7 @@ fun AppDropdown(
                     ) {
                         if (searchQuery.isNotEmpty()) {
                             IconButton(onClick = { onClearSelectedApp() }) {
-                                Icon(Icons.Filled.Clear, contentDescription = "Clear")
+                                Icon(Icons.Filled.Clear, contentDescription = stringResource(R.string.debugging_clear_search))
                             }
                         }
                     }
@@ -316,7 +316,7 @@ private fun AppDropdownItem(
                         Icon(
                             imageVector =
                                 if (isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
-                            contentDescription = if (isPinned) "Unpin" else "Pin",
+                            contentDescription = stringResource(if (isPinned) R.string.debugging_unpin_app else R.string.debugging_pin_app),
                             tint =
                                 if (isPinned) {
                                     MaterialTheme.colorScheme.primary

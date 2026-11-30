@@ -129,4 +129,19 @@ class ToolPolicyResolverTest {
             assertFalse(resolved.runsInParallel)
         }
     }
+
+    @Test
+    fun askedByRule_isSeparateFromTheFunctionsOwnFlag() {
+        val ref = ToolRef("com.notes", "create")
+        val own = ToolPolicyResolver(ToolPolicySettings(mapOf(ref to ToolPolicy(RiskCategory.READ_ONLY, requiresConfirmation = true))))
+        val rule = ToolPolicyResolver(ToolPolicySettings(mapOf(ref to ToolPolicy(RiskCategory.DESTRUCTIVE))))
+
+        val byOwnFlag = own.resolve(ref, ToolKind.APP_FUNCTION)
+        assertEquals(true, byOwnFlag.needsConfirmation)
+        assertEquals(false, byOwnFlag.askedByRule)
+
+        val byRule = rule.resolve(ref, ToolKind.APP_FUNCTION)
+        assertEquals(true, byRule.needsConfirmation)
+        assertEquals(true, byRule.askedByRule)
+    }
 }

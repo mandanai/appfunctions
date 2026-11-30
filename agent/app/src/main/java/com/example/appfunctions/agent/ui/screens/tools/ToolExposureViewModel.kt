@@ -17,11 +17,15 @@ package com.example.appfunctions.agent.ui.screens.tools
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.appfunctions.agent.domain.tools.ExecutionMode
+import com.example.appfunctions.agent.domain.tools.FunctionFilter
+import com.example.appfunctions.agent.domain.tools.InspectedFunction
 import com.example.appfunctions.agent.domain.tools.ObserveToolExposureUseCase
 import com.example.appfunctions.agent.domain.tools.ToolExposureMode
 import com.example.appfunctions.agent.domain.tools.ToolPolicy
 import com.example.appfunctions.agent.domain.tools.ToolRef
 import com.example.appfunctions.agent.domain.tools.UpdateToolExposureUseCase
+import com.example.appfunctions.agent.domain.tools.filterBy
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -43,11 +47,42 @@ class ToolExposureViewModel
         private val selectedProfileId = MutableStateFlow<String?>(null)
         private val expanded = MutableStateFlow<Set<ToolRef>>(emptySet())
         private val refreshing = MutableStateFlow(false)
+        private val query = MutableStateFlow("")
+        private val filter = MutableStateFlow(FunctionFilter.ALL)
 
         val uiState: StateFlow<ToolExposureUiState> =
-            combine(observeToolExposure(selectedProfileId), expanded, refreshing) { inspection, expandedFunctions, isRefreshing ->
-                ToolExposureUiState(inspection, expandedFunctions, isRefreshing)
+            combine(
+                observeToolExposure(selectedProfileId),
+                expanded,
+                refreshing,
+                query,
+                filter,
+            ) { inspection, expandedFunctions, isRefreshing, text, kind ->
+                ToolExposureUiState(
+                    inspection = inspection,
+                    expanded = expandedFunctions,
+                    isRefreshing = isRefreshing,
+                    query = text,
+                    filter = kind,
+                    visibleApps = inspection.apps.filterBy(text, kind),
+                )
             }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), ToolExposureUiState())
+
+        fun onQueryChange(text: String) {
+            query.value = text
+        }
+
+        fun onFilterChange(kind: FunctionFilter) {
+            filter.value = kind
+        }
+
+        /** Sets how the agent treats [function]: run its calls, ask first, or never offer it. */
+        fun onExecutionModeChange(
+            function: InspectedFunction,
+            mode: ExecutionMode,
+        ) {
+            viewModelScope.launch { updateToolExposure.setExecutionMode(function.ref, mode, function.policy) }
+        }
 
         fun onAllowlistOnlyChange(enabled: Boolean) {
             viewModelScope.launch {

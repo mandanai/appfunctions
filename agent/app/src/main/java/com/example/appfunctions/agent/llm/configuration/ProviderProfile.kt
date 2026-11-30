@@ -139,8 +139,13 @@ data class ProviderProfile(
     val customHeaders: Map<String, String> = emptyMap(),
     val extraBody: JsonObject? = null,
     val allowCleartextHttp: Boolean = false,
+    val secretHeaderNames: Set<String> = emptySet(),
 ) {
     val isBuiltIn: Boolean get() = id == DEFAULT_GEMINI_ID
+
+    override fun toString(): String =
+        "ProviderProfile(id=$id, displayName=$displayName, providerType=$providerType, baseUrl=$baseUrl, modelId=$modelId, " +
+            "authHeader=${authHeader.javaClass.simpleName}, customHeaders=${customHeaders.keys}, secretHeaderNames=$secretHeaderNames)"
 
     companion object {
         const val DEFAULT_GEMINI_ID = "gemini-default"
@@ -163,6 +168,9 @@ data class ProviderProfile(
  * where every credential is written, so a key added after the profile was copied onto a thread is found.
  */
 val ProviderProfile.effectiveCredentialRef: CredentialRef get() = credentialRef ?: CredentialRef(id)
+
+/** Where the value of the secret header [name] is stored; header names compare case-insensitively. */
+fun ProviderProfile.secretHeaderRef(name: String): CredentialRef = CredentialRef("$id/header/${name.lowercase()}")
 
 /** Serializer settings shared by every place a profile is persisted, so old rows survive new fields. */
 val ProviderProfileJson: Json =

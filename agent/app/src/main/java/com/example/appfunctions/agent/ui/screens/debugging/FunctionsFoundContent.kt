@@ -296,7 +296,7 @@ fun AppFunctionErrorItem(
                     color = MaterialTheme.colorScheme.onErrorContainer,
                 )
                 Text(
-                    text = "Unable to determine enabled state",
+                    text = stringResource(R.string.debugging_enabled_state_unknown),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onErrorContainer,
                 )

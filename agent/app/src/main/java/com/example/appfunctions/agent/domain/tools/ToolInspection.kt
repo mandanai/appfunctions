@@ -55,8 +55,22 @@ data class InspectedFunction(
     val policy: ToolPolicy = ToolPolicy.DEFAULT,
     val classification: ClassificationSource = ClassificationSource.NONE,
     val needsConfirmation: Boolean = true,
+    val askedByRule: Boolean = true,
     val keyParameters: List<String> = emptyList(),
-)
+    /** The tool as declared, for inspecting its parameters and rendering it in any provider's dialect; null if it can't be declared. */
+    val declaration: ToolDeclaration? = null,
+) {
+    val executionMode: ExecutionMode
+        get() =
+            when {
+                isHidden -> ExecutionMode.BLOCK
+                needsConfirmation -> ExecutionMode.ASK
+                else -> ExecutionMode.ALLOW
+            }
+
+    /** Allow only lifts the function's own setting; a rule that asks about its risk applies whatever is chosen. */
+    val canChooseAllow: Boolean get() = !askedByRule
+}
 
 data class InspectedApp(
     val packageName: String,

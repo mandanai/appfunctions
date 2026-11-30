@@ -221,6 +221,74 @@ class ProviderProfileValidatorTest {
     }
 
     @Test
+    fun secretHeaders_mayCarryCredentialLikeNames() {
+        val profile = openAi.copy(secretHeaderNames = setOf("X-Api-Key", "Cookie"))
+
+        assertEquals(ProfileValidation.Valid, validate(profile, hasCredential = false))
+    }
+
+    @Test
+    fun secretHeaders_cannotBeTransportHeadersOrTheCredentialHeader() {
+        assertEquals(
+            listOf(ProfileProblem.ReservedHeaderName("Host")),
+            problems(openAi.copy(secretHeaderNames = setOf("Host"))),
+        )
+        assertEquals(
+            listOf(ProfileProblem.ReservedHeaderName("Authorization")),
+            problems(openAi.copy(authHeader = AuthHeader.Bearer, secretHeaderNames = setOf("Authorization"))),
+        )
+        assertEquals(
+            listOf(ProfileProblem.ReservedHeaderName("x-key")),
+            problems(openAi.copy(authHeader = AuthHeader.Named("X-Key"), secretHeaderNames = setOf("x-key"))),
+        )
+    }
+
+    @Test
+    fun secretHeaders_mayUseAuthorizationWhenNoCredentialIsSent() {
+        assertEquals(ProfileValidation.Valid, validate(openAi.copy(secretHeaderNames = setOf("Authorization")), hasCredential = false))
+    }
+
+    @Test
+    fun secretHeaders_cannotRepeatAPlainHeaderOrThemselves() {
+        assertEquals(
+            listOf(ProfileProblem.HeaderDefinedTwice("x-org")),
+            problems(openAi.copy(customHeaders = mapOf("X-Org" to "acme"), secretHeaderNames = setOf("x-org"))),
+        )
+        assertEquals(
+            listOf(ProfileProblem.HeaderDefinedTwice("X-TOKEN")),
+            problems(openAi.copy(secretHeaderNames = linkedSetOf("x-token", "X-TOKEN"))),
+        )
+    }
+
+    @Test
+    fun secretHeaders_withInvalidNames_areReported() {
+        assertEquals(
+            listOf(ProfileProblem.InvalidHeaderName("bad name")),
+            problems(openAi.copy(secretHeaderNames = setOf("bad name"))),
+        )
+    }
+
+    @Test
+    fun secretHeaders_withoutAStoredValue_areReported() {
+        val profile = openAi.copy(secretHeaderNames = setOf("X-Token"))
+
+        val result =
+            ProviderProfileValidator.validate(
+                profile,
+                hasCredential = true,
+                policy = TransportPolicy(cleartextAvailable = true),
+                missingSecretHeaders = listOf("X-Token"),
+            )
+
+        assertEquals(ProfileValidation.Invalid(listOf(ProfileProblem.MissingSecretHeader("X-Token"))), result)
+    }
+
+    @Test
+    fun geminiIgnoresSecretHeaders() {
+        assertEquals(ProfileValidation.Valid, validate(gemini.copy(secretHeaderNames = setOf("Host")), hasCredential = true))
+    }
+
+    @Test
     fun cleartext_needsBothTheBuildAndTheProfile() {
         val http = openAi.copy(allowCleartextHttp = false)
         assertEquals(

@@ -78,6 +78,7 @@ fun List<ToolOutput>.toToolResults(calls: List<AssistantPart.ToolCall>): List<To
             status = output.status,
             reason = output.reason,
             images = output.images,
+            durationMillis = output.durationMillis,
         )
     }
 }

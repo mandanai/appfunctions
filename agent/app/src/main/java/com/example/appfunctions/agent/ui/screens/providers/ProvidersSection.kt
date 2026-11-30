@@ -17,12 +17,16 @@ package com.example.appfunctions.agent.ui.screens.providers
 
 import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -46,6 +50,7 @@ import com.example.appfunctions.agent.R
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.domain.providers.ProfileStatus
 import com.example.appfunctions.agent.domain.providers.ProviderProfileItem
+import com.example.appfunctions.agent.domain.providers.TestOutcome
 
 /** The provider profiles in Settings: which one new conversations use, how each is doing, and the actions on them. */
 @Composable
@@ -53,10 +58,14 @@ fun ProvidersSection(
     items: List<ProviderProfileItem>,
     onSelect: (String) -> Unit,
     onEdit: (String) -> Unit,
+    onCheck: (String) -> Unit,
+    onDuplicate: (String) -> Unit,
+    onDelete: (String) -> Unit,
     onAdd: (LlmProviderName) -> Unit,
     onRestoreDefaultGemini: () -> Unit,
     onClearCredentials: () -> Unit,
     modifier: Modifier = Modifier,
+    checking: Set<String> = emptySet(),
 ) {
     var dialog by remember { mutableStateOf<ProvidersDialog?>(null) }
     Column(modifier = modifier) {
@@ -74,7 +83,15 @@ fun ProvidersSection(
             )
         }
         items.forEach { item ->
-            ProviderRow(item = item, onSelect = { onSelect(item.profile.id) }, onEdit = { onEdit(item.profile.id) })
+            ProviderRow(
+                item = item,
+                checking = item.profile.id in checking,
+                onSelect = { onSelect(item.profile.id) },
+                onEdit = { onEdit(item.profile.id) },
+                onCheck = { onCheck(item.profile.id) },
+                onDuplicate = { onDuplicate(item.profile.id) },
+                onDelete = { dialog = ProvidersDialog.ConfirmDelete(item.profile.id) },
+            )
         }
         TextButton(onClick = { dialog = ProvidersDialog.ChooseType }, modifier = Modifier.padding(horizontal = 8.dp)) {
             Text(stringResource(R.string.providers_add))
@@ -87,7 +104,7 @@ fun ProvidersSection(
         }
     }
 
-    when (dialog) {
+    when (val current = dialog) {
         ProvidersDialog.ChooseType ->
             AlertDialog(
                 onDismissRequest = { dialog = null },
@@ -114,6 +131,15 @@ fun ProvidersSection(
                 dialog = null
                 onRestoreDefaultGemini()
             }
+        is ProvidersDialog.ConfirmDelete ->
+            ConfirmDialog(
+                R.string.provider_editor_delete_title,
+                R.string.provider_editor_delete_message,
+                onDismiss = { dialog = null },
+            ) {
+                dialog = null
+                onDelete(current.profileId)
+            }
         ProvidersDialog.ConfirmClear ->
             ConfirmDialog(
                 R.string.providers_clear_credentials,
@@ -127,13 +153,25 @@ fun ProvidersSection(
     }
 }
 
-private enum class ProvidersDialog { ChooseType, ConfirmRestore, ConfirmClear }
+private sealed interface ProvidersDialog {
+    data object ChooseType : ProvidersDialog
+
+    data object ConfirmRestore : ProvidersDialog
+
+    data object ConfirmClear : ProvidersDialog
+
+    data class ConfirmDelete(val profileId: String) : ProvidersDialog
+}
 
 @Composable
 private fun ProviderRow(
     item: ProviderProfileItem,
+    checking: Boolean,
     onSelect: () -> Unit,
     onEdit: () -> Unit,
+    onCheck: () -> Unit,
+    onDuplicate: () -> Unit,
+    onDelete: () -> Unit,
 ) {
     val profile = item.profile
     val selectLabel = stringResource(R.string.providers_use_for_new_conversations, profile.displayName)
@@ -156,16 +194,14 @@ private fun ProviderRow(
                     style = MaterialTheme.typography.labelMedium,
                     color = item.status.color(),
                 )
+                LastTestLine(item.lastTest?.outcome, checking)
             }
         },
         leadingContent = {
             RadioButton(selected = item.isActive, onClick = onSelect, modifier = Modifier.semantics { contentDescription = selectLabel })
         },
         trailingContent = {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = stringResource(R.string.providers_edit, profile.displayName),
-            )
+            ProviderMenu(item, checking, onEdit, onSelect, onCheck, onDuplicate, onDelete)
         },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier.clickable(role = Role.Button, onClick = onEdit),
@@ -189,7 +225,7 @@ private fun ConfirmDialog(
 }
 
 @StringRes
-private fun LlmProviderName.labelRes(): Int =
+internal fun LlmProviderName.labelRes(): Int =
     when (this) {
         LlmProviderName.GEMINI -> R.string.provider_type_gemini
         LlmProviderName.OPENAI_COMPATIBLE -> R.string.provider_type_openai_compatible
@@ -210,3 +246,61 @@ private fun ProfileStatus.color(): Color =
         ProfileStatus.INCOMPLETE -> MaterialTheme.colorScheme.tertiary
         ProfileStatus.CREDENTIAL_MISSING -> MaterialTheme.colorScheme.error
     }
+
+@Composable
+private fun LastTestLine(
+    outcome: TestOutcome?,
+    checking: Boolean,
+) {
+    val (text, color) =
+        when {
+            checking -> stringResource(R.string.provider_checking) to MaterialTheme.colorScheme.onSurfaceVariant
+            outcome == null -> stringResource(R.string.provider_last_test_none) to MaterialTheme.colorScheme.onSurfaceVariant
+            outcome == TestOutcome.PASSED -> stringResource(outcome.labelRes()) to MaterialTheme.colorScheme.primary
+            outcome == TestOutcome.WARNING -> stringResource(outcome.labelRes()) to MaterialTheme.colorScheme.tertiary
+            else -> stringResource(outcome.labelRes()) to MaterialTheme.colorScheme.error
+        }
+    Text(text = text, style = MaterialTheme.typography.labelMedium, color = color)
+}
+
+@Composable
+private fun ProviderMenu(
+    item: ProviderProfileItem,
+    checking: Boolean,
+    onEdit: () -> Unit,
+    onSelect: () -> Unit,
+    onCheck: () -> Unit,
+    onDuplicate: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    fun act(action: () -> Unit): () -> Unit =
+        {
+            expanded = false
+            action()
+        }
+    Box {
+        IconButton(onClick = { expanded = true }) {
+            Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.providers_actions, item.profile.displayName))
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(text = { Text(stringResource(R.string.providers_menu_edit)) }, onClick = act(onEdit))
+            if (!item.isActive) {
+                DropdownMenuItem(text = { Text(stringResource(R.string.providers_menu_use)) }, onClick = act(onSelect))
+            }
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.providers_menu_check)) },
+                enabled = !checking,
+                onClick = act(onCheck),
+            )
+            DropdownMenuItem(text = { Text(stringResource(R.string.provider_editor_duplicate)) }, onClick = act(onDuplicate))
+            if (!item.profile.isBuiltIn) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.provider_editor_delete), color = MaterialTheme.colorScheme.error) },
+                    onClick = act(onDelete),
+                )
+            }
+        }
+    }
+}

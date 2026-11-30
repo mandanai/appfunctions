@@ -15,9 +15,17 @@
  */
 package com.example.appfunctions.agent.ui.screens.tools
 
+import com.example.appfunctions.agent.domain.tools.ExclusionReason
+import com.example.appfunctions.agent.domain.tools.ExecutionMode
+import com.example.appfunctions.agent.domain.tools.FunctionFilter
+import com.example.appfunctions.agent.domain.tools.InspectedApp
+import com.example.appfunctions.agent.domain.tools.InspectedFunction
 import com.example.appfunctions.agent.domain.tools.ObserveToolExposureUseCase
+import com.example.appfunctions.agent.domain.tools.RiskCategory
+import com.example.appfunctions.agent.domain.tools.ToolAvailability
 import com.example.appfunctions.agent.domain.tools.ToolExposureMode
 import com.example.appfunctions.agent.domain.tools.ToolInspection
+import com.example.appfunctions.agent.domain.tools.ToolPolicy
 import com.example.appfunctions.agent.domain.tools.ToolRef
 import com.example.appfunctions.agent.domain.tools.UpdateToolExposureUseCase
 import io.mockk.coEvery
@@ -129,5 +137,62 @@ class ToolExposureViewModelTest {
             assertFalse(viewModel.uiState.value.isRefreshing)
             coVerify(exactly = 1) { update.refresh() }
             job.cancel()
+        }
+
+    private fun inspected(
+        id: String,
+        description: String,
+        hidden: Boolean = false,
+        asks: Boolean = false,
+    ) = InspectedFunction(
+        ref = ToolRef("com.notes", id),
+        description = description,
+        availability = if (hidden) ToolAvailability.Excluded(ExclusionReason.HIDDEN) else ToolAvailability.Exposed,
+        isHidden = hidden,
+        needsConfirmation = asks,
+        policy = ToolPolicy(RiskCategory.READ_ONLY),
+    )
+
+    @Test
+    fun searchAndFilterNarrowTheAppsTheScreenShows() =
+        runTest {
+            val notes =
+                InspectedApp(
+                    "com.notes",
+                    "Notes",
+                    true,
+                    true,
+                    false,
+                    listOf(inspected("create", "Creates a note", asks = true), inspected("archive", "Archives a note", hidden = true)),
+                )
+            every { observe(any()) } answers { firstArg<Flow<String?>>().map { ToolInspection(apps = listOf(notes), isLoaded = true) } }
+            viewModel = ToolExposureViewModel(observe, update)
+            val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.uiState.collect {} }
+
+            assertFalse(viewModel.uiState.value.isFiltering)
+            assertEquals(2, viewModel.uiState.value.visibleApps.single().functions.size)
+
+            viewModel.onQueryChange("create")
+            assertEquals(listOf("create"), viewModel.uiState.value.visibleApps.single().functions.map { it.ref.functionId })
+            assertTrue(viewModel.uiState.value.isFiltering)
+
+            viewModel.onQueryChange("")
+            viewModel.onFilterChange(FunctionFilter.BLOCKED)
+            assertEquals(listOf("archive"), viewModel.uiState.value.visibleApps.single().functions.map { it.ref.functionId })
+
+            viewModel.onFilterChange(FunctionFilter.ASKS)
+            viewModel.onQueryChange("archive")
+            assertTrue(viewModel.uiState.value.visibleApps.isEmpty())
+            job.cancel()
+        }
+
+    @Test
+    fun theExecutionModeIsAppliedToTheFunctionWithItsCurrentPolicy() =
+        runTest {
+            val function = inspected("create", "Creates a note")
+
+            viewModel.onExecutionModeChange(function, ExecutionMode.ASK)
+
+            coVerify { update.setExecutionMode(function.ref, ExecutionMode.ASK, function.policy) }
         }
 }

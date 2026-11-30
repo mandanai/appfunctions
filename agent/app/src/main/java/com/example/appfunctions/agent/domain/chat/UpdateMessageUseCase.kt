@@ -17,6 +17,7 @@ package com.example.appfunctions.agent.domain.chat
 
 import com.example.appfunctions.agent.data.ChatRepository
 import com.example.appfunctions.agent.data.db.entities.MessageProcessingStatus
+import com.example.appfunctions.agent.domain.execution.ConfirmationDecision
 import javax.inject.Inject
 
 /** Use case to update message state. */
@@ -34,8 +35,26 @@ class UpdateMessageUseCase
             params: UpdateMessageParams,
         ) {
             params.status?.let { status -> chatRepository.updateMessageStatus(messageId, status) }
+            params.stats?.let { stats ->
+                chatRepository.updateMessageStats(
+                    messageId,
+                    stats.durationMillis,
+                    stats.promptTokens,
+                    stats.completionTokens,
+                    stats.totalTokens,
+                )
+            }
         }
+
+        /** Saves how the confirmation [confirmationId] ended, so its message still reads correctly after a restart. */
+        suspend fun recordConfirmationDecision(
+            confirmationId: String,
+            decision: ConfirmationDecision,
+        ) = chatRepository.updateConfirmationDecision(confirmationId, decision.name)
     }
 
 /** Parameters for updating a message. */
-data class UpdateMessageParams(val status: MessageProcessingStatus? = null)
+data class UpdateMessageParams(
+    val status: MessageProcessingStatus? = null,
+    val stats: TurnStats? = null,
+)

@@ -235,6 +235,7 @@ class GeminiChatProvider(
                     origin = ProviderOrigin(LlmProviderName.GEMINI, model, interactionOrigin(interactionId), profile.id),
                 ),
             finishReason = if (neutralParts.any { it is AssistantPart.ToolCall }) FinishReason.TOOL_CALLS else FinishReason.STOP,
+            usage = usage,
             warnings = dropped,
         )
     }

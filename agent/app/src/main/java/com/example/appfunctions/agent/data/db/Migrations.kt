@@ -26,6 +26,24 @@ val MIGRATION_7_8 =
         }
     }
 
+/**
+ * Adds what the chat shows beyond a message's text: which notice the agent wrote (so it can be shown in the
+ * person's language), how long a turn took and the tokens it used, and how a confirmation ended. Existing
+ * messages keep null in every column and show as they always did.
+ */
+val MIGRATION_8_9 =
+    object : Migration(8, 9) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `messages` ADD COLUMN `noticeKind` TEXT")
+            db.execSQL("ALTER TABLE `messages` ADD COLUMN `noticeArgs` TEXT")
+            db.execSQL("ALTER TABLE `messages` ADD COLUMN `durationMillis` INTEGER")
+            db.execSQL("ALTER TABLE `messages` ADD COLUMN `promptTokens` INTEGER")
+            db.execSQL("ALTER TABLE `messages` ADD COLUMN `completionTokens` INTEGER")
+            db.execSQL("ALTER TABLE `messages` ADD COLUMN `totalTokens` INTEGER")
+            db.execSQL("ALTER TABLE `messages` ADD COLUMN `confirmationDecision` TEXT")
+        }
+    }
+
 /** Adds the journal of side-effecting calls; existing data is untouched and has no unfinished calls. */
 val MIGRATION_6_7 =
     object : Migration(6, 7) {

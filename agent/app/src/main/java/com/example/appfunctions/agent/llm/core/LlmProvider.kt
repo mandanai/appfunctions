@@ -47,6 +47,23 @@ interface LlmProvider {
     suspend fun testConnection(): ConnectionTestResult
 
     suspend fun listModels(): ModelDiscoveryResult
+
+    /**
+     * What the server itself lists, for diagnostics: unlike [listModels] it adds no model the profile
+     * names, so it can say whether the chosen model is really offered.
+     */
+    suspend fun probeModels(): ModelProbeResult =
+        when (val result = listModels()) {
+            is ModelDiscoveryResult.Success -> ModelProbeResult.Listed(result.models.map { it.id })
+            is ModelDiscoveryResult.Unsupported -> ModelProbeResult.NotListed
+            is ModelDiscoveryResult.Failure -> ModelProbeResult.Failure(result.error)
+        }
+
+    /**
+     * One request for diagnostics: like [chat] but never retried, so a failing paid call costs one
+     * request and its latency is the server's, without backoff.
+     */
+    suspend fun probe(request: LlmRequest): LlmResponse = chat(request)
 }
 
 /**

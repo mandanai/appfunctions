@@ -16,11 +16,15 @@
 package com.example.appfunctions.agent.ui.screens.providers
 
 import com.example.appfunctions.agent.data.LlmProviderName
+import com.example.appfunctions.agent.domain.providers.SecretEdit
 import com.example.appfunctions.agent.llm.configuration.AuthHeader
+import com.example.appfunctions.agent.llm.configuration.ProfileProblem
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.configuration.ProviderProfileJson
+import com.example.appfunctions.agent.llm.configuration.ProviderProfileValidator
 import com.example.appfunctions.agent.llm.configuration.ProviderTimeouts
 import com.example.appfunctions.agent.llm.configuration.ReasoningEffortSetting
+import com.example.appfunctions.agent.llm.configuration.Secret
 import com.example.appfunctions.agent.llm.configuration.TokenLimitParameter
 import com.example.appfunctions.agent.llm.configuration.ToolCallingMode
 import com.example.appfunctions.agent.llm.configuration.ToolCallingSettings
@@ -71,9 +75,76 @@ data class ProviderForm(
     val maxTools: String = ToolCallingSettings.DEFAULT_MAX_TOOLS.toString(),
     val maxToolMetadataChars: String = ToolCallingSettings.DEFAULT_MAX_TOOL_METADATA_CHARS.toString(),
     val strictToolSchemas: Boolean = false,
-    val customHeaders: String = "",
+    val headers: List<HeaderRow> = emptyList(),
     val extraBody: String = "",
 )
+
+/**
+ * One custom header. A secret row's [value] is only what was just typed: a stored value is never read
+ * back, [storedAs] only says under which name one is stored.
+ */
+data class HeaderRow(
+    val key: Long,
+    val name: String = "",
+    val value: String = "",
+    val secret: Boolean = false,
+    val storedAs: String? = null,
+    val replacing: Boolean = false,
+    val cleared: Boolean = false,
+) {
+    /** A stored value belongs to the name it was stored under, so renaming the row drops it. */
+    val hasStoredValue: Boolean get() = storedAs != null && storedAs.equals(name.trim(), ignoreCase = true)
+
+    // The value is a plain String the text field binds to, so keep it out of anything that prints the form.
+    override fun toString(): String =
+        "HeaderRow(key=$key, name=$name, secret=$secret, value=${if (value.isEmpty()) "" else "****"}, " +
+            "storedAs=$storedAs, replacing=$replacing, cleared=$cleared)"
+}
+
+/** Renames the row; a name that normally carries a credential makes it a secret row. */
+fun HeaderRow.renamed(name: String): HeaderRow =
+    copy(name = name, secret = secret || name.trim().lowercase() in ProviderProfileValidator.AUTH_LIKE_HEADERS)
+
+/** Switches the row between plain and secret; what was typed is dropped, since one is shown and the other masked. */
+fun HeaderRow.withSecret(secret: Boolean): HeaderRow =
+    if (secret == this.secret) this else copy(secret = secret, value = "", replacing = false, cleared = false)
+
+/** The fields that decide which server a request goes to and how it is let in; a model list is only good for these. */
+data class ServerIdentity(
+    val baseUrl: String,
+    val authStyle: AuthStyle,
+    val authHeaderName: String,
+    val authValuePrefix: String,
+    val headers: List<HeaderRow>,
+)
+
+fun ProviderForm.serverIdentity() = ServerIdentity(baseUrl.trim(), authStyle, authHeaderName.trim(), authValuePrefix, headers)
+
+fun ProviderForm.withNewHeaderRow(): ProviderForm = copy(headers = headers + HeaderRow(key = (headers.maxOfOrNull { it.key } ?: 0L) + 1L))
+
+/** What to do with each secret header's stored value on save, by header name. */
+fun ProviderForm.headerSecretEdits(): Map<String, SecretEdit> =
+    headers.filter { it.secret && it.name.isNotBlank() }.associate { row ->
+        val typed = row.value.trim()
+        row.name.trim() to
+            when {
+                typed.isNotEmpty() -> SecretEdit.Replace(Secret(typed))
+                row.cleared -> SecretEdit.Clear
+                else -> SecretEdit.Keep
+            }
+    }
+
+/** The secret headers that would have no value after saving: nothing typed and nothing stored under that name. */
+fun ProviderForm.missingSecretHeaders(): List<String> =
+    headers
+        .filter { it.secret && it.name.isNotBlank() && it.value.trim().isEmpty() && !(it.hasStoredValue && !it.cleared) }
+        .map { it.name.trim() }
+
+/** Typed secret values that can't be sent in a header. */
+fun ProviderForm.secretHeaderValueProblems(): List<ProfileProblem> =
+    headers
+        .filter { it.secret && it.name.isNotBlank() && !ProviderProfileValidator.isValidHeaderValue(it.value.trim()) }
+        .map { ProfileProblem.InvalidHeaderValue(it.name.trim()) }
 
 /** The profile the form describes, built on [ProviderForm.toProfile]'s base, and the fields that did not parse. */
 data class ParsedForm(
@@ -84,7 +155,8 @@ data class ParsedForm(
 private const val MILLIS_PER_SECOND = 1_000L
 private const val MAX_TIMEOUT_SECONDS = 86_400L
 
-fun ProviderProfile.toForm(): ProviderForm =
+/** [storedSecretHeaders] names the profile's secret headers that have a stored value. */
+fun ProviderProfile.toForm(storedSecretHeaders: Set<String> = emptySet()): ProviderForm =
     ProviderForm(
         displayName = displayName,
         baseUrl = baseUrl.orEmpty(),
@@ -125,7 +197,16 @@ fun ProviderProfile.toForm(): ProviderForm =
         maxTools = toolCalling.maxTools.toString(),
         maxToolMetadataChars = toolCalling.maxToolMetadataChars.toString(),
         strictToolSchemas = toolCalling.strictSchemas,
-        customHeaders = customHeaders.entries.joinToString("\n") { (name, value) -> "$name: $value" },
+        headers =
+            customHeaders.entries.mapIndexed { index, (name, value) -> HeaderRow(key = index + 1L, name = name, value = value) } +
+                secretHeaderNames.mapIndexed { index, name ->
+                    HeaderRow(
+                        key = customHeaders.size + index + 1L,
+                        name = name,
+                        secret = true,
+                        storedAs = name.takeIf { it in storedSecretHeaders },
+                    )
+                },
         extraBody = extraBody?.toString().orEmpty(),
     )
 
@@ -194,6 +275,9 @@ fun ProviderForm.toProfile(base: ProviderProfile): ParsedForm {
         )
     if (base.providerType == LlmProviderName.GEMINI) return ParsedForm(shared, errors)
 
+    val parsedHeaders = parseHeaderRows(headers)
+    if (parsedHeaders == null) errors += FormField.CUSTOM_HEADERS
+
     val profile =
         shared.copy(
             baseUrl = baseUrl.trim(),
@@ -222,11 +306,8 @@ fun ProviderForm.toProfile(base: ProviderProfile): ParsedForm {
                             ParallelToolCallsSetting.OFF -> false
                         },
                 ),
-            customHeaders =
-                parseHeaders(customHeaders) ?: run {
-                    errors += FormField.CUSTOM_HEADERS
-                    base.customHeaders
-                },
+            customHeaders = parsedHeaders?.first ?: base.customHeaders,
+            secretHeaderNames = parsedHeaders?.second ?: base.secretHeaderNames,
             extraBody =
                 parseBody(extraBody) ?: run {
                     if (extraBody.isNotBlank()) errors += FormField.EXTRA_BODY
@@ -236,15 +317,21 @@ fun ProviderForm.toProfile(base: ProviderProfile): ParsedForm {
     return ParsedForm(profile, errors)
 }
 
-/** Header lines as `Name: value`; null if a line has no name. */
-private fun parseHeaders(text: String): Map<String, String>? {
-    val headers = linkedMapOf<String, String>()
-    for (line in text.lines().map { it.trim() }.filter { it.isNotEmpty() }) {
-        val colon = line.indexOf(':')
-        if (colon <= 0) return null
-        headers[line.substring(0, colon).trim()] = line.substring(colon + 1).trim()
+/** The plain headers and the secret header names of [rows]; null if a row has a value but no name, or a name is repeated. */
+private fun parseHeaderRows(rows: List<HeaderRow>): Pair<Map<String, String>, Set<String>>? {
+    val plain = linkedMapOf<String, String>()
+    val secret = linkedSetOf<String>()
+    val seen = mutableSetOf<String>()
+    for (row in rows) {
+        val name = row.name.trim()
+        if (name.isEmpty()) {
+            if (row.value.isNotBlank()) return null
+            continue
+        }
+        if (!seen.add(name.lowercase())) return null
+        if (row.secret) secret += name else plain[name] = row.value.trim()
     }
-    return headers
+    return plain to secret
 }
 
 /** The JSON object in [text], or null if it is blank or not an object. */

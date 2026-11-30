@@ -16,9 +16,19 @@
 package com.example.appfunctions.agent.data
 
 import com.example.appfunctions.agent.llm.core.ConversationItem
+import kotlinx.coroutines.flow.Flow
+
+/** One item of a transcript and when it was written. */
+data class TimedConversationItem(
+    val createdAt: Long,
+    val item: ConversationItem,
+)
 
 /** Persistence of each thread's provider-neutral transcript. */
 interface ConversationRepository {
+    /** The transcript of [threadId] in order, updated whenever an item is appended. */
+    fun observe(threadId: String): Flow<List<TimedConversationItem>>
+
     /** Returns the transcript of [threadId] in order; empty for a thread that has none yet. */
     suspend fun getItems(threadId: String): List<ConversationItem>
 

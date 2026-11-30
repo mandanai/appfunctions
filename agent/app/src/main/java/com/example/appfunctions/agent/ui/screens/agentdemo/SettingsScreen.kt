@@ -98,6 +98,10 @@ fun SettingsScreen(
     SettingsScreenContent(
         providers = uiState.providers,
         onProviderSelected = viewModel::setActiveProvider,
+        checkingProviders = uiState.checkingProviders,
+        onCheckProvider = viewModel::checkProviderConnection,
+        onDuplicateProvider = viewModel::duplicateProvider,
+        onDeleteProvider = viewModel::deleteProvider,
         onEditProvider = onEditProvider,
         onAddProvider = onAddProvider,
         onRestoreDefaultGemini = viewModel::restoreDefaultGemini,
@@ -134,6 +138,10 @@ fun SettingsScreenContent(
     onGeminiLiveVoiceSelected: (GeminiLiveVoice) -> Unit = {},
     providers: List<ProviderProfileItem> = emptyList(),
     onProviderSelected: (String) -> Unit = {},
+    checkingProviders: Set<String> = emptySet(),
+    onCheckProvider: (String) -> Unit = {},
+    onDuplicateProvider: (String) -> Unit = {},
+    onDeleteProvider: (String) -> Unit = {},
     onEditProvider: (String) -> Unit = {},
     onAddProvider: (LlmProviderName) -> Unit = {},
     onRestoreDefaultGemini: () -> Unit = {},
@@ -179,7 +187,11 @@ fun SettingsScreenContent(
             }
             ProvidersSection(
                 items = providers,
+                checking = checkingProviders,
                 onSelect = onProviderSelected,
+                onCheck = onCheckProvider,
+                onDuplicate = onDuplicateProvider,
+                onDelete = onDeleteProvider,
                 onEdit = onEditProvider,
                 onAdd = onAddProvider,
                 onRestoreDefaultGemini = onRestoreDefaultGemini,
@@ -251,11 +263,32 @@ fun SettingsScreenContent(
                     ),
             )
 
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Text(
+                    text = stringResource(id = R.string.settings_appfunctions_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(vertical = 8.dp).semantics { heading() },
+                )
+                Text(
+                    text = stringResource(id = R.string.settings_appfunctions_description),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
             ListItem(
                 headlineContent = {
                     Text(
                         text = stringResource(id = R.string.manage_connected_apps),
                         style = MaterialTheme.typography.bodyLarge,
+                    )
+                },
+                supportingContent = {
+                    Text(
+                        text = stringResource(id = R.string.manage_connected_apps_description),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 },
                 leadingContent = {
@@ -277,6 +310,13 @@ fun SettingsScreenContent(
                     Text(
                         text = stringResource(id = R.string.manage_tool_exposure),
                         style = MaterialTheme.typography.bodyLarge,
+                    )
+                },
+                supportingContent = {
+                    Text(
+                        text = stringResource(id = R.string.manage_tool_exposure_description),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 },
                 leadingContent = {

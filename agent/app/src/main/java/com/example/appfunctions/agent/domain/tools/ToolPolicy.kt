@@ -112,6 +112,8 @@ data class ResolvedPolicy(
     val policy: ToolPolicy,
     val source: ClassificationSource,
     val needsConfirmation: Boolean,
+    /** Whether the confirmation rules ask about this risk, whatever the function's own setting says. */
+    val askedByRule: Boolean = false,
 ) {
     val risk: RiskCategory get() = policy.risk
     val isSideEffecting: Boolean get() = policy.isSideEffecting
@@ -148,7 +150,8 @@ class ToolPolicyResolver(
                         shipped != null -> shipped to ClassificationSource.BUNDLED
                         else -> ToolPolicy.DEFAULT to ClassificationSource.NONE
                     }
-                ResolvedPolicy(policy, source, needsConfirmation = rules.requires(policy.risk) || policy.requiresConfirmation)
+                val byRule = rules.requires(policy.risk)
+                ResolvedPolicy(policy, source, needsConfirmation = byRule || policy.requiresConfirmation, askedByRule = byRule)
             }
             // Discovery changes the tools declared mid-batch, so it never runs beside other calls.
             ToolKind.DISCOVERY, ToolKind.INTERNAL -> ResolvedPolicy(ToolPolicy.AGENT_TOOL, ClassificationSource.AGENT, false)

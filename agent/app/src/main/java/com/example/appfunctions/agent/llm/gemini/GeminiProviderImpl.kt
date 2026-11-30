@@ -27,6 +27,7 @@ import com.example.appfunctions.agent.llm.configuration.ProviderTimeouts
 import com.example.appfunctions.agent.llm.core.LlmError
 import com.example.appfunctions.agent.llm.core.ModelDiscoveryResult
 import com.example.appfunctions.agent.llm.core.ModelInfo
+import com.example.appfunctions.agent.llm.core.TokenUsage
 import com.example.appfunctions.agent.llm.mapping.llmErrorForStatus
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.timeout
@@ -50,6 +51,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -371,6 +373,7 @@ class GeminiProviderImpl
             return GeminiInteractionResult.Success(
                 interactionId = newInteractionId,
                 parts = parts,
+                usage = jsonResponse.tokenUsage(),
             )
         }
 
@@ -498,3 +501,17 @@ class GeminiProviderImpl
             internal val PRE_GEMINI_3_MODEL_NAME = Regex("^gemini-[12][.-]")
         }
     }
+
+/**
+ * The token counts of a response, read from its `usage` object. Gemini has named these differently across
+ * its APIs, so every spelling seen is accepted; nothing is guessed when none is there.
+ */
+internal fun JsonObject.tokenUsage(): TokenUsage? {
+    val usage = (this["usage"] ?: this["usage_metadata"] ?: this["usageMetadata"]) as? JsonObject ?: return null
+
+    fun count(vararg names: String): Int? = names.firstNotNullOfOrNull { (usage[it] as? JsonPrimitive)?.intOrNull }
+    val prompt = count("total_input_tokens", "input_tokens", "prompt_token_count", "promptTokenCount")
+    val completion = count("total_output_tokens", "output_tokens", "candidates_token_count", "candidatesTokenCount")
+    val total = count("total_tokens", "total_token_count", "totalTokenCount")
+    return if (prompt == null && completion == null && total == null) null else TokenUsage(prompt, completion, total)
+}

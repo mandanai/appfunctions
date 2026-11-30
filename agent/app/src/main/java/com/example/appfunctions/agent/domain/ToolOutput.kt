@@ -25,6 +25,7 @@ import com.example.appfunctions.agent.llm.core.ToolOutcome
  * @property wireName The name the model called the function by, when known.
  * @property status Whether the call took effect; only [ToolOutcome.SUCCEEDED] confirms that it did.
  * @property reason A machine-readable code for any [status] other than success.
+ * @property durationMillis How long running the call took, when it was run.
  */
 data class ToolOutput(
     val functionId: String,
@@ -35,6 +36,7 @@ data class ToolOutput(
     val wireName: String? = null,
     val status: ToolOutcome = ToolOutcome.SUCCEEDED,
     val reason: String? = null,
+    val durationMillis: Long? = null,
 )
 
 /**

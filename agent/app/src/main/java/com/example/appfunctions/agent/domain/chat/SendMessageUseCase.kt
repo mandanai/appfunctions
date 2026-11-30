@@ -36,6 +36,9 @@ class SendMessageUseCase
          * @param role The role of the sender (USER or ASSISTANT).
          * @param textContent The content of the message.
          * @param processingStatus The processing status of the message.
+         * @param notice Set when the agent wrote the message itself, so the chat can show it in the person's language.
+         * @param stats What the agent's turn cost, when this is the last message of one.
+         * @return The ID of the message that was written.
          */
         suspend operator fun invoke(
             threadId: String,
@@ -46,7 +49,9 @@ class SendMessageUseCase
             targetPackageName: String? = null,
             attachments: List<MessageAttachment> = emptyList(),
             confirmationId: String? = null,
-        ) {
+            notice: ChatNotice? = null,
+            stats: TurnStats? = null,
+        ): String {
             val message =
                 MessageEntity(
                     messageId = UUID.randomUUID().toString(),
@@ -59,7 +64,14 @@ class SendMessageUseCase
                     targetPackageName = targetPackageName,
                     attachments = attachments,
                     confirmationId = confirmationId,
+                    noticeKind = notice?.kind?.name,
+                    noticeArgs = notice?.encodeArgs(),
+                    durationMillis = stats?.durationMillis,
+                    promptTokens = stats?.promptTokens,
+                    completionTokens = stats?.completionTokens,
+                    totalTokens = stats?.totalTokens,
                 )
             chatRepository.sendMessage(message)
+            return message.messageId
         }
     }

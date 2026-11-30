@@ -17,6 +17,7 @@ package com.example.appfunctions.agent.llm.gemini
 
 import com.example.appfunctions.agent.domain.LlmResponsePart
 import com.example.appfunctions.agent.llm.core.LlmError
+import com.example.appfunctions.agent.llm.core.TokenUsage
 
 /** What the Gemini Interactions engine made of one response, before it becomes a neutral turn. */
 internal sealed class GeminiInteractionResult {
@@ -24,6 +25,8 @@ internal sealed class GeminiInteractionResult {
     data class Success(
         val interactionId: String,
         val parts: List<LlmResponsePart>,
+        /** The tokens the request used, when the response says. */
+        val usage: TokenUsage? = null,
     ) : GeminiInteractionResult()
 
     data class Error(
