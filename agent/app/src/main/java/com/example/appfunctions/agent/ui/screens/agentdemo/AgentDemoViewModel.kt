@@ -21,7 +21,6 @@ import androidx.lifecycle.viewModelScope
 import com.example.appfunctions.agent.MainActivity
 import com.example.appfunctions.agent.data.LlmModel
 import com.example.appfunctions.agent.data.LlmProviderName
-import com.example.appfunctions.agent.data.SettingsRepository
 import com.example.appfunctions.agent.data.db.entities.MessageProcessingStatus
 import com.example.appfunctions.agent.data.db.entities.MessageRole
 import com.example.appfunctions.agent.data.db.entities.ThreadEntity
@@ -43,7 +42,9 @@ import com.example.appfunctions.agent.domain.liveProviderFor
 import com.example.appfunctions.agent.domain.pendingintent.ConsumePendingIntentUseCase
 import com.example.appfunctions.agent.domain.pendingintent.LaunchPendingIntentUseCase
 import com.example.appfunctions.agent.domain.pendingintent.ObserveActivePendingIntentsUseCase
-import com.example.appfunctions.agent.llm.configuration.ProviderConfigurationRepository
+import com.example.appfunctions.agent.llm.configuration.ProviderProfileRepository
+import com.example.appfunctions.agent.llm.configuration.ProviderResolver
+import com.example.appfunctions.agent.llm.configuration.activeProviderType
 import com.example.appfunctions.agent.llm.core.ModelDiscoveryResult
 import com.example.appfunctions.agent.llm.core.resolveDefaultModel
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -71,9 +72,9 @@ class AgentDemoViewModel
         private val liveAgentOrchestrator: LiveAgentOrchestrator,
         private val checkAudioPermissionUseCase: CheckAudioPermissionUseCase,
         private val checkVoiceServiceActiveUseCase: CheckVoiceServiceActiveUseCase,
-        private val settingsRepository: SettingsRepository,
+        private val profiles: ProviderProfileRepository,
         private val llmProviderFactory: LlmProviderFactory,
-        private val providerConfigurations: ProviderConfigurationRepository,
+        private val providerResolver: ProviderResolver,
         private val observeActivePendingIntentsUseCase: ObserveActivePendingIntentsUseCase,
         private val launchPendingIntentUseCase: LaunchPendingIntentUseCase,
         private val consumePendingIntentUseCase: ConsumePendingIntentUseCase,
@@ -92,15 +93,15 @@ class AgentDemoViewModel
 
         init {
             viewModelScope.launch {
-                providerConfigurations.allConfigurations().collectLatest { configurations ->
+                providerResolver.readyConfigurations().collectLatest { configurations ->
                     val choicesByProvider =
-                        configurations.map { (providerName, configuration) ->
+                        configurations.distinctBy { it.providerType }.map { configuration ->
                             val provider = llmProviderFactory.create(configuration)
                             val models =
                                 (provider.listModels() as? ModelDiscoveryResult.Success)
                                     ?.models
                                     .orEmpty()
-                                    .map { it.toLlmModel(providerName) }
+                                    .map { it.toLlmModel(configuration.providerType) }
                             ModelChoices(models, provider.resolveDefaultModel(models))
                         }
                     val choices =
@@ -144,7 +145,7 @@ class AgentDemoViewModel
                 combine(
                     combine(
                         manageThreadsUseCase.getThreads(),
-                        settingsRepository.selectedProvider,
+                        profiles.activeProviderType,
                         agentOrchestrator.status,
                         liveAgentOrchestrator.activeSession,
                     ) { threads, provider, status, activeLiveSession ->
@@ -383,7 +384,7 @@ class AgentDemoViewModel
                 viewModelScope.launch {
                     val previousThreadId =
                         (_uiState.value as? AgentUiState.Loaded)?.currentThread?.threadId
-                    val selectedProvider = settingsRepository.selectedProvider.first()
+                    val selectedProvider = profiles.activeProviderType.first()
                     val liveModel =
                         llmProviderFactory.liveProviderFor(selectedProvider)?.liveModel
                             ?: return@launch

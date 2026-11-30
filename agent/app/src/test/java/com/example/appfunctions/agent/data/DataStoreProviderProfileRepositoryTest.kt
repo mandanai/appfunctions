@@ -15,6 +15,7 @@
  */
 package com.example.appfunctions.agent.data
 
+import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
@@ -25,8 +26,12 @@ import com.example.appfunctions.agent.data.security.KeystoreCredentialRepository
 import com.example.appfunctions.agent.llm.configuration.CredentialRef
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.configuration.Secret
+import io.mockk.every
+import io.mockk.mockkStatic
+import io.mockk.unmockkStatic
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -42,19 +47,28 @@ class DataStoreProviderProfileRepositoryTest {
     @get:Rule val temporaryFolder = TemporaryFolder()
 
     private lateinit var settings: DataStore<Preferences>
+    private lateinit var cipher: FakeSecretCipher
     private lateinit var credentials: KeystoreCredentialRepository
     private lateinit var repository: DataStoreProviderProfileRepository
 
     private val geminiRef = CredentialRef(ProviderProfile.DEFAULT_GEMINI_ID)
     private val openAiRef = CredentialRef(ProviderProfile.DEFAULT_OPENAI_COMPATIBLE_ID)
 
+    @After
+    fun tearDown() {
+        unmockkStatic(Log::class)
+    }
+
     @Before
     fun setUp() {
+        mockkStatic(Log::class)
+        every { Log.w(any<String>(), any<String>()) } returns 0
         settings = PreferenceDataStoreFactory.create(produceFile = { temporaryFolder.newFile("settings.preferences_pb") })
+        cipher = FakeSecretCipher()
         credentials =
             KeystoreCredentialRepository(
                 PreferenceDataStoreFactory.create(produceFile = { temporaryFolder.newFile("credentials.preferences_pb") }),
-                FakeSecretCipher(),
+                cipher,
             )
         repository = DataStoreProviderProfileRepository(settings, credentials, LegacyProviderSettingsMigration(settings, credentials))
     }
@@ -247,6 +261,41 @@ class DataStoreProviderProfileRepositoryTest {
             assertEquals(2, repository.profiles.first().size)
             assertEquals("oa-key", credentials.get(openAiRef)?.reveal())
             assertTrue(settings.data.first().asMap().keys.none { it.name in LEGACY_KEYS })
+        }
+
+    @Test
+    fun legacyMigration_keepsThePlaintextWhenTheStoredKeyCannotBeReadBack() =
+        runTest {
+            settings.edit { it[stringPreferencesKey("gemini_api_key")] = "gem-key" }
+            cipher.keyInvalidated = true
+
+            assertEquals(listOf(ProviderProfile.DEFAULT_GEMINI_ID), repository.profiles.first().map { it.id })
+
+            val untouched = settings.data.first()
+            assertEquals("gem-key", untouched[stringPreferencesKey("gemini_api_key")])
+            assertNull(untouched[ProviderProfileKeys.PROFILES])
+
+            cipher.keyInvalidated = false
+            repository.profiles.first()
+
+            assertEquals("gem-key", credentials.get(geminiRef)?.reveal())
+            assertNull(settings.data.first()[stringPreferencesKey("gemini_api_key")])
+        }
+
+    @Test
+    fun legacyMigration_keepsThePlaintextWhenTheKeystoreCannotEncrypt() =
+        runTest {
+            settings.edit { it[stringPreferencesKey("openai_api_key")] = "oa-key" }
+            cipher.encryptFails = true
+
+            repository.profiles.first()
+
+            assertEquals("oa-key", settings.data.first()[stringPreferencesKey("openai_api_key")])
+            assertNull(settings.data.first()[ProviderProfileKeys.PROFILES])
+
+            cipher.encryptFails = false
+            assertEquals(2, repository.profiles.first().size)
+            assertEquals("oa-key", credentials.get(openAiRef)?.reveal())
         }
 
     private companion object {

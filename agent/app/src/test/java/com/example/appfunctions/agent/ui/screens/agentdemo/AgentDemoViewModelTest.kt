@@ -20,7 +20,6 @@ import androidx.lifecycle.ViewModelStore
 import com.example.appfunctions.agent.MainActivity
 import com.example.appfunctions.agent.data.LlmModel
 import com.example.appfunctions.agent.data.LlmProviderName
-import com.example.appfunctions.agent.data.SettingsRepository
 import com.example.appfunctions.agent.data.db.entities.MessageEntity
 import com.example.appfunctions.agent.data.db.entities.MessageProcessingStatus
 import com.example.appfunctions.agent.data.db.entities.MessageRole
@@ -44,7 +43,10 @@ import com.example.appfunctions.agent.domain.pendingintent.ConsumePendingIntentU
 import com.example.appfunctions.agent.domain.pendingintent.LaunchPendingIntentUseCase
 import com.example.appfunctions.agent.domain.pendingintent.ObserveActivePendingIntentsUseCase
 import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
-import com.example.appfunctions.agent.llm.configuration.ProviderConfigurationRepository
+import com.example.appfunctions.agent.llm.configuration.ProviderProfile
+import com.example.appfunctions.agent.llm.configuration.ProviderProfileRepository
+import com.example.appfunctions.agent.llm.configuration.ProviderResolver
+import com.example.appfunctions.agent.llm.configuration.Secret
 import com.example.appfunctions.agent.llm.core.LlmError
 import com.example.appfunctions.agent.llm.core.LlmProvider
 import com.example.appfunctions.agent.llm.core.ModelDiscoveryResult
@@ -57,6 +59,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -81,10 +84,10 @@ class AgentDemoViewModelTest {
     private lateinit var liveAgentOrchestrator: LiveAgentOrchestrator
     private lateinit var checkAudioPermissionUseCase: CheckAudioPermissionUseCase
     private lateinit var checkVoiceServiceActiveUseCase: CheckVoiceServiceActiveUseCase
-    private lateinit var settingsRepository: SettingsRepository
+    private lateinit var profiles: ProviderProfileRepository
     private lateinit var llmProviderFactory: LlmProviderFactory
     private lateinit var llmProvider: LlmProvider
-    private lateinit var providerConfigurations: ProviderConfigurationRepository
+    private lateinit var providerResolver: ProviderResolver
     private lateinit var liveLlmProvider: LiveLlmProvider
     private lateinit var savedStateHandle: SavedStateHandle
     private lateinit var observeActivePendingIntentsUseCase: ObserveActivePendingIntentsUseCase
@@ -102,9 +105,7 @@ class AgentDemoViewModelTest {
     private val threadsFlow = MutableStateFlow<List<ThreadEntity>>(emptyList())
     private val selectedProviderFlow = MutableStateFlow<LlmProviderName>(LlmProviderName.GEMINI)
     private val configurationsFlow =
-        MutableStateFlow<Map<LlmProviderName, ProviderConfiguration>>(
-            mapOf(LlmProviderName.GEMINI to ProviderConfiguration.Gemini("test-api-key")),
-        )
+        MutableStateFlow<List<ProviderConfiguration>>(listOf(geminiConfiguration("test-api-key")))
     private val agentStatusFlow = MutableStateFlow<AgentStatus>(AgentStatus.Idle)
     private val activeLiveSessionFlow = MutableStateFlow<ActiveLiveSession?>(null)
     private val messagesFlow = MutableStateFlow<List<MessageEntity>>(emptyList())
@@ -121,10 +122,10 @@ class AgentDemoViewModelTest {
         liveAgentOrchestrator = mockk(relaxed = true)
         checkAudioPermissionUseCase = mockk()
         checkVoiceServiceActiveUseCase = mockk()
-        settingsRepository = mockk()
+        profiles = mockk()
         llmProviderFactory = mockk()
         llmProvider = mockk()
-        providerConfigurations = mockk()
+        providerResolver = mockk()
         liveLlmProvider = mockk()
         savedStateHandle = SavedStateHandle()
         observeActivePendingIntentsUseCase = mockk()
@@ -139,8 +140,8 @@ class AgentDemoViewModelTest {
         } returns emptyFlow()
 
         every { manageThreadsUseCase.getThreads() } returns threadsFlow
-        every { settingsRepository.selectedProvider } returns selectedProviderFlow
-        every { providerConfigurations.allConfigurations() } returns configurationsFlow
+        every { profiles.activeProfile } returns selectedProviderFlow.map { ProviderProfile.defaultGemini().copy(providerType = it) }
+        every { providerResolver.readyConfigurations() } returns configurationsFlow
         every { llmProviderFactory.create(any()) } returns llmProvider
         coEvery { llmProvider.listModels() } returns modelListing(testModelFlash, testModelPro)
         every { llmProvider.defaultModelName } returns null
@@ -162,6 +163,21 @@ class AgentDemoViewModelTest {
         Dispatchers.resetMain()
     }
 
+    private fun geminiConfiguration(key: String) = ProviderConfiguration.Gemini(ProviderProfile.defaultGemini(), Secret(key))
+
+    private fun openAiConfiguration(key: String) =
+        ProviderConfiguration.OpenAiCompatible(
+            profile =
+                ProviderProfile(
+                    id = "openai",
+                    displayName = "OpenAI",
+                    providerType = LlmProviderName.OPENAI_COMPATIBLE,
+                    baseUrl = "https://api.openai.com/v1",
+                ),
+            baseUrl = "https://api.openai.com/v1",
+            apiKey = Secret(key),
+        )
+
     private fun modelListing(vararg models: LlmModel): ModelDiscoveryResult =
         ModelDiscoveryResult.Success(models.map { ModelInfo(it.modelName) })
 
@@ -175,9 +191,9 @@ class AgentDemoViewModelTest {
             liveAgentOrchestrator,
             checkAudioPermissionUseCase,
             checkVoiceServiceActiveUseCase,
-            settingsRepository,
+            profiles,
             llmProviderFactory,
-            providerConfigurations,
+            providerResolver,
             observeActivePendingIntentsUseCase,
             launchPendingIntentUseCase,
             consumePendingIntentUseCase,
@@ -587,11 +603,7 @@ class AgentDemoViewModelTest {
     fun `availableModels include the models of every configured provider`() =
         runTest {
             openAiProviderListing(openAiModel)
-            configurationsFlow.value =
-                mapOf(
-                    LlmProviderName.GEMINI to ProviderConfiguration.Gemini("key"),
-                    LlmProviderName.OPENAI_COMPATIBLE to ProviderConfiguration.OpenAiCompatible("https://api.openai.com/v1", "sk", null),
-                )
+            configurationsFlow.value = listOf(geminiConfiguration("key"), openAiConfiguration("sk"))
             threadsFlow.value = listOf(ThreadEntity("thread-1", 1L, testModelFlash, null))
 
             viewModel = createViewModel()
@@ -605,7 +617,7 @@ class AgentDemoViewModelTest {
     @Test
     fun `a provider that is not configured contributes no models`() =
         runTest {
-            configurationsFlow.value = mapOf(LlmProviderName.GEMINI to ProviderConfiguration.Gemini("key"))
+            configurationsFlow.value = listOf(geminiConfiguration("key"))
             openAiProviderListing(openAiModel)
             threadsFlow.value = listOf(ThreadEntity("thread-1", 1L, testModelFlash, null))
 
@@ -621,8 +633,7 @@ class AgentDemoViewModelTest {
     fun `when only the OpenAI provider is configured its model becomes the default for new threads`() =
         runTest {
             openAiProviderListing(openAiModel)
-            configurationsFlow.value =
-                mapOf(LlmProviderName.OPENAI_COMPATIBLE to ProviderConfiguration.OpenAiCompatible("https://api.openai.com/v1", "sk", null))
+            configurationsFlow.value = listOf(openAiConfiguration("sk"))
             threadsFlow.value = emptyList()
             coEvery { manageThreadsUseCase.createThread(any()) } returns "new-thread"
 

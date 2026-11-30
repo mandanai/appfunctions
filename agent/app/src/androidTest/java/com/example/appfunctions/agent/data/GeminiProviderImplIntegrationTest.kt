@@ -16,6 +16,9 @@
 package com.example.appfunctions.agent.data
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
+import com.example.appfunctions.agent.llm.configuration.ProviderProfile
+import com.example.appfunctions.agent.llm.configuration.Secret
 import com.example.appfunctions.agent.llm.core.LlmProvider
 import com.example.appfunctions.agent.llm.gemini.GeminiChatProvider
 import io.ktor.client.HttpClient
@@ -30,5 +33,9 @@ class GeminiProviderImplIntegrationTest : LlmProviderIntegrationTestBase() {
     override fun createProvider(
         httpClient: HttpClient,
         apiKey: String,
-    ): LlmProvider = GeminiChatProvider(apiKey, GeminiProviderImpl(httpClient, GeminiToolConverter()))
+    ): LlmProvider =
+        GeminiChatProvider(
+            ProviderConfiguration.Gemini(ProviderProfile.defaultGemini(), Secret(apiKey)),
+            GeminiProviderImpl(httpClient, GeminiToolConverter()),
+        )
 }

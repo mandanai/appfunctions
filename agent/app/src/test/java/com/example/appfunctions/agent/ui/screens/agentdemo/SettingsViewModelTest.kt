@@ -20,11 +20,16 @@ import androidx.compose.runtime.snapshots.Snapshot
 import com.example.appfunctions.agent.data.GeminiLiveVoice
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.ServiceTier
-import com.example.appfunctions.agent.data.SettingsRepository
 import com.example.appfunctions.agent.domain.FakeLlmProvider
 import com.example.appfunctions.agent.domain.LlmProviderFactory
-import com.example.appfunctions.agent.llm.configuration.OpenAiSettings
+import com.example.appfunctions.agent.llm.configuration.CredentialRef
+import com.example.appfunctions.agent.llm.configuration.CredentialRepository
+import com.example.appfunctions.agent.llm.configuration.FakeCredentialRepository
+import com.example.appfunctions.agent.llm.configuration.FakeProviderProfileRepository
 import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
+import com.example.appfunctions.agent.llm.configuration.ProviderProfile
+import com.example.appfunctions.agent.llm.configuration.ProviderTimeouts
+import com.example.appfunctions.agent.llm.configuration.Secret
 import com.example.appfunctions.agent.llm.core.ConnectionTestResult
 import com.example.appfunctions.agent.llm.core.LlmError
 import com.example.appfunctions.agent.security.BaseUrlValidator
@@ -34,9 +39,7 @@ import io.mockk.slot
 import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -46,6 +49,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -57,13 +61,37 @@ class SettingsViewModelTest {
     private val llmProviderFactory: LlmProviderFactory = mockk()
     private lateinit var viewModel: SettingsViewModel
     private lateinit var fakeRepository: FakeSettingsRepository
+    private lateinit var profiles: FakeProviderProfileRepository
+    private lateinit var credentials: FakeCredentialRepository
     private val testDispatcher = UnconfinedTestDispatcher()
+
+    private val geminiRef = CredentialRef(ProviderProfile.DEFAULT_GEMINI_ID)
+    private val openAiId = ProviderProfile.DEFAULT_OPENAI_COMPATIBLE_ID
+    private val openAiRef = CredentialRef(openAiId)
+
+    private fun storedOpenAiProfile(
+        baseUrl: String = "https://stored.example.com/v1",
+        model: String? = "stored-model",
+        withCredential: Boolean = true,
+    ) = ProviderProfile(
+        id = openAiId,
+        displayName = LlmProviderName.OPENAI_COMPATIBLE.displayName,
+        providerType = LlmProviderName.OPENAI_COMPATIBLE,
+        baseUrl = baseUrl,
+        modelId = model,
+        credentialRef = openAiRef.takeIf { withCredential },
+    )
+
+    private fun newViewModel(credentialRepository: CredentialRepository = credentials) =
+        SettingsViewModel(fakeRepository, llmProviderFactory, profiles, credentialRepository)
 
     @Before
     fun setUp() {
         Dispatchers.setMain(testDispatcher)
         fakeRepository = FakeSettingsRepository()
-        viewModel = SettingsViewModel(fakeRepository, llmProviderFactory)
+        profiles = FakeProviderProfileRepository()
+        credentials = FakeCredentialRepository()
+        viewModel = newViewModel()
     }
 
     @After
@@ -72,32 +100,42 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun uiState_reflectsRepositoryValues() =
+    fun uiState_reflectsStoredValues() =
         runTest {
-            fakeRepository.setGeminiApiKey("gemini_key")
-            fakeRepository.setSelectedProvider(LlmProviderName.GEMINI)
+            credentials.put(geminiRef, Secret("gemini_key"))
 
             // Recreate ViewModel to trigger init load
-            viewModel = SettingsViewModel(fakeRepository, llmProviderFactory)
+            viewModel = newViewModel()
 
             val job = backgroundScope.launch { viewModel.uiState.collect {} }
             testScheduler.advanceUntilIdle()
 
             assertEquals("gemini_key", viewModel.geminiApiKeyState.text.toString())
-
-            val uiState = viewModel.uiState.value
-            assertEquals(LlmProviderName.GEMINI, uiState.selectedProvider)
+            assertEquals(LlmProviderName.GEMINI, viewModel.uiState.value.selectedProvider)
 
             job.cancel()
         }
 
     @Test
-    fun updateGeminiApiKey_updatesRepository() =
+    fun uiState_selectedProviderFollowsTheActiveProfile() =
+        runTest {
+            profiles.upsert(storedOpenAiProfile())
+            profiles.setActive(openAiId)
+            val job = backgroundScope.launch { viewModel.uiState.collect {} }
+            testScheduler.advanceUntilIdle()
+
+            assertEquals(LlmProviderName.OPENAI_COMPATIBLE, viewModel.uiState.value.selectedProvider)
+
+            job.cancel()
+        }
+
+    @Test
+    fun updateGeminiApiKey_storesTheTrimmedCredential() =
         runTest {
             val job = backgroundScope.launch { viewModel.uiState.collect {} }
 
             Snapshot.withMutableSnapshot {
-                viewModel.geminiApiKeyState.edit { replace(0, length, "new_gemini_key") }
+                viewModel.geminiApiKeyState.edit { replace(0, length, " new_gemini_key ") }
             }
             Snapshot.sendApplyNotifications()
             yield()
@@ -106,24 +144,40 @@ class SettingsViewModelTest {
 
             testScheduler.advanceUntilIdle()
 
-            assertEquals("new_gemini_key", fakeRepository.geminiApiKey.first())
+            assertEquals("new_gemini_key", credentials.get(geminiRef)?.reveal())
 
             job.cancel()
         }
 
     @Test
-    fun setSelectedProvider_updatesRepository() =
+    fun saveSettings_withUnchangedKeys_doesNotRewriteTheCredentials() =
         runTest {
-            val job = backgroundScope.launch { viewModel.uiState.collect {} }
+            credentials.put(geminiRef, Secret("gemini_key"))
+            credentials.put(openAiRef, Secret("stored-key"))
+            profiles.upsert(storedOpenAiProfile())
+            viewModel = newViewModel()
+            testScheduler.advanceUntilIdle()
+            val writesBefore = credentials.putCount
 
-            viewModel.setSelectedProvider(LlmProviderName.GEMINI)
-
+            viewModel.saveSettings()
+            testScheduler.advanceUntilIdle()
+            viewModel.saveSettings()
             testScheduler.advanceUntilIdle()
 
-            val uiState = viewModel.uiState.value
-            assertEquals(LlmProviderName.GEMINI, uiState.selectedProvider)
+            assertEquals(writesBefore, credentials.putCount)
+        }
 
-            job.cancel()
+    @Test
+    fun clearingTheGeminiApiKey_deletesTheCredential() =
+        runTest {
+            credentials.put(geminiRef, Secret("gemini_key"))
+            viewModel = newViewModel()
+            viewModel.geminiApiKeyState.setTextAndPlaceCursorAtEnd("")
+
+            viewModel.saveSettings()
+            testScheduler.advanceUntilIdle()
+
+            assertNull(credentials.get(geminiRef))
         }
 
     @Test
@@ -182,7 +236,20 @@ class SettingsViewModelTest {
             val state = runConnectionTest("http://localhost:11434/v1/", apiKey = "  ", model = " llama3 ")
 
             assertEquals(ConnectionTestUiState.Success(42), state)
-            assertEquals(ProviderConfiguration.OpenAiCompatible("http://localhost:11434/v1", null, "llama3"), configuration.captured)
+            val expectedProfile = storedOpenAiProfile(baseUrl = "http://localhost:11434/v1", model = "llama3", withCredential = false)
+            assertEquals(ProviderConfiguration.OpenAiCompatible(expectedProfile, "http://localhost:11434/v1", null), configuration.captured)
+        }
+
+    @Test
+    fun testOpenAiConnection_passesTheTypedKeyAsASecretWithoutStoringIt() =
+        runTest {
+            val configuration = slot<ProviderConfiguration>()
+            every { llmProviderFactory.create(capture(configuration)) } returns FakeLlmProvider()
+
+            runConnectionTest("https://api.openai.com/v1", apiKey = " sk-typed ")
+
+            assertEquals(Secret("sk-typed"), configuration.captured.apiKey)
+            assertNull(credentials.get(openAiRef))
         }
 
     @Test
@@ -221,35 +288,69 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun saveSettings_afterLoading_persistsTheTrimmedOpenAiSettings() =
+    fun saveSettings_afterLoading_updatesTheStoredOpenAiProfileAndCredential() =
         runTest {
-            fakeRepository.setOpenAiSettings(OpenAiSettings("https://stored.example.com/v1", "stored-key", "stored-model"))
-            viewModel = SettingsViewModel(fakeRepository, llmProviderFactory)
+            profiles.upsert(storedOpenAiProfile().copy(timeouts = ProviderTimeouts(readMillis = 7_000)))
+            credentials.put(openAiRef, Secret("stored-key"))
+            viewModel = newViewModel()
             testScheduler.advanceUntilIdle()
             assertEquals("https://stored.example.com/v1", viewModel.openAiBaseUrlState.text.toString())
+            assertEquals("stored-key", viewModel.openAiApiKeyState.text.toString())
 
             viewModel.openAiApiKeyState.setTextAndPlaceCursorAtEnd("")
             viewModel.openAiDefaultModelState.setTextAndPlaceCursorAtEnd("  new-model ")
             viewModel.saveSettings()
             testScheduler.advanceUntilIdle()
 
-            assertEquals(OpenAiSettings("https://stored.example.com/v1", null, "new-model"), fakeRepository.openAiSettings.first())
+            val saved = profiles.get(openAiId)!!
+            assertEquals("https://stored.example.com/v1", saved.baseUrl)
+            assertEquals("new-model", saved.modelId)
+            assertNull(saved.credentialRef)
+            assertEquals(7_000L, saved.timeouts.readMillis)
+            assertNull(credentials.get(openAiRef))
+        }
+
+    @Test
+    fun saveSettings_withAKey_createsTheProfileWithItsCredential() =
+        runTest {
+            viewModel.openAiBaseUrlState.setTextAndPlaceCursorAtEnd("https://example.com/v1")
+            viewModel.openAiApiKeyState.setTextAndPlaceCursorAtEnd(" sk-new ")
+
+            viewModel.saveSettings()
+            testScheduler.advanceUntilIdle()
+
+            val saved = profiles.get(openAiId)!!
+            assertEquals("https://example.com/v1", saved.baseUrl)
+            assertEquals(openAiRef, saved.credentialRef)
+            assertEquals("sk-new", credentials.get(openAiRef)?.reveal())
+        }
+
+    @Test
+    fun saveSettings_withAnUntouchedForm_createsNoOpenAiProfile() =
+        runTest {
+            viewModel.saveSettings()
+            testScheduler.advanceUntilIdle()
+
+            assertNull(profiles.get(openAiId))
         }
 
     @Test
     fun saveSettings_beforeTheStoredSettingsLoaded_keepsThem() =
         runTest {
-            val slowRepository = FakeSettingsRepository()
-            slowRepository.setOpenAiSettings(OpenAiSettings("https://stored.example.com/v1", "stored-key", null))
+            profiles.upsert(storedOpenAiProfile())
+            credentials.put(openAiRef, Secret("stored-key"))
+            credentials.put(geminiRef, Secret("gemini_key"))
             val neverLoads =
-                object : SettingsRepository by slowRepository {
-                    override val openAiSettings: Flow<OpenAiSettings> = emptyFlow()
+                object : CredentialRepository by credentials {
+                    override suspend fun get(ref: CredentialRef): Secret? = awaitCancellation()
                 }
-            viewModel = SettingsViewModel(neverLoads, llmProviderFactory)
+            viewModel = newViewModel(neverLoads)
 
             viewModel.saveSettings()
             testScheduler.advanceUntilIdle()
 
-            assertEquals(OpenAiSettings("https://stored.example.com/v1", "stored-key", null), slowRepository.openAiSettings.first())
+            assertEquals("stored-key", credentials.get(openAiRef)?.reveal())
+            assertEquals("gemini_key", credentials.get(geminiRef)?.reveal())
+            assertEquals(storedOpenAiProfile(), profiles.get(openAiId))
         }
 }

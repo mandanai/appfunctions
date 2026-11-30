@@ -15,6 +15,7 @@
  */
 package com.example.appfunctions.agent.data
 
+import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
@@ -37,6 +38,8 @@ import kotlinx.serialization.encodeToString
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
+
+private const val TAG = "ProviderProfiles"
 
 internal object ProviderProfileKeys {
     val PROFILES = stringPreferencesKey("provider_profiles_v1")
@@ -139,8 +142,10 @@ class DataStoreProviderProfileRepository
                     try {
                         ProviderProfileJson.decodeFromString<List<ProviderProfile>>(json)
                     } catch (e: SerializationException) {
+                        Log.w(TAG, "Stored provider profiles are unreadable and read as empty: ${e.javaClass.simpleName}")
                         emptyList()
                     } catch (e: IllegalArgumentException) {
+                        Log.w(TAG, "Stored provider profiles are unreadable and read as empty: ${e.javaClass.simpleName}")
                         emptyList()
                     }
                 }.orEmpty()

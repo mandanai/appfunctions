@@ -15,6 +15,7 @@
  */
 package com.example.appfunctions.agent.data.security
 
+import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
@@ -23,10 +24,15 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import com.example.appfunctions.agent.llm.configuration.CredentialRef
 import com.example.appfunctions.agent.llm.configuration.Secret
 import com.example.appfunctions.agent.llm.configuration.has
+import io.mockk.every
+import io.mockk.mockkStatic
+import io.mockk.unmockkStatic
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -43,8 +49,15 @@ class KeystoreCredentialRepositoryTest {
 
     private val ref = CredentialRef("p1")
 
+    @After
+    fun tearDown() {
+        unmockkStatic(Log::class)
+    }
+
     @Before
     fun setUp() {
+        mockkStatic(Log::class)
+        every { Log.w(any<String>(), any<String>()) } returns 0
         dataStore = PreferenceDataStoreFactory.create(produceFile = { temporaryFolder.newFile("credentials.preferences_pb") })
         cipher = FakeSecretCipher()
         repository = KeystoreCredentialRepository(dataStore, cipher)
@@ -100,6 +113,26 @@ class KeystoreCredentialRepositoryTest {
             dataStore.edit { it[stringPreferencesKey("cred_p1")] = "%%% not base64 %%%" }
             assertNull(repository.get(ref))
             assertFalse(repository.has(ref).first())
+        }
+
+    @Test
+    fun versions_changeWhenTheSecretIsReplacedUnderTheSameRef() =
+        runTest {
+            repository.put(ref, Secret("key-A"))
+            val before = repository.versions().first()
+
+            repository.put(ref, Secret("key-B"))
+            val after = repository.versions().first()
+
+            assertEquals(before.keys, after.keys)
+            assertNotEquals(before[ref], after[ref])
+        }
+
+    @Test
+    fun versions_doNotRevealTheSecret() =
+        runTest {
+            repository.put(ref, Secret("key-A"))
+            assertFalse(repository.versions().first().toString().contains("key-A"))
         }
 
     @Test

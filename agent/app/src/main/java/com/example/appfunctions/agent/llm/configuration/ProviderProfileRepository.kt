@@ -15,7 +15,10 @@
  */
 package com.example.appfunctions.agent.llm.configuration
 
+import com.example.appfunctions.agent.data.LlmProviderName
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /** Persistent, non-sensitive provider profiles and the choice of the active one. */
 interface ProviderProfileRepository {
@@ -41,3 +44,7 @@ interface ProviderProfileRepository {
     /** Resets the built-in Gemini profile to its defaults, keeps its credential, and makes it active. */
     suspend fun restoreDefaultGemini()
 }
+
+/** The provider type new threads and Live start on. */
+val ProviderProfileRepository.activeProviderType: Flow<LlmProviderName>
+    get() = activeProfile.map { it.providerType }.distinctUntilChanged()

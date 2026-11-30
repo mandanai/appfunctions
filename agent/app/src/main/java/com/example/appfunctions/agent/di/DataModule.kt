@@ -48,10 +48,11 @@ import com.example.appfunctions.agent.data.security.KeystoreSecretCipher
 import com.example.appfunctions.agent.data.security.SecretCipher
 import com.example.appfunctions.agent.domain.LiveAudioSessionFactory
 import com.example.appfunctions.agent.domain.LlmProviderFactory
+import com.example.appfunctions.agent.llm.configuration.BuiltInGeminiKey
 import com.example.appfunctions.agent.llm.configuration.CredentialRepository
-import com.example.appfunctions.agent.llm.configuration.ProviderConfigurationRepository
+import com.example.appfunctions.agent.llm.configuration.DefaultProviderResolver
 import com.example.appfunctions.agent.llm.configuration.ProviderProfileRepository
-import com.example.appfunctions.agent.llm.configuration.SettingsProviderConfigurationRepository
+import com.example.appfunctions.agent.llm.configuration.ProviderResolver
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -90,7 +91,7 @@ abstract class DataModule {
 
     @Binds
     @Singleton
-    abstract fun bindProviderConfigurationRepository(impl: SettingsProviderConfigurationRepository): ProviderConfigurationRepository
+    abstract fun bindProviderResolver(impl: DefaultProviderResolver): ProviderResolver
 
     @Binds
     @Singleton
@@ -132,6 +133,10 @@ abstract class DataModule {
         ): DataStore<Preferences> {
             return context.settingsDataStore
         }
+
+        @Provides
+        @Singleton
+        fun provideBuiltInGeminiKey(): BuiltInGeminiKey = BuiltInGeminiKey.fromBuildConfig()
 
         @Provides
         @Singleton

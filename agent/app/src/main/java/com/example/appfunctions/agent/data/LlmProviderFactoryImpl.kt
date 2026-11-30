@@ -17,14 +17,17 @@ package com.example.appfunctions.agent.data
 
 import com.example.appfunctions.agent.domain.LiveLlmProvider
 import com.example.appfunctions.agent.domain.LlmProviderFactory
+import com.example.appfunctions.agent.domain.ProviderResult
 import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
-import com.example.appfunctions.agent.llm.configuration.ProviderConfigurationRepository
+import com.example.appfunctions.agent.llm.configuration.ProviderProfile
+import com.example.appfunctions.agent.llm.configuration.ProviderResolution
+import com.example.appfunctions.agent.llm.configuration.ProviderResolver
+import com.example.appfunctions.agent.llm.configuration.failureMessage
 import com.example.appfunctions.agent.llm.core.LlmProvider
 import com.example.appfunctions.agent.llm.gemini.GeminiChatProvider
 import com.example.appfunctions.agent.llm.openai.OpenAiCompatibleProvider
 import com.example.appfunctions.agent.llm.openai.OpenAiToolConverter
 import io.ktor.client.HttpClient
-import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -33,17 +36,24 @@ import javax.inject.Singleton
 class LlmProviderFactoryImpl
     @Inject
     constructor(
-        private val configurations: ProviderConfigurationRepository,
+        private val resolver: ProviderResolver,
         private val geminiEngine: GeminiProviderImpl,
         private val geminiLiveProvider: GeminiLiveProviderImpl,
         private val httpClient: HttpClient,
         private val openAiToolConverter: OpenAiToolConverter,
     ) : LlmProviderFactory {
-        override suspend fun getProvider(name: LlmProviderName): LlmProvider? = configurations.configuration(name).first()?.let(::create)
+        override suspend fun getProvider(profile: ProviderProfile): ProviderResult =
+            when (val resolution = resolver.resolve(profile)) {
+                is ProviderResolution.Ready -> ProviderResult.Ready(create(resolution.configuration), resolution.configuration)
+                else -> ProviderResult.Unavailable(checkNotNull(resolution.failureMessage))
+            }
+
+        override suspend fun getProvider(name: LlmProviderName): LlmProvider? =
+            resolver.profileFor(name)?.let { (getProvider(it) as? ProviderResult.Ready)?.provider }
 
         override fun create(configuration: ProviderConfiguration): LlmProvider =
             when (configuration) {
-                is ProviderConfiguration.Gemini -> GeminiChatProvider(configuration.apiKey, geminiEngine)
+                is ProviderConfiguration.Gemini -> GeminiChatProvider(configuration, geminiEngine)
                 is ProviderConfiguration.OpenAiCompatible ->
                     OpenAiCompatibleProvider(configuration, httpClient, openAiToolConverter)
             }

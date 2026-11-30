@@ -26,11 +26,14 @@ import com.example.appfunctions.agent.domain.appfunction.findToolByName
 import com.example.appfunctions.agent.domain.appfunction.resolveToolName
 import com.example.appfunctions.agent.domain.appfunction.selectDistinctTools
 import com.example.appfunctions.agent.domain.toArgumentsMap
+import com.example.appfunctions.agent.llm.configuration.ProviderTimeouts
 import com.example.appfunctions.agent.llm.core.LlmError
 import com.example.appfunctions.agent.llm.core.ModelDiscoveryResult
 import com.example.appfunctions.agent.llm.core.ModelInfo
 import com.example.appfunctions.agent.llm.mapping.llmErrorForStatus
 import io.ktor.client.HttpClient
+import io.ktor.client.plugins.timeout
+import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -67,7 +70,10 @@ class GeminiProviderImpl
         val defaultModelName: String = DEFAULT_MODEL_NAME
 
         /** Lists the Gemini models that can run the agent's chat with function calling, in API order. */
-        suspend fun discoverModels(apiKey: String?): ModelDiscoveryResult {
+        suspend fun discoverModels(
+            apiKey: String?,
+            timeouts: ProviderTimeouts = ProviderTimeouts(),
+        ): ModelDiscoveryResult {
             if (apiKey.isNullOrBlank()) {
                 return ModelDiscoveryResult.Failure(LlmError.NotConfigured("Gemini API key is missing"))
             }
@@ -76,6 +82,7 @@ class GeminiProviderImpl
                 try {
                     httpClient.get(GEMINI_MODELS_URL) {
                         header(HEADER_API_KEY, apiKey)
+                        applyTimeouts(timeouts)
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -141,6 +148,14 @@ class GeminiProviderImpl
             }
         }
 
+        private fun HttpRequestBuilder.applyTimeouts(timeouts: ProviderTimeouts) {
+            timeout {
+                connectTimeoutMillis = timeouts.connectMillis
+                socketTimeoutMillis = timeouts.readMillis
+                requestTimeoutMillis = timeouts.requestMillis
+            }
+        }
+
         /**
          * Whether [modelId] belongs to one of [SPECIALIZED_MODEL_NAME_PARTS]: models that support
          * `generateContent` but aren't meant for chat with function calling.
@@ -156,6 +171,7 @@ class GeminiProviderImpl
             modelName: String,
             serviceTier: ServiceTier = ServiceTier.STANDARD,
             systemInstruction: String = AgentSystemInstruction.build(),
+            timeouts: ProviderTimeouts = ProviderTimeouts(),
         ): LlmResponse {
             val convertedTools =
                 toolConverter
@@ -227,6 +243,7 @@ class GeminiProviderImpl
                         contentType(ContentType.Application.Json)
                         header(HEADER_API_KEY, apiKey)
                         header(HEADER_API_REVISION, VALUE_API_REVISION)
+                        applyTimeouts(timeouts)
                         setBody(requestBody)
                     }
                 } catch (e: CancellationException) {

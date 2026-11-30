@@ -34,7 +34,8 @@ import com.example.appfunctions.agent.domain.appfunction.ResolveRemoteFileToLoca
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
 import com.example.appfunctions.agent.domain.pendingintent.LaunchPendingIntentUseCase
-import com.example.appfunctions.agent.llm.configuration.ProviderConfigurationRepository
+import com.example.appfunctions.agent.llm.configuration.ProviderResolution
+import com.example.appfunctions.agent.llm.configuration.ProviderResolver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
@@ -69,7 +70,7 @@ class LiveAgentOrchestrator
         private val manageThreadsUseCase: ManageThreadsUseCase,
         private val llmProviderFactory: LlmProviderFactory,
         private val settingsRepository: SettingsRepository,
-        private val providerConfigurations: ProviderConfigurationRepository,
+        private val providerResolver: ProviderResolver,
         private val getAppFunctionsUseCase: GetAppFunctionsUseCase,
         private val resolveRemoteFileToLocalUriUseCase: ResolveRemoteFileToLocalUriUseCase,
         private val convertInputToAppFunctionDataUseCase: ConvertInputToAppFunctionDataUseCase,
@@ -132,7 +133,10 @@ class LiveAgentOrchestrator
                 }
             }.conflate()
 
-        private suspend fun getApiKey(provider: LlmProviderName): String? = providerConfigurations.configuration(provider).first()?.apiKey
+        private suspend fun getApiKey(provider: LlmProviderName): String? {
+            val profile = providerResolver.profileFor(provider) ?: return null
+            return (providerResolver.resolve(profile) as? ProviderResolution.Ready)?.configuration?.apiKey?.reveal()
+        }
 
         private suspend fun getVoiceName(provider: LlmProviderName): String {
             return when (provider) {

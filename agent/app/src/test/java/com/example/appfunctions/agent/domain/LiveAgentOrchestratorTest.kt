@@ -41,7 +41,13 @@ import com.example.appfunctions.agent.domain.appfunction.ResolveRemoteFileToLoca
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
 import com.example.appfunctions.agent.domain.pendingintent.LaunchPendingIntentUseCase
-import com.example.appfunctions.agent.llm.configuration.SettingsProviderConfigurationRepository
+import com.example.appfunctions.agent.llm.configuration.BuiltInGeminiKey
+import com.example.appfunctions.agent.llm.configuration.CredentialRef
+import com.example.appfunctions.agent.llm.configuration.DefaultProviderResolver
+import com.example.appfunctions.agent.llm.configuration.FakeCredentialRepository
+import com.example.appfunctions.agent.llm.configuration.FakeProviderProfileRepository
+import com.example.appfunctions.agent.llm.configuration.ProviderProfile
+import com.example.appfunctions.agent.llm.configuration.Secret
 import com.example.appfunctions.agent.ui.screens.agentdemo.FakeSettingsRepository
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -83,12 +89,14 @@ class LiveAgentOrchestratorTest {
     private lateinit var llmProviderFactory: LlmProviderFactory
     private lateinit var liveLlmProvider: LiveLlmProvider
     private lateinit var settingsRepository: FakeSettingsRepository
+    private lateinit var credentials: FakeCredentialRepository
     private lateinit var getAppFunctionsUseCase: GetAppFunctionsUseCase
     private lateinit var resolveRemoteFileToLocalUriUseCase: ResolveRemoteFileToLocalUriUseCase
     private lateinit var convertInputToAppFunctionDataUseCase: ConvertInputToAppFunctionDataUseCase
     private lateinit var executeAppFunctionUseCase: ExecuteAppFunctionUseCase
     private lateinit var launchPendingIntentUseCase: LaunchPendingIntentUseCase
     private lateinit var sendMessageUseCase: SendMessageUseCase
+    private val geminiRef = CredentialRef(ProviderProfile.DEFAULT_GEMINI_ID)
     private var currentAudioFactory: (LiveAudioConfig) -> LiveAudioSession = {
         mockk(relaxed = true)
     }
@@ -100,7 +108,8 @@ class LiveAgentOrchestratorTest {
             llmProviderFactory = mockk()
             liveLlmProvider = mockk()
             settingsRepository = FakeSettingsRepository()
-            settingsRepository.setGeminiApiKey("test-api-key")
+            credentials = FakeCredentialRepository()
+            credentials.put(geminiRef, Secret("test-api-key"))
             settingsRepository.setGeminiLiveVoice(GeminiLiveVoice.AOEDE)
             getAppFunctionsUseCase = mockk()
             resolveRemoteFileToLocalUriUseCase = mockk()
@@ -131,7 +140,7 @@ class LiveAgentOrchestratorTest {
             manageThreadsUseCase = manageThreadsUseCase,
             llmProviderFactory = llmProviderFactory,
             settingsRepository = settingsRepository,
-            providerConfigurations = SettingsProviderConfigurationRepository(settingsRepository),
+            providerResolver = DefaultProviderResolver(FakeProviderProfileRepository(), credentials, BuiltInGeminiKey(null)),
             getAppFunctionsUseCase = getAppFunctionsUseCase,
             resolveRemoteFileToLocalUriUseCase = resolveRemoteFileToLocalUriUseCase,
             convertInputToAppFunctionDataUseCase = convertInputToAppFunctionDataUseCase,
@@ -179,7 +188,7 @@ class LiveAgentOrchestratorTest {
     fun `runSession emits Error and persists FAILED message when API key is missing`() =
         runTest {
             val orchestrator = createOrchestrator()
-            settingsRepository.setGeminiApiKey("")
+            credentials.delete(geminiRef)
 
             val statuses = mutableListOf<LiveAgentStatus>()
             val job =

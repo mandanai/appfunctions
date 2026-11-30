@@ -49,6 +49,7 @@ import com.example.appfunctions.agent.llm.core.GenerationParameter
 import com.example.appfunctions.agent.llm.core.LlmProvider
 import com.example.appfunctions.agent.llm.core.LlmRequest
 import com.example.appfunctions.agent.llm.core.LlmResponse
+import com.example.appfunctions.agent.llm.core.isSupported
 import com.example.appfunctions.agent.llm.mapping.toLlmResponsePart
 import com.example.appfunctions.agent.llm.mapping.toToolResults
 import kotlinx.coroutines.CancellationException
@@ -141,16 +142,22 @@ class AgentOrchestrator
                 val progressiveToolDisclosure =
                     targetPackage == null && settingsRepository.progressiveToolDisclosure.first()
 
+                // A profile that turns tool calling off gets no tools at all, discovery and internal ones included.
+                val toolCallingEnabled = llmProvider.capabilitiesFor(thread.llmModel.modelName).toolCalling.isSupported
                 val tools =
-                    getAppFunctionsUseCase(
-                        GetAppFunctionsParams(
-                            targetPackageNames = targetPackageNames,
-                            isEnabled = true,
-                            isConnected = true,
-                            includeInternalTools = true,
-                            progressiveToolDisclosure = progressiveToolDisclosure,
-                        ),
-                    ).first().values.flatten()
+                    if (toolCallingEnabled) {
+                        getAppFunctionsUseCase(
+                            GetAppFunctionsParams(
+                                targetPackageNames = targetPackageNames,
+                                isEnabled = true,
+                                isConnected = true,
+                                includeInternalTools = true,
+                                progressiveToolDisclosure = progressiveToolDisclosure,
+                            ),
+                        ).first().values.flatten()
+                    } else {
+                        emptyList()
+                    }
 
                 runInteractionLoop(
                     message = message,

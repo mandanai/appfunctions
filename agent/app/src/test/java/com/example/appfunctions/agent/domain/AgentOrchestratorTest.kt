@@ -65,6 +65,7 @@ import com.example.appfunctions.agent.llm.core.LlmProvider
 import com.example.appfunctions.agent.llm.core.LlmRequest
 import com.example.appfunctions.agent.llm.core.LlmResponse
 import com.example.appfunctions.agent.llm.core.ProviderOrigin
+import com.example.appfunctions.agent.llm.core.Support
 import com.example.appfunctions.agent.llm.gemini.GEMINI_INTERACTION_ID_KEY
 import com.example.appfunctions.agent.llm.mapping.toJsonElement
 import io.mockk.coEvery
@@ -1077,6 +1078,23 @@ class AgentOrchestratorTest {
             assertEquals("""{"ok":true}""", results.result)
             val call = (transcript[1] as ConversationItem.AssistantTurn).toolCalls.single()
             assertEquals("""{"title":"x"}""", call.rawArguments)
+        }
+
+    @Test
+    fun `a provider with tool calling turned off gets no tools at all`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "hello")
+            val thread = createThread(threadId)
+            val fake = FakeLlmProvider().apply { capabilities = FULL_TEST_CAPABILITIES.copy(toolCalling = Support.Unsupported("off")) }
+            mockAppFunctions(listOf(createMockTool(NOTES_PKG, CREATE_NOTE)))
+            setupDefaultMocks(threadId, message, thread, llmProvider = fake, stubCapabilities = false)
+            fake.enqueueResponse(textTurn("i1", "hi"))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(emptyList<AppFunctionMetadata>(), fake.requests.single().tools)
+            verify(exactly = 0) { getAppFunctionsUseCase(any()) }
         }
 
     @Test

@@ -25,6 +25,12 @@ import com.example.appfunctions.agent.data.GeminiToolConverter
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.ServiceTier
 import com.example.appfunctions.agent.domain.LlmInput
+import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
+import com.example.appfunctions.agent.llm.configuration.ProviderProfile
+import com.example.appfunctions.agent.llm.configuration.ProviderTimeouts
+import com.example.appfunctions.agent.llm.configuration.Secret
+import com.example.appfunctions.agent.llm.configuration.ToolCallingMode
+import com.example.appfunctions.agent.llm.configuration.ToolCallingSettings
 import com.example.appfunctions.agent.llm.core.AssistantPart
 import com.example.appfunctions.agent.llm.core.ConnectionTestResult
 import com.example.appfunctions.agent.llm.core.ConversationItem
@@ -45,6 +51,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.plugins.HttpTimeoutCapability
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.HttpResponseData
@@ -104,8 +111,10 @@ class GeminiChatProviderTest {
 
     private val okResponse = """{"id":"interaction_new","steps":[{"type":"model_output","content":[{"type":"text","text":"Hello"}]}]}"""
 
-    private fun provider(handler: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData = { json(okResponse) }) =
-        GeminiChatProvider("key", engine(handler))
+    private fun provider(
+        profile: ProviderProfile = ProviderProfile.defaultGemini(),
+        handler: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData = { json(okResponse) },
+    ) = GeminiChatProvider(ProviderConfiguration.Gemini(profile, Secret("key")), engine(handler))
 
     private fun gemini(
         interactionId: String,
@@ -145,6 +154,40 @@ class GeminiChatProviderTest {
         every { tool.components } returns components
         every { tool.packageMetadata } returns AppFunctionPackageMetadata("com.example.notes", components)
         return tool
+    }
+
+    @Test
+    fun `profile timeouts reach the request`() =
+        runTest {
+            val profile = ProviderProfile.defaultGemini().copy(timeouts = ProviderTimeouts(1_000, 2_000, 3_000))
+
+            provider(profile).chat(request(listOf(UserMessage("hi"))))
+
+            val config = captured.single().getCapabilityOrNull(HttpTimeoutCapability)
+            assertEquals(1_000L, config?.connectTimeoutMillis)
+            assertEquals(2_000L, config?.socketTimeoutMillis)
+            assertEquals(3_000L, config?.requestTimeoutMillis)
+        }
+
+    @Test
+    fun `turning tool calling off sends no tools and reports it unsupported`() =
+        runTest {
+            val profile = ProviderProfile.defaultGemini().copy(toolCalling = ToolCallingSettings(ToolCallingMode.DISABLED))
+            val provider = provider(profile)
+
+            provider.chat(request(listOf(UserMessage("hi")), tools = listOf(tool("create"))))
+
+            assertFalse("tools" in body())
+            assertFalse(provider.capabilitiesFor("gemini-3-flash").toolCalling is Support.Supported)
+        }
+
+    @Test
+    fun `a profile model becomes the default and the context window is surfaced`() {
+        val profile = ProviderProfile.defaultGemini().copy(modelId = "gemini-pro-latest", contextWindowHint = 1_000_000)
+        val provider = provider(profile)
+
+        assertEquals("gemini-pro-latest", provider.defaultModelName)
+        assertEquals(1_000_000, provider.capabilitiesFor("gemini-3-flash").contextWindowTokens)
     }
 
     @Test

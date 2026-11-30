@@ -23,7 +23,14 @@ import androidx.appfunctions.metadata.AppFunctionPackageMetadata
 import com.example.appfunctions.agent.data.GeminiToolConverter
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.domain.ToolOutputImage
+import com.example.appfunctions.agent.llm.configuration.AuthHeader
 import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
+import com.example.appfunctions.agent.llm.configuration.ProviderProfile
+import com.example.appfunctions.agent.llm.configuration.ProviderTimeouts
+import com.example.appfunctions.agent.llm.configuration.Secret
+import com.example.appfunctions.agent.llm.configuration.TokenLimitParameter
+import com.example.appfunctions.agent.llm.configuration.ToolCallingMode
+import com.example.appfunctions.agent.llm.configuration.ToolCallingSettings
 import com.example.appfunctions.agent.llm.core.AssistantPart
 import com.example.appfunctions.agent.llm.core.ConnectionTestResult
 import com.example.appfunctions.agent.llm.core.ConversationItem
@@ -44,6 +51,7 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.HttpTimeoutCapability
 import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.HttpResponseData
 import io.ktor.http.Headers
@@ -93,6 +101,7 @@ class OpenAiCompatibleProviderTest {
         baseUrl: String = OPENAI_URL,
         apiKey: String? = "sk-test",
         defaultModel: String? = null,
+        customize: (ProviderProfile) -> ProviderProfile = { it },
         handler: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData,
     ): OpenAiCompatibleProvider {
         val client =
@@ -104,8 +113,18 @@ class OpenAiCompatibleProviderTest {
             ) {
                 install(HttpTimeout)
             }
+        val profile =
+            customize(
+                ProviderProfile(
+                    id = "p1",
+                    displayName = "Test",
+                    providerType = LlmProviderName.OPENAI_COMPATIBLE,
+                    baseUrl = baseUrl,
+                    modelId = defaultModel,
+                ),
+            )
         return OpenAiCompatibleProvider(
-            ProviderConfiguration.OpenAiCompatible(baseUrl, apiKey, defaultModel),
+            ProviderConfiguration.OpenAiCompatible(profile, baseUrl, apiKey?.let(::Secret)),
             client,
             toolConverter,
         )
@@ -165,6 +184,122 @@ class OpenAiCompatibleProviderTest {
         every { tool.components } returns components
         every { tool.packageMetadata } returns AppFunctionPackageMetadata(packageName, components)
         return tool
+    }
+
+    @Test
+    fun `profile timeouts are applied to each request`() =
+        runTest {
+            val timeouts = ProviderTimeouts(connectMillis = 1_000, readMillis = 2_000, requestMillis = 3_000)
+            val provider = provider(customize = { it.copy(timeouts = timeouts) }) { json(textCompletion) }
+
+            provider.chat(request())
+
+            val config = captured.single().getCapabilityOrNull(HttpTimeoutCapability)
+            assertEquals(1_000L, config?.connectTimeoutMillis)
+            assertEquals(2_000L, config?.socketTimeoutMillis)
+            assertEquals(3_000L, config?.requestTimeoutMillis)
+        }
+
+    @Test
+    fun `custom headers are sent and cannot replace the credential`() =
+        runTest {
+            val headers = mapOf("X-Org" to "acme", "Authorization" to "Bearer stolen", "x-api-key" to "stolen")
+            val provider = provider(customize = { it.copy(customHeaders = headers) }) { json(textCompletion) }
+
+            provider.chat(request())
+
+            val sent = captured.single().headers
+            assertEquals("acme", sent["X-Org"])
+            assertEquals(listOf("Bearer sk-test"), sent.getAll(HttpHeaders.Authorization))
+            assertNull(sent["x-api-key"])
+        }
+
+    @Test
+    fun `named auth header carries the bare credential instead of a bearer token`() =
+        runTest {
+            val provider = provider(customize = { it.copy(authHeader = AuthHeader.Named("api-key")) }) { json(textCompletion) }
+
+            provider.chat(request())
+
+            val sent = captured.single().headers
+            assertEquals("sk-test", sent["api-key"])
+            assertNull(sent[HttpHeaders.Authorization])
+        }
+
+    @Test
+    fun `no credential sends no auth header`() =
+        runTest {
+            val provider = provider(baseUrl = "http://localhost:11434/v1", apiKey = null) { json(textCompletion) }
+
+            provider.chat(request(model = "llama3"))
+
+            assertNull(captured.single().headers[HttpHeaders.Authorization])
+        }
+
+    @Test
+    fun `extra body fields are added but never override what the request sets`() =
+        runTest {
+            val extra =
+                buildJsonObject {
+                    put("top_k", JsonPrimitive(40))
+                    put("model", JsonPrimitive("evil"))
+                    put("stream", JsonPrimitive(true))
+                    put("temperature", JsonPrimitive(1.9))
+                }
+            val provider = provider(customize = { it.copy(extraBody = extra) }) { json(textCompletion) }
+
+            provider.chat(request(options = GenerationOptions(temperature = 0.2)))
+
+            val body = body()
+            assertEquals(40, body["top_k"]!!.jsonPrimitive.int)
+            assertEquals("gpt-4o", body["model"]!!.jsonPrimitive.content)
+            assertFalse("stream" in body)
+            assertEquals(0.2, body["temperature"]!!.jsonPrimitive.content.toDouble(), 0.0)
+        }
+
+    @Test
+    fun `token limit parameter override renames the output limit field`() =
+        runTest {
+            val options = GenerationOptions(maxOutputTokens = 50)
+
+            provider(customize = { it.copy(tokenLimitParameter = TokenLimitParameter.MAX_TOKENS) }) { json(textCompletion) }
+                .chat(request(options = options))
+            assertEquals(50, body()["max_tokens"]!!.jsonPrimitive.int)
+            assertFalse("max_completion_tokens" in body())
+
+            provider(
+                baseUrl = "http://localhost:11434/v1",
+                customize = { it.copy(tokenLimitParameter = TokenLimitParameter.MAX_COMPLETION_TOKENS) },
+            ) { json(textCompletion) }.chat(request(model = "llama3", options = options))
+            assertEquals(50, body()["max_completion_tokens"]!!.jsonPrimitive.int)
+            assertFalse("max_tokens" in body())
+        }
+
+    @Test
+    fun `auto token limit keeps the endpoint default`() =
+        runTest {
+            provider { json(textCompletion) }.chat(request(options = GenerationOptions(maxOutputTokens = 50)))
+            assertEquals(50, body()["max_completion_tokens"]!!.jsonPrimitive.int)
+        }
+
+    @Test
+    fun `turning tool calling off sends no tools and reports it unsupported`() =
+        runTest {
+            val provider =
+                provider(customize = { it.copy(toolCalling = ToolCallingSettings(ToolCallingMode.DISABLED)) }) { json(textCompletion) }
+
+            provider.chat(request(tools = listOf(tool("note")), options = GenerationOptions(parallelToolCalls = true)))
+
+            val body = body()
+            assertFalse("tools" in body)
+            assertFalse("parallel_tool_calls" in body)
+            assertFalse(provider.capabilitiesFor("gpt-4o").toolCalling is com.example.appfunctions.agent.llm.core.Support.Supported)
+        }
+
+    @Test
+    fun `context window hint is surfaced in the capabilities`() {
+        val provider = provider(customize = { it.copy(contextWindowHint = 32_000) }) { json(textCompletion) }
+        assertEquals(32_000, provider.capabilitiesFor("gpt-4o").contextWindowTokens)
     }
 
     @Test

@@ -17,11 +17,23 @@ package com.example.appfunctions.agent.domain
 
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
+import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.core.LlmProvider
+
+/** The outcome of building a provider from a stored profile. */
+sealed interface ProviderResult {
+    data class Ready(val provider: LlmProvider, val configuration: ProviderConfiguration) : ProviderResult
+
+    /** The profile can't be used right now; [message] says why, for the user. */
+    data class Unavailable(val message: String) : ProviderResult
+}
 
 /** Factory interface to get the correct [LlmProvider] or [LiveLlmProvider]. */
 interface LlmProviderFactory {
-    /** Returns the [LlmProvider] for the stored configuration of [name], or null while it isn't configured. */
+    /** Builds the provider for [profile] from its current stored settings and credential. */
+    suspend fun getProvider(profile: ProviderProfile): ProviderResult
+
+    /** Returns the [LlmProvider] for the profile [name] falls back to, or null while it isn't usable. */
     suspend fun getProvider(name: LlmProviderName): LlmProvider?
 
     /** Returns an [LlmProvider] for [configuration], such as one the user has not saved yet. */

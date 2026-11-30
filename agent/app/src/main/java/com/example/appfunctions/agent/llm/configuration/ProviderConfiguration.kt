@@ -17,32 +17,24 @@ package com.example.appfunctions.agent.llm.configuration
 
 import com.example.appfunctions.agent.data.LlmProviderName
 
-/** Everything needed to reach one provider; the provider objects are built from it. */
+/**
+ * A [ProviderProfile] resolved for use: validated, with its credential loaded. Runtime only; the
+ * credential is a [Secret], so printing a configuration never reveals it.
+ */
 sealed interface ProviderConfiguration {
-    val providerType: LlmProviderName
-    val apiKey: String?
+    val profile: ProviderProfile
+    val apiKey: Secret?
+    val providerType: LlmProviderName get() = profile.providerType
 
-    data class Gemini(override val apiKey: String) : ProviderConfiguration {
-        override val providerType: LlmProviderName get() = LlmProviderName.GEMINI
-    }
+    data class Gemini(
+        override val profile: ProviderProfile,
+        override val apiKey: Secret,
+    ) : ProviderConfiguration
 
+    /** [baseUrl] is the validated, normalized form of the profile's URL. */
     data class OpenAiCompatible(
+        override val profile: ProviderProfile,
         val baseUrl: String,
-        override val apiKey: String?,
-        val defaultModel: String?,
-    ) : ProviderConfiguration {
-        override val providerType: LlmProviderName get() = LlmProviderName.OPENAI_COMPATIBLE
-    }
-}
-
-/** The OpenAI-compatible fields as the user entered them, before validation. */
-data class OpenAiSettings(
-    val baseUrl: String = DEFAULT_BASE_URL,
-    val apiKey: String? = null,
-    val defaultModel: String? = null,
-) {
-    companion object {
-        const val DEFAULT_BASE_URL = "https://api.openai.com/v1"
-        const val OPENAI_HOST = "api.openai.com"
-    }
+        override val apiKey: Secret?,
+    ) : ProviderConfiguration
 }

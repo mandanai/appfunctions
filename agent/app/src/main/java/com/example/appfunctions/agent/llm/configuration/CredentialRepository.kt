@@ -16,6 +16,7 @@
 package com.example.appfunctions.agent.llm.configuration
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
 /**
@@ -35,8 +36,15 @@ interface CredentialRepository {
 
     suspend fun clearAll()
 
+    /**
+     * An opaque value for each stored ref that changes whenever that ref's secret is written, so
+     * anything derived from a credential can refresh when the user replaces a key, not only when one
+     * is added or removed.
+     */
+    fun versions(): Flow<Map<CredentialRef, Int>>
+
     /** The refs that currently have a stored entry; emits again whenever one is added or removed. */
-    fun storedRefs(): Flow<Set<CredentialRef>>
+    fun storedRefs(): Flow<Set<CredentialRef>> = versions().map { it.keys }.distinctUntilChanged()
 }
 
 fun CredentialRepository.has(ref: CredentialRef): Flow<Boolean> = storedRefs().map { ref in it }

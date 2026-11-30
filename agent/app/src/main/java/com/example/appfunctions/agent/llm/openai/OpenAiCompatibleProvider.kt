@@ -18,8 +18,11 @@ package com.example.appfunctions.agent.llm.openai
 import android.util.Log
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.domain.appfunction.selectDistinctTools
-import com.example.appfunctions.agent.llm.configuration.OpenAiSettings
+import com.example.appfunctions.agent.llm.configuration.AuthHeader
 import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
+import com.example.appfunctions.agent.llm.configuration.ProviderProfile
+import com.example.appfunctions.agent.llm.configuration.ProviderProfileValidator
+import com.example.appfunctions.agent.llm.configuration.ToolCallingMode
 import com.example.appfunctions.agent.llm.core.ConnectionTestResult
 import com.example.appfunctions.agent.llm.core.ConversationItem
 import com.example.appfunctions.agent.llm.core.DroppedParameter
@@ -80,11 +83,19 @@ class OpenAiCompatibleProvider(
 ) : LlmProvider {
     override val providerType: LlmProviderName = LlmProviderName.OPENAI_COMPATIBLE
 
-    override val defaultModelName: String? = configuration.defaultModel
+    private val profile = configuration.profile
 
-    private val isOpenAiHost = hostOf(configuration.baseUrl) == OpenAiSettings.OPENAI_HOST
+    override val defaultModelName: String? = profile.modelId
 
-    private val capabilityResolver = OpenAiCapabilityResolver(isOpenAiHost)
+    private val isOpenAiHost = hostOf(configuration.baseUrl) == ProviderProfile.OPENAI_HOST
+
+    private val capabilityResolver =
+        OpenAiCapabilityResolver(
+            isOpenAiHost = isOpenAiHost,
+            tokenLimitWireName = profile.tokenLimitParameter.wireName,
+            toolCallingEnabled = profile.toolCalling.mode == ToolCallingMode.AUTO,
+            contextWindowTokens = profile.contextWindowHint,
+        )
 
     override fun capabilitiesFor(model: String): ProviderCapabilities = capabilityResolver.resolve(model)
 
@@ -98,7 +109,7 @@ class OpenAiCompatibleProvider(
         val built = buildRequest(request, stream = false)
         val response =
             try {
-                httpClient.post(url("chat/completions")) { applyCommon(built.body, REQUEST_TIMEOUT_MS) }
+                httpClient.post(url("chat/completions")) { applyCommon(built.body, profile.timeouts.requestMillis) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -123,7 +134,7 @@ class OpenAiCompatibleProvider(
             val built = buildRequest(request, stream = true)
             httpClient.prepareRequest(url("chat/completions")) {
                 method = HttpMethod.Post
-                applyCommon(built.body, STREAM_REQUEST_TIMEOUT_MS)
+                applyCommon(built.body, profile.timeouts.requestMillis * STREAM_REQUEST_TIMEOUT_FACTOR)
             }.execute { response ->
                 if (response.status.value !in 200..299) {
                     emit(LlmStreamEvent.Failed(response.toError(response.bodyAsText())))
@@ -167,7 +178,7 @@ class OpenAiCompatibleProvider(
 
     private suspend fun pingWithChat(start: TimeSource.Monotonic.ValueTimeMark): ConnectionTestResult {
         val model =
-            configuration.defaultModel
+            profile.modelId
                 ?: return ConnectionTestResult.Failure(
                     LlmError.InvalidRequest("This server has no model list; set a default model to test the connection"),
                 )
@@ -191,10 +202,10 @@ class OpenAiCompatibleProvider(
             is ModelsFetch.Failure -> ModelDiscoveryResult.Failure(models.error)
             is ModelsFetch.Listed ->
                 ModelDiscoveryResult.Success(
-                    (listOfNotNull(configuration.defaultModel) + models.ids.filter(::isOfferedModel)).distinct().map(::ModelInfo),
+                    (listOfNotNull(profile.modelId) + models.ids.filter(::isOfferedModel)).distinct().map(::ModelInfo),
                 )
             ModelsFetch.NotAvailable ->
-                configuration.defaultModel?.let { ModelDiscoveryResult.Success(listOf(ModelInfo(it))) }
+                profile.modelId?.let { ModelDiscoveryResult.Success(listOf(ModelInfo(it))) }
                     ?: ModelDiscoveryResult.Unsupported("The server does not list its models")
         }
 
@@ -213,8 +224,12 @@ class OpenAiCompatibleProvider(
         val response =
             try {
                 httpClient.get(url("models")) {
-                    applyAuth()
-                    timeout { requestTimeoutMillis = DISCOVERY_TIMEOUT_MS }
+                    applyHeaders()
+                    timeout {
+                        connectTimeoutMillis = profile.timeouts.connectMillis
+                        socketTimeoutMillis = profile.timeouts.readMillis
+                        requestTimeoutMillis = minOf(DISCOVERY_TIMEOUT_MS, profile.timeouts.requestMillis)
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -244,7 +259,8 @@ class OpenAiCompatibleProvider(
         val restricted = request.options.restrictTo(capabilities)
         restricted.dropped.forEach { Log.w(TAG, "Not sending ${it.parameter}: ${it.reason}") }
 
-        val tools = toolConverter.selectDistinctTools(request.tools)
+        val toolsAllowed = capabilities.toolCalling is Support.Supported
+        val tools = if (toolsAllowed) toolConverter.selectDistinctTools(request.tools) else emptyList()
         val convertedTools =
             tools.mapNotNull { tool ->
                 try {
@@ -262,7 +278,7 @@ class OpenAiCompatibleProvider(
             }
         val options = restricted.options
         val limitName = (capabilities.outputLimit as? Support.Supported<OutputLimit>)?.detail?.wireName
-        val body =
+        val standardBody =
             buildJsonObject {
                 put("model", request.model)
                 put("messages", JsonArray(messages))
@@ -281,9 +297,14 @@ class OpenAiCompatibleProvider(
                     }
                 }
             }
+        val body = JsonObject(standardBody + extensionFields(standardBody))
         Log.d(TAG, "Chat request: model=${request.model} messages=${messages.size} tools=${convertedTools.size} stream=$stream")
         return BuiltRequest(JSON.encodeToString(JsonElement.serializer(), body), declaredTools, restricted.dropped)
     }
+
+    /** The profile's extra body fields, minus any the request already sets or the app reserves. */
+    private fun extensionFields(standardBody: JsonObject): Map<String, JsonElement> =
+        profile.extraBody.orEmpty().filterKeys { it !in standardBody && it !in ProviderProfileValidator.RESERVED_BODY_KEYS }
 
     private fun JsonObject.toolName(): String? = ((this["function"] as? JsonObject)?.get("name") as? JsonPrimitive)?.contentOrNull
 
@@ -291,16 +312,33 @@ class OpenAiCompatibleProvider(
         body: String,
         requestTimeoutMillis: Long,
     ) {
-        applyAuth()
+        applyHeaders()
         setBody(TextContent(body, ContentType.Application.Json))
         timeout {
+            connectTimeoutMillis = profile.timeouts.connectMillis
+            socketTimeoutMillis = profile.timeouts.readMillis
             this.requestTimeoutMillis = requestTimeoutMillis
-            socketTimeoutMillis = SOCKET_TIMEOUT_MS
         }
     }
 
-    private fun HttpRequestBuilder.applyAuth() {
-        configuration.apiKey?.let { header(HttpHeaders.Authorization, "Bearer $it") }
+    /** Custom headers first, so none of them can replace the credential header set last. */
+    private fun HttpRequestBuilder.applyHeaders() {
+        val authName = (profile.authHeader as? AuthHeader.Named)?.headerName ?: HttpHeaders.Authorization
+        profile.customHeaders.forEach { (name, value) ->
+            if (!name.equals(
+                    authName,
+                    ignoreCase = true,
+                ) && name.lowercase() !in ProviderProfileValidator.AUTH_LIKE_HEADERS
+            ) {
+                header(name, value)
+            }
+        }
+        configuration.apiKey?.let { key ->
+            when (val auth = profile.authHeader) {
+                AuthHeader.Bearer -> header(HttpHeaders.Authorization, "Bearer ${key.reveal()}")
+                is AuthHeader.Named -> header(auth.headerName, key.reveal())
+            }
+        }
     }
 
     private fun url(path: String): String = "${configuration.baseUrl}/$path"
@@ -323,9 +361,7 @@ class OpenAiCompatibleProvider(
     private companion object {
         const val TAG = "OpenAiProvider"
         const val DONE_SENTINEL = "[DONE]"
-        const val REQUEST_TIMEOUT_MS = 300_000L
-        const val STREAM_REQUEST_TIMEOUT_MS = 600_000L
-        const val SOCKET_TIMEOUT_MS = 120_000L
+        const val STREAM_REQUEST_TIMEOUT_FACTOR = 2
         const val DISCOVERY_TIMEOUT_MS = 30_000L
         const val HTTP_NOT_FOUND = 404
         const val HTTP_METHOD_NOT_ALLOWED = 405

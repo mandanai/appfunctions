@@ -63,6 +63,7 @@ data class ProviderCapabilities(
     val outputLimit: Support<OutputLimit>,
     val imagesInToolResults: Support<Set<String>>,
     val generationParameters: Set<GenerationParameter> = emptySet(),
+    val contextWindowTokens: Int? = null,
 ) {
     fun supports(parameter: GenerationParameter): Boolean =
         when (parameter) {

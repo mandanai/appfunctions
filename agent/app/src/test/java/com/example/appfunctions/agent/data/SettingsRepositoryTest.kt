@@ -20,7 +20,6 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
-import com.example.appfunctions.agent.BuildConfig
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -44,26 +43,6 @@ class SettingsRepositoryTest {
             )
         repository = DataStoreSettingsRepository(dataStore)
     }
-
-    @Test
-    fun setGeminiApiKey_persistsValue() =
-        runTest {
-            repository.setGeminiApiKey("gemini_key")
-            val value = repository.geminiApiKey.first()
-            if (BuildConfig.IS_RETAIL) {
-                assertEquals(BuildConfig.GEMINI_API_KEY, value)
-            } else {
-                assertEquals("gemini_key", value)
-            }
-        }
-
-    @Test
-    fun setSelectedProvider_persistsValue() =
-        runTest {
-            repository.setSelectedProvider(LlmProviderName.GEMINI)
-            val value = repository.selectedProvider.first()
-            assertEquals(LlmProviderName.GEMINI, value)
-        }
 
     @Test
     fun serviceTier_defaultsToPriority() =

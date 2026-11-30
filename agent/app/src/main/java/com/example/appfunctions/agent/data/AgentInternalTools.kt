@@ -38,15 +38,11 @@ import androidx.appfunctions.metadata.AppFunctionResponseMetadata
 import androidx.appfunctions.metadata.AppFunctionStringTypeMetadata
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
-import androidx.datastore.core.DataStore
-import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.stringPreferencesKey
-import com.example.appfunctions.agent.BuildConfig
 import com.example.appfunctions.agent.domain.appfunction.ExecuteAppFunctionResult
+import com.example.appfunctions.agent.llm.configuration.ProviderResolver
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -66,7 +62,7 @@ class AgentInternalTools
     @Inject
     constructor(
         @ApplicationContext private val context: Context,
-        private val settingsDataStore: DataStore<Preferences>,
+        private val providerResolver: ProviderResolver,
         private val toolDiscoveryTools: ToolDiscoveryTools,
     ) {
         /**
@@ -190,11 +186,7 @@ class AgentInternalTools
         /** Whether a Gemini API key is set; image generation always calls Gemini, whatever provider chats. */
         suspend fun isImageGenerationAvailable(): Boolean = !geminiApiKey().isNullOrBlank()
 
-        private suspend fun geminiApiKey(): String? =
-            settingsDataStore.data
-                .first()[stringPreferencesKey("gemini_api_key")]
-                ?.takeIf { it.isNotBlank() }
-                ?: BuildConfig.GEMINI_API_KEY.takeIf { it.isNotBlank() }
+        private suspend fun geminiApiKey(): String? = providerResolver.geminiCredentialForTools()?.reveal()?.takeIf { it.isNotBlank() }
 
         private suspend fun getOrFetchApiKey(): String {
             val apiKey = geminiApiKey()

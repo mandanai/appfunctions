@@ -16,23 +16,12 @@
 package com.example.appfunctions.agent.ui.screens.agentdemo
 
 import com.example.appfunctions.agent.data.GeminiLiveVoice
-import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.ServiceTier
 import com.example.appfunctions.agent.data.SettingsRepository
-import com.example.appfunctions.agent.llm.configuration.OpenAiSettings
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 
 class FakeSettingsRepository : SettingsRepository {
-    private val _geminiApiKey = MutableStateFlow<String?>(null)
-    override val geminiApiKey: Flow<String?> = _geminiApiKey
-
-    private val _openAiSettings = MutableStateFlow(OpenAiSettings())
-    override val openAiSettings: Flow<OpenAiSettings> = _openAiSettings
-
-    private val _selectedProvider = MutableStateFlow<LlmProviderName>(LlmProviderName.GEMINI)
-    override val selectedProvider: Flow<LlmProviderName> = _selectedProvider
-
     private val _serviceTier = MutableStateFlow(ServiceTier.STANDARD)
     override val serviceTier: Flow<ServiceTier> = _serviceTier
 
@@ -41,18 +30,6 @@ class FakeSettingsRepository : SettingsRepository {
 
     private val _pinnedApps = MutableStateFlow<Set<String>>(emptySet())
     override val pinnedApps: Flow<Set<String>> = _pinnedApps
-
-    override suspend fun setGeminiApiKey(apiKey: String) {
-        _geminiApiKey.value = apiKey
-    }
-
-    override suspend fun setOpenAiSettings(settings: OpenAiSettings) {
-        _openAiSettings.value = settings
-    }
-
-    override suspend fun setSelectedProvider(provider: LlmProviderName) {
-        _selectedProvider.value = provider
-    }
 
     override suspend fun setServiceTier(tier: ServiceTier) {
         _serviceTier.value = tier

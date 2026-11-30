@@ -16,8 +16,9 @@
 package com.example.appfunctions.agent.data
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.example.appfunctions.agent.llm.configuration.OpenAiSettings
 import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
+import com.example.appfunctions.agent.llm.configuration.ProviderProfile
+import com.example.appfunctions.agent.llm.configuration.Secret
 import com.example.appfunctions.agent.llm.core.LlmProvider
 import com.example.appfunctions.agent.llm.openai.OpenAiCompatibleProvider
 import com.example.appfunctions.agent.llm.openai.OpenAiToolConverter
@@ -35,7 +36,18 @@ class OpenAiCompatibleProviderIntegrationTest : LlmProviderIntegrationTestBase()
         apiKey: String,
     ): LlmProvider =
         OpenAiCompatibleProvider(
-            ProviderConfiguration.OpenAiCompatible(OpenAiSettings.DEFAULT_BASE_URL, apiKey, modelName),
+            ProviderConfiguration.OpenAiCompatible(
+                profile =
+                    ProviderProfile(
+                        id = "integration",
+                        displayName = "OpenAI",
+                        providerType = LlmProviderName.OPENAI_COMPATIBLE,
+                        baseUrl = ProviderProfile.OPENAI_BASE_URL,
+                        modelId = modelName,
+                    ),
+                baseUrl = ProviderProfile.OPENAI_BASE_URL,
+                apiKey = Secret(apiKey),
+            ),
             httpClient,
             OpenAiToolConverter(GeminiToolConverter()),
         )

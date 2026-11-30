@@ -26,7 +26,7 @@ import com.example.appfunctions.agent.domain.appfunction.AppInfo
 import com.example.appfunctions.agent.domain.appfunction.GetInstalledAppsUseCase
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.live.CheckAudioPermissionUseCase
-import com.example.appfunctions.agent.ui.screens.agentdemo.FakeSettingsRepository
+import com.example.appfunctions.agent.llm.configuration.FakeProviderProfileRepository
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -57,7 +57,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class LiveVoiceOverlayStateHolderTest {
     private lateinit var liveAgentOrchestrator: LiveAgentOrchestrator
     private lateinit var manageThreadsUseCase: ManageThreadsUseCase
-    private lateinit var settingsRepository: FakeSettingsRepository
+    private lateinit var profiles: FakeProviderProfileRepository
     private lateinit var llmProviderFactory: LlmProviderFactory
     private lateinit var liveLlmProvider: LiveLlmProvider
     private lateinit var checkAudioPermissionUseCase: CheckAudioPermissionUseCase
@@ -71,7 +71,7 @@ class LiveVoiceOverlayStateHolderTest {
     fun setUp() {
         liveAgentOrchestrator = mockk(relaxed = true)
         manageThreadsUseCase = mockk(relaxed = true)
-        settingsRepository = FakeSettingsRepository()
+        profiles = FakeProviderProfileRepository()
         liveLlmProvider = mockk()
         llmProviderFactory = mockk(relaxed = true)
         checkAudioPermissionUseCase = mockk()
@@ -301,7 +301,7 @@ class LiveVoiceOverlayStateHolderTest {
         return LiveVoiceOverlayStateHolder(
             liveAgentOrchestrator = liveAgentOrchestrator,
             manageThreadsUseCase = manageThreadsUseCase,
-            settingsRepository = settingsRepository,
+            profiles = profiles,
             llmProviderFactory = llmProviderFactory,
             checkAudioPermissionUseCase = checkAudioPermissionUseCase,
             getInstalledAppsUseCase = getInstalledAppsUseCase,

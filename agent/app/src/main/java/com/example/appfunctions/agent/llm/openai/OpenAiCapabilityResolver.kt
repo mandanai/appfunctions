@@ -26,8 +26,16 @@ import com.example.appfunctions.agent.llm.core.Support
  * What an OpenAI-compatible endpoint takes, per model. OpenAI's own models are classified by
  * family; any other endpoint is unknown, so only parameters the caller explicitly set are sent and
  * the output limit uses the older `max_tokens` name that compatible servers share.
+ *
+ * A profile may override the output limit's wire name ([tokenLimitWireName]), turn tool calling off,
+ * and state a context window.
  */
-internal class OpenAiCapabilityResolver(private val isOpenAiHost: Boolean) {
+internal class OpenAiCapabilityResolver(
+    private val isOpenAiHost: Boolean,
+    private val tokenLimitWireName: String? = null,
+    private val toolCallingEnabled: Boolean = true,
+    private val contextWindowTokens: Int? = null,
+) {
     fun resolve(model: String): ProviderCapabilities {
         val reasoning = isOpenAiHost && REASONING_MODEL.containsMatchIn(model)
         val parameters =
@@ -40,9 +48,9 @@ internal class OpenAiCapabilityResolver(private val isOpenAiHost: Boolean) {
                 if (isOpenAiHost) add(GenerationParameter.STREAM_USAGE)
             }
         return ProviderCapabilities(
-            toolCalling = SUPPORTED,
-            multipleToolCalls = SUPPORTED,
-            parallelToolCalls = SUPPORTED,
+            toolCalling = toolSupport(),
+            multipleToolCalls = toolSupport(),
+            parallelToolCalls = toolSupport(),
             streaming = SUPPORTED,
             reasoningEffort =
                 if (isOpenAiHost && !reasoning) {
@@ -51,11 +59,16 @@ internal class OpenAiCapabilityResolver(private val isOpenAiHost: Boolean) {
                     Support.Supported(COMMON_EFFORTS)
                 },
             modelDiscovery = SUPPORTED,
-            outputLimit = Support.Supported(OutputLimit(if (isOpenAiHost) "max_completion_tokens" else "max_tokens")),
+            outputLimit =
+                Support.Supported(OutputLimit(tokenLimitWireName ?: if (isOpenAiHost) "max_completion_tokens" else "max_tokens")),
             imagesInToolResults = Support.Unsupported("Chat Completions tool messages accept text only"),
             generationParameters = parameters,
+            contextWindowTokens = contextWindowTokens,
         )
     }
+
+    private fun toolSupport(): Support<Unit> =
+        if (toolCallingEnabled) SUPPORTED else Support.Unsupported("Tool calling is turned off for this profile")
 
     companion object {
         /**

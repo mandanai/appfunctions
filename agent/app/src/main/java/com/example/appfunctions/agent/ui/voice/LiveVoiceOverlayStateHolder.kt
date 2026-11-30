@@ -17,7 +17,6 @@ package com.example.appfunctions.agent.ui.voice
 
 import android.annotation.SuppressLint
 import androidx.annotation.VisibleForTesting
-import com.example.appfunctions.agent.data.SettingsRepository
 import com.example.appfunctions.agent.domain.LiveAgentOrchestrator
 import com.example.appfunctions.agent.domain.LiveAgentStatus
 import com.example.appfunctions.agent.domain.LlmProviderFactory
@@ -26,6 +25,8 @@ import com.example.appfunctions.agent.domain.appfunction.GetInstalledAppsUseCase
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.live.CheckAudioPermissionUseCase
 import com.example.appfunctions.agent.domain.liveProviderFor
+import com.example.appfunctions.agent.llm.configuration.ProviderProfileRepository
+import com.example.appfunctions.agent.llm.configuration.activeProviderType
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -54,7 +55,7 @@ class LiveVoiceOverlayStateHolder
     internal constructor(
         private val liveAgentOrchestrator: LiveAgentOrchestrator,
         private val manageThreadsUseCase: ManageThreadsUseCase,
-        private val settingsRepository: SettingsRepository,
+        private val profiles: ProviderProfileRepository,
         private val llmProviderFactory: LlmProviderFactory,
         private val checkAudioPermissionUseCase: CheckAudioPermissionUseCase,
         private val getInstalledAppsUseCase: GetInstalledAppsUseCase,
@@ -65,14 +66,14 @@ class LiveVoiceOverlayStateHolder
         constructor(
             liveAgentOrchestrator: LiveAgentOrchestrator,
             manageThreadsUseCase: ManageThreadsUseCase,
-            settingsRepository: SettingsRepository,
+            profiles: ProviderProfileRepository,
             llmProviderFactory: LlmProviderFactory,
             checkAudioPermissionUseCase: CheckAudioPermissionUseCase,
             getInstalledAppsUseCase: GetInstalledAppsUseCase,
         ) : this(
             liveAgentOrchestrator = liveAgentOrchestrator,
             manageThreadsUseCase = manageThreadsUseCase,
-            settingsRepository = settingsRepository,
+            profiles = profiles,
             llmProviderFactory = llmProviderFactory,
             checkAudioPermissionUseCase = checkAudioPermissionUseCase,
             getInstalledAppsUseCase = getInstalledAppsUseCase,
@@ -268,7 +269,7 @@ class LiveVoiceOverlayStateHolder
         }
 
         private suspend fun createLiveThreadId(): String {
-            val selectedProvider = settingsRepository.selectedProvider.first()
+            val selectedProvider = profiles.activeProviderType.first()
             val liveModel =
                 checkNotNull(llmProviderFactory.liveProviderFor(selectedProvider)) {
                     "No provider supports live voice"

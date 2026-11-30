@@ -26,6 +26,9 @@ import com.example.appfunctions.agent.domain.LlmResponse
 import com.example.appfunctions.agent.domain.LlmResponsePart
 import com.example.appfunctions.agent.domain.ToolOutput
 import com.example.appfunctions.agent.domain.ToolOutputImage
+import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
+import com.example.appfunctions.agent.llm.configuration.ProviderProfile
+import com.example.appfunctions.agent.llm.configuration.Secret
 import com.example.appfunctions.agent.llm.core.ModelDiscoveryResult
 import com.example.appfunctions.agent.llm.core.resolveDefaultModel
 import com.example.appfunctions.agent.llm.gemini.GeminiChatProvider
@@ -1128,7 +1131,11 @@ class GeminiProviderImplTest {
         runBlocking {
             val provider = providerListing(apiModelIdsOn20261123)
 
-            val defaultModel = GeminiChatProvider("test_key", provider).resolveDefaultModel(provider.getAvailableModels("test_key"))
+            val defaultModel =
+                GeminiChatProvider(
+                    ProviderConfiguration.Gemini(ProviderProfile.defaultGemini(), Secret("test_key")),
+                    provider,
+                ).resolveDefaultModel(provider.getAvailableModels("test_key"))
 
             assertEquals(LlmModel(LlmProviderName.GEMINI, "gemini-flash-latest"), defaultModel)
         }
@@ -1142,7 +1149,11 @@ class GeminiProviderImplTest {
                     listOf("gemini-2.5-flash-preview-tts", "gemini-pro-latest", "gemini-flash-lite-latest", "gemini-3.1-flash-lite"),
                 )
 
-            val defaultModel = GeminiChatProvider("test_key", provider).resolveDefaultModel(provider.getAvailableModels("test_key"))
+            val defaultModel =
+                GeminiChatProvider(
+                    ProviderConfiguration.Gemini(ProviderProfile.defaultGemini(), Secret("test_key")),
+                    provider,
+                ).resolveDefaultModel(provider.getAvailableModels("test_key"))
 
             assertEquals(LlmModel(LlmProviderName.GEMINI, "gemini-pro-latest"), defaultModel)
         }

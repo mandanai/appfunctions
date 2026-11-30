@@ -15,6 +15,7 @@
  */
 package com.example.appfunctions.agent.data.security
 
+import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
@@ -70,13 +71,14 @@ class KeystoreCredentialRepository
             dataStore.edit { it.clear() }
         }
 
-        override fun storedRefs(): Flow<Set<CredentialRef>> =
+        // Every write uses a fresh IV, so the stored blob, and with it this hash, changes on each put.
+        override fun versions(): Flow<Map<CredentialRef, Int>> =
             dataStore.data
                 .map { preferences ->
-                    preferences.asMap().keys
-                        .map { it.name }
-                        .filter { it.startsWith(KEY_PREFIX) }
-                        .mapTo(mutableSetOf()) { CredentialRef(it.removePrefix(KEY_PREFIX)) }
+                    preferences.asMap()
+                        .filterKeys { it.name.startsWith(KEY_PREFIX) }
+                        .entries
+                        .associate { (key, blob) -> CredentialRef(key.name.removePrefix(KEY_PREFIX)) to blob.hashCode() }
                 }
                 .distinctUntilChanged()
 
@@ -88,6 +90,7 @@ class KeystoreCredentialRepository
             try {
                 cipher.decrypt(Base64.getDecoder().decode(encoded), ref.aad())
             } catch (e: Exception) {
+                Log.w(TAG, "Dropping credential '${ref.id}' that can no longer be decrypted: ${e.javaClass.simpleName}")
                 null
             }
 
@@ -96,6 +99,7 @@ class KeystoreCredentialRepository
         private fun CredentialRef.aad(): ByteArray = id.toByteArray(Charsets.UTF_8)
 
         private companion object {
+            const val TAG = "CredentialRepository"
             const val KEY_PREFIX = "cred_"
         }
     }

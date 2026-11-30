@@ -15,6 +15,7 @@
  */
 package com.example.appfunctions.agent.data
 
+import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
@@ -24,6 +25,7 @@ import com.example.appfunctions.agent.llm.configuration.CredentialRepository
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.configuration.ProviderProfileJson
 import com.example.appfunctions.agent.llm.configuration.Secret
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -33,8 +35,10 @@ import javax.inject.Singleton
 
 /**
  * Moves the single Gemini key and OpenAI-compatible settings that earlier versions kept as
- * plaintext preferences into profiles and the credential store. Safe to run repeatedly: secrets are
- * stored before the one settings edit that writes the profiles and removes the plaintext keys.
+ * plaintext preferences into profiles and the credential store. Safe to run repeatedly: each secret
+ * is stored and read back before the one settings edit that writes the profiles and removes the
+ * plaintext keys. If a secret can't be stored and read back, for instance because the Keystore is
+ * unusable, nothing is changed and the migration is retried on the next access, so no key is lost.
  */
 @Singleton
 class LegacyProviderSettingsMigration
@@ -52,12 +56,12 @@ class LegacyProviderSettingsMigration
             mutex.withLock {
                 if (done) return
                 val preferences = dataStore.data.first()
-                if (preferences[ProviderProfileKeys.PROFILES] == null) migrate(preferences)
-                done = true
+                done = preferences[ProviderProfileKeys.PROFILES] != null || migrate(preferences)
             }
         }
 
-        private suspend fun migrate(preferences: Preferences) {
+        /** Returns whether the legacy settings are now fully moved. */
+        private suspend fun migrate(preferences: Preferences): Boolean {
             val geminiKey = preferences[GEMINI_API_KEY].orBlankNull()
             val openAiKey = preferences[OPENAI_API_KEY].orBlankNull()
             val openAiBaseUrl = preferences[OPENAI_BASE_URL].orBlankNull()
@@ -65,12 +69,12 @@ class LegacyProviderSettingsMigration
             val hasOpenAi = openAiKey != null || openAiBaseUrl != null || openAiModel != null
 
             val gemini = ProviderProfile.defaultGemini()
-            geminiKey?.let { credentials.put(requireNotNull(gemini.credentialRef), Secret(it)) }
+            if (geminiKey != null && !storeAndVerify(requireNotNull(gemini.credentialRef), geminiKey)) return false
 
             val openAi =
                 if (hasOpenAi) {
                     val id = ProviderProfile.DEFAULT_OPENAI_COMPATIBLE_ID
-                    openAiKey?.let { credentials.put(CredentialRef(id), Secret(it)) }
+                    if (openAiKey != null && !storeAndVerify(CredentialRef(id), openAiKey)) return false
                     ProviderProfile(
                         id = id,
                         displayName = LlmProviderName.OPENAI_COMPATIBLE.displayName,
@@ -96,11 +100,31 @@ class LegacyProviderSettingsMigration
                 edited.remove(OPENAI_DEFAULT_MODEL)
                 edited.remove(SELECTED_PROVIDER)
             }
+            return true
         }
+
+        private suspend fun storeAndVerify(
+            ref: CredentialRef,
+            value: String,
+        ): Boolean =
+            try {
+                credentials.put(ref, Secret(value))
+                (
+                    credentials.get(
+                        ref,
+                    )?.reveal() == value
+                ).also { if (!it) Log.w(TAG, "Credential '${ref.id}' did not read back after storing") }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not store credential '${ref.id}': ${e.javaClass.simpleName}")
+                false
+            }
 
         private fun String?.orBlankNull(): String? = this?.trim()?.takeIf { it.isNotEmpty() }
 
         private companion object {
+            const val TAG = "ProviderMigration"
             val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
             val OPENAI_API_KEY = stringPreferencesKey("openai_api_key")
             val OPENAI_BASE_URL = stringPreferencesKey("openai_base_url")

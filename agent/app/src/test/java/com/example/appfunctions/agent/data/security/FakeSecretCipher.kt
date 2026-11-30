@@ -22,10 +22,16 @@ class FakeSecretCipher : SecretCipher {
     /** When true, every decrypt fails as if the Keystore key had been invalidated. */
     var keyInvalidated = false
 
+    /** When true, every encrypt fails as if the Keystore were unusable. */
+    var encryptFails = false
+
     override fun encrypt(
         plaintext: ByteArray,
         associatedData: ByteArray,
-    ): ByteArray = tag(associatedData) + plaintext.reversedArray()
+    ): ByteArray {
+        if (encryptFails) throw GeneralSecurityException("Keystore unavailable")
+        return tag(associatedData) + plaintext.reversedArray()
+    }
 
     override fun decrypt(
         blob: ByteArray,

@@ -23,6 +23,8 @@ import com.example.appfunctions.agent.data.ServiceTier
 import com.example.appfunctions.agent.domain.LlmInput
 import com.example.appfunctions.agent.domain.LlmResponsePart
 import com.example.appfunctions.agent.domain.ToolOutput
+import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
+import com.example.appfunctions.agent.llm.configuration.ToolCallingMode
 import com.example.appfunctions.agent.llm.core.AssistantPart
 import com.example.appfunctions.agent.llm.core.ConnectionTestResult
 import com.example.appfunctions.agent.llm.core.ConversationItem
@@ -37,6 +39,7 @@ import com.example.appfunctions.agent.llm.core.ProviderCapabilities
 import com.example.appfunctions.agent.llm.core.ProviderOrigin
 import com.example.appfunctions.agent.llm.core.SUPPORTED
 import com.example.appfunctions.agent.llm.core.Support
+import com.example.appfunctions.agent.llm.core.isSupported
 import com.example.appfunctions.agent.llm.mapping.restrictTo
 import com.example.appfunctions.agent.llm.mapping.toJsonElement
 import kotlinx.serialization.json.JsonObject
@@ -55,18 +58,29 @@ const val GEMINI_INTERACTION_ID_KEY = "interaction_id"
  * conversation, so a request carries the last Gemini interaction ID and only the newest item.
  */
 class GeminiChatProvider(
-    private val apiKey: String,
+    private val configuration: ProviderConfiguration.Gemini,
     private val engine: GeminiProviderImpl,
 ) : LlmProvider {
+    private val profile = configuration.profile
+    private val apiKey = configuration.apiKey.reveal()
+
     override val providerType: LlmProviderName = LlmProviderName.GEMINI
 
-    override val defaultModelName: String = engine.defaultModelName
+    override val defaultModelName: String = profile.modelId ?: engine.defaultModelName
 
-    override fun capabilitiesFor(model: String): ProviderCapabilities =
-        ProviderCapabilities(
-            toolCalling = SUPPORTED,
-            multipleToolCalls = SUPPORTED,
-            parallelToolCalls = SUPPORTED,
+    override fun capabilitiesFor(model: String): ProviderCapabilities {
+        val tools =
+            if (profile.toolCalling.mode == ToolCallingMode.AUTO) {
+                SUPPORTED
+            } else {
+                Support.Unsupported(
+                    "Tool calling is turned off for this profile",
+                )
+            }
+        return ProviderCapabilities(
+            toolCalling = tools,
+            multipleToolCalls = tools,
+            parallelToolCalls = tools,
             streaming = Support.Unsupported("Streaming is not implemented for the Gemini Interactions API"),
             reasoningEffort = Support.Unsupported("Not sent to the Gemini Interactions API"),
             modelDiscovery = SUPPORTED,
@@ -78,7 +92,9 @@ class GeminiChatProvider(
                     Support.Supported(GeminiProviderImpl.SUPPORTED_IMAGE_MIME_TYPES)
                 },
             generationParameters = setOf(GenerationParameter.SERVICE_TIER),
+            contextWindowTokens = profile.contextWindowHint,
         )
+    }
 
     override suspend fun chat(request: LlmRequest): LlmResponse {
         val restricted = request.options.restrictTo(capabilitiesFor(request.model))
@@ -92,11 +108,12 @@ class GeminiChatProvider(
             engine.generateResponse(
                 previousInteractionId = input.previousInteractionId,
                 input = input.input,
-                tools = request.tools,
+                tools = if (capabilitiesFor(request.model).toolCalling.isSupported) request.tools else emptyList(),
                 apiKey = apiKey,
                 modelName = request.model,
                 serviceTier = restricted.options.serviceTier ?: ServiceTier.STANDARD,
                 systemInstruction = request.systemInstruction,
+                timeouts = profile.timeouts,
             )
         return when (response) {
             is GeminiResponse.Error ->
@@ -107,13 +124,13 @@ class GeminiChatProvider(
 
     override suspend fun testConnection(): ConnectionTestResult {
         val start = TimeSource.Monotonic.markNow()
-        return when (val result = engine.discoverModels(apiKey)) {
+        return when (val result = engine.discoverModels(apiKey, profile.timeouts)) {
             is ModelDiscoveryResult.Failure -> ConnectionTestResult.Failure(result.error)
             else -> ConnectionTestResult.Success(start.elapsedNow().inWholeMilliseconds)
         }
     }
 
-    override suspend fun listModels(): ModelDiscoveryResult = engine.discoverModels(apiKey)
+    override suspend fun listModels(): ModelDiscoveryResult = engine.discoverModels(apiKey, profile.timeouts)
 
     private class GeminiInput(
         val previousInteractionId: String?,
