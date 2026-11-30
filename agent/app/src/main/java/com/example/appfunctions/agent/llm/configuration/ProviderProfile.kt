@@ -1,0 +1,125 @@
+/*
+ * Copyright 2026 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.example.appfunctions.agent.llm.configuration
+
+import com.example.appfunctions.agent.data.LlmProviderName
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+
+/** Identifies a secret in the credential store; never the secret itself. */
+@JvmInline
+@Serializable
+value class CredentialRef(val id: String)
+
+/** How the stored credential is attached to a request. */
+@Serializable
+sealed interface AuthHeader {
+    @Serializable
+    @SerialName("bearer")
+    data object Bearer : AuthHeader
+
+    /** Sends the bare credential under [headerName], as api-key style servers expect. */
+    @Serializable
+    @SerialName("named")
+    data class Named(val headerName: String) : AuthHeader
+}
+
+/** The profile-level reasoning choice; [DEFAULT] sends nothing so the server's own default applies. */
+@Serializable
+enum class ReasoningEffortSetting { DEFAULT, LOW, MEDIUM, HIGH }
+
+/** Which JSON field carries the output limit; [AUTO] follows the endpoint (`max_completion_tokens` only on OpenAI). */
+@Serializable
+enum class TokenLimitParameter(val wireName: String?) {
+    AUTO(null),
+    MAX_TOKENS("max_tokens"),
+    MAX_COMPLETION_TOKENS("max_completion_tokens"),
+}
+
+@Serializable
+enum class ToolCallingMode { AUTO, DISABLED }
+
+@Serializable
+data class ToolCallingSettings(
+    val mode: ToolCallingMode = ToolCallingMode.AUTO,
+    val parallelToolCalls: Boolean? = null,
+)
+
+@Serializable
+data class ProviderTimeouts(
+    val connectMillis: Long = DEFAULT_CONNECT_MILLIS,
+    val readMillis: Long = DEFAULT_READ_MILLIS,
+    val requestMillis: Long = DEFAULT_REQUEST_MILLIS,
+) {
+    companion object {
+        const val DEFAULT_CONNECT_MILLIS = 30_000L
+        const val DEFAULT_READ_MILLIS = 120_000L
+        const val DEFAULT_REQUEST_MILLIS = 300_000L
+    }
+}
+
+/**
+ * One named provider setup. It holds no secret, so it is safe to log, persist and copy onto a
+ * thread; the credential is looked up through [credentialRef]. Null generation fields are omitted
+ * from requests.
+ */
+@Serializable
+data class ProviderProfile(
+    val id: String,
+    val displayName: String,
+    val providerType: LlmProviderName,
+    val baseUrl: String? = null,
+    val modelId: String? = null,
+    val credentialRef: CredentialRef? = null,
+    val authHeader: AuthHeader = AuthHeader.Bearer,
+    val reasoningEffort: ReasoningEffortSetting = ReasoningEffortSetting.DEFAULT,
+    val temperature: Double? = null,
+    val topP: Double? = null,
+    val maxOutputTokens: Int? = null,
+    val tokenLimitParameter: TokenLimitParameter = TokenLimitParameter.AUTO,
+    val contextWindowHint: Int? = null,
+    val timeouts: ProviderTimeouts = ProviderTimeouts(),
+    val streaming: Boolean = false,
+    val toolCalling: ToolCallingSettings = ToolCallingSettings(),
+    val customHeaders: Map<String, String> = emptyMap(),
+    val extraBody: JsonObject? = null,
+) {
+    val isBuiltIn: Boolean get() = id == DEFAULT_GEMINI_ID
+
+    companion object {
+        const val DEFAULT_GEMINI_ID = "gemini-default"
+        const val DEFAULT_OPENAI_COMPATIBLE_ID = "openai-compatible-default"
+        const val OPENAI_BASE_URL = "https://api.openai.com/v1"
+        const val OPENAI_HOST = "api.openai.com"
+
+        fun defaultGemini(): ProviderProfile =
+            ProviderProfile(
+                id = DEFAULT_GEMINI_ID,
+                displayName = "Gemini",
+                providerType = LlmProviderName.GEMINI,
+                credentialRef = CredentialRef(DEFAULT_GEMINI_ID),
+            )
+    }
+}
+
+/** Serializer settings shared by every place a profile is persisted, so old rows survive new fields. */
+val ProviderProfileJson: Json =
+    Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }

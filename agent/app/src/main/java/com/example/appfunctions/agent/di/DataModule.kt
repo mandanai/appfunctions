@@ -25,6 +25,7 @@ import com.example.appfunctions.agent.data.AndroidLiveAudioSession
 import com.example.appfunctions.agent.data.AppInteractionSessionRepository
 import com.example.appfunctions.agent.data.ChatRepository
 import com.example.appfunctions.agent.data.ConversationRepository
+import com.example.appfunctions.agent.data.DataStoreProviderProfileRepository
 import com.example.appfunctions.agent.data.DataStoreSettingsRepository
 import com.example.appfunctions.agent.data.FileDownloadHelper
 import com.example.appfunctions.agent.data.FileDownloadHelperImpl
@@ -41,9 +42,15 @@ import com.example.appfunctions.agent.data.db.AppDatabase
 import com.example.appfunctions.agent.data.db.MIGRATION_4_5
 import com.example.appfunctions.agent.data.db.dao.ChatDao
 import com.example.appfunctions.agent.data.db.dao.ConversationDao
+import com.example.appfunctions.agent.data.security.CredentialsDataStore
+import com.example.appfunctions.agent.data.security.KeystoreCredentialRepository
+import com.example.appfunctions.agent.data.security.KeystoreSecretCipher
+import com.example.appfunctions.agent.data.security.SecretCipher
 import com.example.appfunctions.agent.domain.LiveAudioSessionFactory
 import com.example.appfunctions.agent.domain.LlmProviderFactory
+import com.example.appfunctions.agent.llm.configuration.CredentialRepository
 import com.example.appfunctions.agent.llm.configuration.ProviderConfigurationRepository
+import com.example.appfunctions.agent.llm.configuration.ProviderProfileRepository
 import com.example.appfunctions.agent.llm.configuration.SettingsProviderConfigurationRepository
 import dagger.Binds
 import dagger.Module
@@ -63,6 +70,9 @@ import javax.inject.Singleton
 val Context.settingsDataStore: DataStore<Preferences> by
     preferencesDataStore(name = "settings")
 
+val Context.credentialsDataStore: DataStore<Preferences> by
+    preferencesDataStore(name = "credentials")
+
 @Module
 @InstallIn(SingletonComponent::class)
 abstract class DataModule {
@@ -81,6 +91,18 @@ abstract class DataModule {
     @Binds
     @Singleton
     abstract fun bindProviderConfigurationRepository(impl: SettingsProviderConfigurationRepository): ProviderConfigurationRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindProviderProfileRepository(impl: DataStoreProviderProfileRepository): ProviderProfileRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindCredentialRepository(impl: KeystoreCredentialRepository): CredentialRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindSecretCipher(impl: KeystoreSecretCipher): SecretCipher
 
     @Binds
     @Singleton
@@ -109,6 +131,15 @@ abstract class DataModule {
             @ApplicationContext context: Context,
         ): DataStore<Preferences> {
             return context.settingsDataStore
+        }
+
+        @Provides
+        @Singleton
+        @CredentialsDataStore
+        fun provideCredentialsDataStore(
+            @ApplicationContext context: Context,
+        ): DataStore<Preferences> {
+            return context.credentialsDataStore
         }
 
         @Provides

@@ -1,0 +1,110 @@
+/*
+ * Copyright 2026 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.example.appfunctions.agent.data
+
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import com.example.appfunctions.agent.llm.configuration.CredentialRef
+import com.example.appfunctions.agent.llm.configuration.CredentialRepository
+import com.example.appfunctions.agent.llm.configuration.ProviderProfile
+import com.example.appfunctions.agent.llm.configuration.ProviderProfileJson
+import com.example.appfunctions.agent.llm.configuration.Secret
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.encodeToString
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Moves the single Gemini key and OpenAI-compatible settings that earlier versions kept as
+ * plaintext preferences into profiles and the credential store. Safe to run repeatedly: secrets are
+ * stored before the one settings edit that writes the profiles and removes the plaintext keys.
+ */
+@Singleton
+class LegacyProviderSettingsMigration
+    @Inject
+    constructor(
+        private val dataStore: DataStore<Preferences>,
+        private val credentials: CredentialRepository,
+    ) {
+        private val mutex = Mutex()
+
+        @Volatile private var done = false
+
+        suspend fun migrateIfNeeded() {
+            if (done) return
+            mutex.withLock {
+                if (done) return
+                val preferences = dataStore.data.first()
+                if (preferences[ProviderProfileKeys.PROFILES] == null) migrate(preferences)
+                done = true
+            }
+        }
+
+        private suspend fun migrate(preferences: Preferences) {
+            val geminiKey = preferences[GEMINI_API_KEY].orBlankNull()
+            val openAiKey = preferences[OPENAI_API_KEY].orBlankNull()
+            val openAiBaseUrl = preferences[OPENAI_BASE_URL].orBlankNull()
+            val openAiModel = preferences[OPENAI_DEFAULT_MODEL].orBlankNull()
+            val hasOpenAi = openAiKey != null || openAiBaseUrl != null || openAiModel != null
+
+            val gemini = ProviderProfile.defaultGemini()
+            geminiKey?.let { credentials.put(requireNotNull(gemini.credentialRef), Secret(it)) }
+
+            val openAi =
+                if (hasOpenAi) {
+                    val id = ProviderProfile.DEFAULT_OPENAI_COMPATIBLE_ID
+                    openAiKey?.let { credentials.put(CredentialRef(id), Secret(it)) }
+                    ProviderProfile(
+                        id = id,
+                        displayName = LlmProviderName.OPENAI_COMPATIBLE.displayName,
+                        providerType = LlmProviderName.OPENAI_COMPATIBLE,
+                        baseUrl = openAiBaseUrl ?: ProviderProfile.OPENAI_BASE_URL,
+                        modelId = openAiModel,
+                        credentialRef = openAiKey?.let { CredentialRef(id) },
+                    )
+                } else {
+                    null
+                }
+
+            val selected = preferences[SELECTED_PROVIDER]?.let { stored -> LlmProviderName.entries.find { it.name.equals(stored, true) } }
+            val activeId = if (selected == LlmProviderName.OPENAI_COMPATIBLE && openAi != null) openAi.id else gemini.id
+
+            dataStore.edit { edited ->
+                if (edited[ProviderProfileKeys.PROFILES] != null) return@edit
+                edited[ProviderProfileKeys.PROFILES] = ProviderProfileJson.encodeToString(listOfNotNull(gemini, openAi))
+                edited[ProviderProfileKeys.ACTIVE_PROFILE_ID] = activeId
+                edited.remove(GEMINI_API_KEY)
+                edited.remove(OPENAI_API_KEY)
+                edited.remove(OPENAI_BASE_URL)
+                edited.remove(OPENAI_DEFAULT_MODEL)
+                edited.remove(SELECTED_PROVIDER)
+            }
+        }
+
+        private fun String?.orBlankNull(): String? = this?.trim()?.takeIf { it.isNotEmpty() }
+
+        private companion object {
+            val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
+            val OPENAI_API_KEY = stringPreferencesKey("openai_api_key")
+            val OPENAI_BASE_URL = stringPreferencesKey("openai_base_url")
+            val OPENAI_DEFAULT_MODEL = stringPreferencesKey("openai_default_model")
+            val SELECTED_PROVIDER = stringPreferencesKey("selected_provider")
+        }
+    }
