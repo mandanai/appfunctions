@@ -33,6 +33,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -78,6 +79,7 @@ import kotlin.OptIn
 @Composable
 fun SettingsScreen(
     onNavigateToConnectedApps: () -> Unit,
+    onNavigateToToolExposure: () -> Unit,
     onEditProvider: (String) -> Unit,
     onAddProvider: (LlmProviderName) -> Unit,
     viewModel: SettingsViewModel = hiltViewModel(),
@@ -104,6 +106,7 @@ fun SettingsScreen(
         onGeminiLiveVoiceSelected = viewModel::setGeminiLiveVoice,
         onOpenLicenses = onOpenLicensesClick,
         onNavigateToConnectedApps = onNavigateToConnectedApps,
+        onNavigateToToolExposure = onNavigateToToolExposure,
     )
 }
 
@@ -117,6 +120,7 @@ fun SettingsScreenContent(
     onProgressiveToolDisclosureChange: (Boolean) -> Unit,
     onOpenLicenses: () -> Unit,
     onNavigateToConnectedApps: () -> Unit,
+    onNavigateToToolExposure: () -> Unit = {},
     geminiLiveVoice: GeminiLiveVoice = GeminiLiveVoice.DEFAULT,
     onGeminiLiveVoiceSelected: (GeminiLiveVoice) -> Unit = {},
     providers: List<ProviderProfileItem> = emptyList(),
@@ -252,6 +256,27 @@ fun SettingsScreenContent(
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 modifier =
                     Modifier.clickable(role = Role.Button) { onNavigateToConnectedApps() },
+            )
+
+            ListItem(
+                headlineContent = {
+                    Text(
+                        text = stringResource(id = R.string.manage_tool_exposure),
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                },
+                leadingContent = {
+                    Icon(imageVector = Icons.Default.Build, contentDescription = null)
+                },
+                trailingContent = {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                    )
+                },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                modifier =
+                    Modifier.clickable(role = Role.Button) { onNavigateToToolExposure() },
             )
 
             HorizontalDivider(

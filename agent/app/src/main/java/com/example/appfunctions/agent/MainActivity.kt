@@ -67,6 +67,7 @@ import com.example.appfunctions.agent.ui.screens.main.MainViewModel
 import com.example.appfunctions.agent.ui.screens.main.StatusWarningDialog
 import com.example.appfunctions.agent.ui.screens.providers.ProviderEditorScreen
 import com.example.appfunctions.agent.ui.screens.providers.ProviderEditorViewModel
+import com.example.appfunctions.agent.ui.screens.tools.ToolExposureScreen
 import com.example.appfunctions.agent.ui.theme.AppFunctionsAgentTheme
 import dagger.hilt.android.AndroidEntryPoint
 
@@ -271,6 +272,7 @@ fun MainScreen(
             composable("settings") {
                 SettingsScreen(
                     onNavigateToConnectedApps = { navController.navigate("connected_apps") },
+                    onNavigateToToolExposure = { navController.navigate("tool_exposure") },
                     onEditProvider = { profileId -> navController.navigate(MainActivity.providerEditorRoute(profileId = profileId)) },
                     onAddProvider = { type -> navController.navigate(MainActivity.providerEditorRoute(newType = type.name)) },
                 )
@@ -302,6 +304,9 @@ fun MainScreen(
             }
             composable("connected_apps") {
                 ConnectedAppsScreen(onBack = { navController.popBackStack() })
+            }
+            composable("tool_exposure") {
+                ToolExposureScreen(onBack = { navController.popBackStack() })
             }
         }
     }
