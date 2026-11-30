@@ -15,20 +15,16 @@
  */
 package com.example.appfunctions.agent.ui.screens.agentdemo
 
-import com.example.appfunctions.agent.data.GeminiLiveVoice
-import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.ServiceTier
 import com.example.appfunctions.agent.data.SettingsRepository
+import com.example.appfunctions.agent.domain.tools.ToolExposureMode
+import com.example.appfunctions.agent.domain.tools.ToolExposureSettings
+import com.example.appfunctions.agent.domain.tools.ToolRef
+import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveVoice
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 
 class FakeSettingsRepository : SettingsRepository {
-    private val _geminiApiKey = MutableStateFlow<String?>(null)
-    override val geminiApiKey: Flow<String?> = _geminiApiKey
-
-    private val _selectedProvider = MutableStateFlow<LlmProviderName>(LlmProviderName.GEMINI)
-    override val selectedProvider: Flow<LlmProviderName> = _selectedProvider
-
     private val _serviceTier = MutableStateFlow(ServiceTier.STANDARD)
     override val serviceTier: Flow<ServiceTier> = _serviceTier
 
@@ -37,14 +33,6 @@ class FakeSettingsRepository : SettingsRepository {
 
     private val _pinnedApps = MutableStateFlow<Set<String>>(emptySet())
     override val pinnedApps: Flow<Set<String>> = _pinnedApps
-
-    override suspend fun setGeminiApiKey(apiKey: String) {
-        _geminiApiKey.value = apiKey
-    }
-
-    override suspend fun setSelectedProvider(provider: LlmProviderName) {
-        _selectedProvider.value = provider
-    }
 
     override suspend fun setServiceTier(tier: ServiceTier) {
         _serviceTier.value = tier
@@ -84,5 +72,30 @@ class FakeSettingsRepository : SettingsRepository {
         } else {
             _disconnectedApps.value += packageName
         }
+    }
+
+    private val _toolExposure = MutableStateFlow(ToolExposureSettings())
+    override val toolExposure: Flow<ToolExposureSettings> = _toolExposure
+
+    override suspend fun setToolExposureMode(mode: ToolExposureMode) {
+        _toolExposure.value = _toolExposure.value.copy(mode = mode)
+    }
+
+    override suspend fun setPackageAllowed(
+        packageName: String,
+        allowed: Boolean,
+    ) {
+        val current = _toolExposure.value
+        _toolExposure.value =
+            current.copy(allowedPackages = if (allowed) current.allowedPackages + packageName else current.allowedPackages - packageName)
+    }
+
+    override suspend fun setFunctionHidden(
+        function: ToolRef,
+        hidden: Boolean,
+    ) {
+        val current = _toolExposure.value
+        _toolExposure.value =
+            current.copy(hiddenFunctions = if (hidden) current.hiddenFunctions + function else current.hiddenFunctions - function)
     }
 }

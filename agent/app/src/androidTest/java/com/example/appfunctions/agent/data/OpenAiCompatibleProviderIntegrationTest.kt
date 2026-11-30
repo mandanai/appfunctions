@@ -1,0 +1,54 @@
+/*
+ * Copyright 2026 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.example.appfunctions.agent.data
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
+import com.example.appfunctions.agent.llm.configuration.ProviderProfile
+import com.example.appfunctions.agent.llm.configuration.Secret
+import com.example.appfunctions.agent.llm.core.LlmProvider
+import com.example.appfunctions.agent.llm.openai.OpenAiCompatibleProvider
+import com.example.appfunctions.agent.llm.openai.OpenAiToolRenderer
+import io.ktor.client.HttpClient
+import org.junit.runner.RunWith
+
+/** Integration tests for [OpenAiCompatibleProvider] against the OpenAI API. */
+@RunWith(AndroidJUnit4::class)
+class OpenAiCompatibleProviderIntegrationTest : LlmProviderIntegrationTestBase() {
+    override val modelName: String = "gpt-4o-mini"
+    override val apiKeyArgumentKey: String = "openai_api_key"
+
+    override fun createProvider(
+        httpClient: HttpClient,
+        apiKey: String,
+    ): LlmProvider =
+        OpenAiCompatibleProvider(
+            ProviderConfiguration.OpenAiCompatible(
+                profile =
+                    ProviderProfile(
+                        id = "integration",
+                        displayName = "OpenAI",
+                        providerType = LlmProviderName.OPENAI_COMPATIBLE,
+                        baseUrl = ProviderProfile.OPENAI_BASE_URL,
+                        modelId = modelName,
+                    ),
+                baseUrl = ProviderProfile.OPENAI_BASE_URL,
+                apiKey = Secret(apiKey),
+            ),
+            httpClient,
+            OpenAiToolRenderer(),
+        )
+}

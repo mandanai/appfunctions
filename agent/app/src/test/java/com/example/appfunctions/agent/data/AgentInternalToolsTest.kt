@@ -46,7 +46,7 @@ class AgentInternalToolsTest {
         spyk(
             AgentInternalTools(
                 context = ApplicationProvider.getApplicationContext(),
-                settingsDataStore = mockk(relaxed = true),
+                providerResolver = mockk(relaxed = true),
                 toolDiscoveryTools = toolDiscoveryTools,
             ),
         )

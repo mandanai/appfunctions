@@ -15,8 +15,9 @@
  */
 package com.example.appfunctions.agent.domain
 
-import androidx.appfunctions.metadata.AppFunctionMetadata
 import com.example.appfunctions.agent.data.LlmModel
+import com.example.appfunctions.agent.domain.tools.ToolDeclaration
+import com.example.appfunctions.agent.domain.tools.ToolSet
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -27,16 +28,19 @@ interface LiveLlmProvider {
     val liveModel: LlmModel
 
     /**
-     * Connects to the live LLM backend, completes session initialization with [tools] and optional
+     * Connects to the live LLM backend, completes session initialization with [toolSet] and optional
      * provider-specific [voiceName], and returns the active [LiveLlmSession]. The caller is
      * responsible for closing the returned session via [LiveLlmSession.close] or using
      * [withSession].
      */
     suspend fun connect(
         apiKey: String,
-        tools: List<AppFunctionMetadata>,
+        toolSet: ToolSet,
         voiceName: String? = null,
     ): LiveLlmSession
+
+    /** The characters [declaration] takes up in the session setup. */
+    fun toolDeclarationSize(declaration: ToolDeclaration): Int
 }
 
 /**
@@ -45,11 +49,11 @@ interface LiveLlmProvider {
  */
 suspend inline fun LiveLlmProvider.withSession(
     apiKey: String,
-    tools: List<AppFunctionMetadata>,
+    toolSet: ToolSet,
     voiceName: String? = null,
     block: (LiveLlmSession) -> Unit,
 ) {
-    val session = connect(apiKey = apiKey, tools = tools, voiceName = voiceName)
+    val session = connect(apiKey = apiKey, toolSet = toolSet, voiceName = voiceName)
     try {
         block(session)
     } finally {

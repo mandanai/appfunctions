@@ -15,28 +15,16 @@
  */
 package com.example.appfunctions.agent.data
 
+import com.example.appfunctions.agent.domain.tools.ToolExposureMode
+import com.example.appfunctions.agent.domain.tools.ToolExposurePolicy
+import com.example.appfunctions.agent.domain.tools.ToolExposureSettings
+import com.example.appfunctions.agent.domain.tools.ToolRef
+import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveVoice
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 
-/** Repository to manage user settings like API keys and provider selection. */
+/** Repository to manage user settings; provider profiles and credentials live in their own repositories. */
 interface SettingsRepository {
-    /** Flow of the Gemini API key. */
-    val geminiApiKey: Flow<String?>
-
-    /** Returns the API key flow configured for [provider]. */
-    fun getApiKey(provider: LlmProviderName): Flow<String?> =
-        when (provider) {
-            LlmProviderName.GEMINI -> geminiApiKey
-        }
-
-    /** Flow of the selected LLM provider. */
-    val selectedProvider: Flow<LlmProviderName>
-
-    /** Sets the Gemini API key. */
-    suspend fun setGeminiApiKey(apiKey: String)
-
-    /** Sets the selected LLM provider. */
-    suspend fun setSelectedProvider(provider: LlmProviderName)
-
     /** Flow of the service tier requested for LLM API calls. */
     val serviceTier: Flow<ServiceTier>
 
@@ -75,4 +63,25 @@ interface SettingsRepository {
         packageName: String,
         connected: Boolean,
     )
+
+    /** Flow of which functions the model may be offered. */
+    val toolExposure: Flow<ToolExposureSettings>
+
+    suspend fun setToolExposureMode(mode: ToolExposureMode)
+
+    /** Adds [packageName] to or removes it from the packages offered in allowlist mode. */
+    suspend fun setPackageAllowed(
+        packageName: String,
+        allowed: Boolean,
+    )
+
+    /** Hides [function] from, or offers it to, the model whatever the mode. */
+    suspend fun setFunctionHidden(
+        function: ToolRef,
+        hidden: Boolean,
+    )
 }
+
+/** The exposure policy as the settings stand now, with the apps disconnected from the agent left out. */
+suspend fun SettingsRepository.currentExposurePolicy(): ToolExposurePolicy =
+    ToolExposurePolicy(toolExposure.first(), disconnectedApps.first())

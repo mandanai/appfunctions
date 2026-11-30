@@ -15,7 +15,6 @@
  */
 package com.example.appfunctions.agent.ui.contracts
 
-import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import com.example.appfunctions.agent.data.ServiceTier
@@ -27,7 +26,6 @@ import com.example.appfunctions.agent.data.ServiceTier
 interface SettingsScreenLayout {
     @Composable
     fun Content(
-        geminiApiKeyState: TextFieldState,
         serviceTier: ServiceTier,
         onServiceTierSelected: (ServiceTier) -> Unit,
         onOpenLicenses: () -> Unit,

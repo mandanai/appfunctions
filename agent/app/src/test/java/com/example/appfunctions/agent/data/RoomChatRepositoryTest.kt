@@ -19,6 +19,7 @@ import com.example.appfunctions.agent.data.db.dao.ChatDao
 import com.example.appfunctions.agent.data.db.entities.MessageEntity
 import com.example.appfunctions.agent.data.db.entities.MessageProcessingStatus
 import com.example.appfunctions.agent.data.db.entities.MessageRole
+import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -93,14 +94,15 @@ class RoomChatRepositoryTest {
         }
 
     @Test
-    fun updateThreadModel() =
+    fun updateThreadBinding() =
         runBlocking {
             val threadId = "thread_1"
             val model = LlmModel(LlmProviderName.GEMINI, "gemini-2.5-flash")
-            coEvery { chatDao.updateThreadModel(threadId, model) } returns Unit
+            val profile = ProviderProfile.defaultGemini()
+            coEvery { chatDao.updateThreadBinding(threadId, model, profile) } returns Unit
 
-            repository.updateThreadModel(threadId, model)
+            repository.updateThreadBinding(threadId, model, profile)
 
-            coVerify { chatDao.updateThreadModel(threadId, model) }
+            coVerify { chatDao.updateThreadBinding(threadId, model, profile) }
         }
 }

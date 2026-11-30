@@ -29,13 +29,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -48,12 +46,10 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,15 +62,16 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.appfunctions.agent.BuildConfig
 import com.example.appfunctions.agent.R
-import com.example.appfunctions.agent.data.GeminiLiveVoice
+import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.ServiceTier
+import com.example.appfunctions.agent.domain.providers.ProviderProfileItem
+import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveVoice
+import com.example.appfunctions.agent.ui.screens.providers.ProvidersSection
 import com.google.android.gms.oss.licenses.v2.OssLicensesMenuActivity
 import kotlin.OptIn
 
@@ -82,10 +79,11 @@ import kotlin.OptIn
 @Composable
 fun SettingsScreen(
     onNavigateToConnectedApps: () -> Unit,
+    onNavigateToToolExposure: () -> Unit,
+    onEditProvider: (String) -> Unit,
+    onAddProvider: (LlmProviderName) -> Unit,
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
-    DisposableEffect(Unit) { onDispose { viewModel.saveSettings() } }
-
     val context = LocalContext.current
     val onOpenLicensesClick =
         remember(context) {
@@ -94,7 +92,12 @@ fun SettingsScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     SettingsScreenContent(
-        geminiApiKeyState = viewModel.geminiApiKeyState,
+        providers = uiState.providers,
+        onProviderSelected = viewModel::setActiveProvider,
+        onEditProvider = onEditProvider,
+        onAddProvider = onAddProvider,
+        onRestoreDefaultGemini = viewModel::restoreDefaultGemini,
+        onClearCredentials = viewModel::clearAllCredentials,
         serviceTier = uiState.serviceTier,
         onServiceTierSelected = viewModel::setServiceTier,
         progressiveToolDisclosure = uiState.progressiveToolDisclosure,
@@ -103,6 +106,7 @@ fun SettingsScreen(
         onGeminiLiveVoiceSelected = viewModel::setGeminiLiveVoice,
         onOpenLicenses = onOpenLicensesClick,
         onNavigateToConnectedApps = onNavigateToConnectedApps,
+        onNavigateToToolExposure = onNavigateToToolExposure,
     )
 }
 
@@ -110,15 +114,21 @@ fun SettingsScreen(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreenContent(
-    geminiApiKeyState: TextFieldState,
     serviceTier: ServiceTier,
     onServiceTierSelected: (ServiceTier) -> Unit,
     progressiveToolDisclosure: Boolean,
     onProgressiveToolDisclosureChange: (Boolean) -> Unit,
     onOpenLicenses: () -> Unit,
     onNavigateToConnectedApps: () -> Unit,
+    onNavigateToToolExposure: () -> Unit = {},
     geminiLiveVoice: GeminiLiveVoice = GeminiLiveVoice.DEFAULT,
     onGeminiLiveVoiceSelected: (GeminiLiveVoice) -> Unit = {},
+    providers: List<ProviderProfileItem> = emptyList(),
+    onProviderSelected: (String) -> Unit = {},
+    onEditProvider: (String) -> Unit = {},
+    onAddProvider: (LlmProviderName) -> Unit = {},
+    onRestoreDefaultGemini: () -> Unit = {},
+    onClearCredentials: () -> Unit = {},
 ) {
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -153,51 +163,14 @@ fun SettingsScreenContent(
                     modifier = Modifier.padding(vertical = 8.dp).semantics { heading() },
                 )
             }
-            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                Text(
-                    text = stringResource(id = R.string.settings_gemini_api_key),
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(bottom = 8.dp),
-                )
-
-                // NOTE: We use the value/onValueChange overload here because the new state
-                // overload might not support simple PasswordVisualTransformation as
-                // easily in this version.
-                if (BuildConfig.IS_RETAIL) {
-                    OutlinedTextField(
-                        value = geminiApiKeyState.text.toString(),
-                        onValueChange = {},
-                        modifier = Modifier.fillMaxWidth(),
-                        readOnly = true,
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        shape = CircleShape,
-                        colors =
-                            OutlinedTextFieldDefaults.colors(
-                                unfocusedContainerColor =
-                                    MaterialTheme.colorScheme.surfaceBright,
-                                focusedContainerColor =
-                                    MaterialTheme.colorScheme.surfaceBright,
-                            ),
-                    )
-                } else {
-                    OutlinedTextField(
-                        value = geminiApiKeyState.text.toString(),
-                        onValueChange = { geminiApiKeyState.setTextAndPlaceCursorAtEnd(it) },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        shape = CircleShape,
-                        colors =
-                            OutlinedTextFieldDefaults.colors(
-                                unfocusedContainerColor =
-                                    MaterialTheme.colorScheme.surfaceBright,
-                                focusedContainerColor =
-                                    MaterialTheme.colorScheme.surfaceBright,
-                            ),
-                    )
-                }
-            }
+            ProvidersSection(
+                items = providers,
+                onSelect = onProviderSelected,
+                onEdit = onEditProvider,
+                onAdd = onAddProvider,
+                onRestoreDefaultGemini = onRestoreDefaultGemini,
+                onClearCredentials = onClearCredentials,
+            )
 
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Text(
@@ -285,6 +258,27 @@ fun SettingsScreenContent(
                     Modifier.clickable(role = Role.Button) { onNavigateToConnectedApps() },
             )
 
+            ListItem(
+                headlineContent = {
+                    Text(
+                        text = stringResource(id = R.string.manage_tool_exposure),
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                },
+                leadingContent = {
+                    Icon(imageVector = Icons.Default.Build, contentDescription = null)
+                },
+                trailingContent = {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                    )
+                },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                modifier =
+                    Modifier.clickable(role = Role.Button) { onNavigateToToolExposure() },
+            )
+
             HorizontalDivider(
                 modifier = Modifier.padding(vertical = 8.dp),
                 color = MaterialTheme.colorScheme.outlineVariant,
@@ -326,7 +320,6 @@ fun SettingsScreenContent(
 @Composable
 fun SettingsScreenPreview() {
     SettingsScreenContent(
-        geminiApiKeyState = rememberTextFieldState("AIzaSy..."),
         serviceTier = ServiceTier.STANDARD,
         onServiceTierSelected = {},
         progressiveToolDisclosure = true,

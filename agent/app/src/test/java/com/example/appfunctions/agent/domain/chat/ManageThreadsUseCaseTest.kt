@@ -23,6 +23,7 @@ import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.RoomChatRepository
 import com.example.appfunctions.agent.data.db.AppDatabase
 import com.example.appfunctions.agent.data.db.dao.ChatDao
+import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -42,6 +43,7 @@ class ManageThreadsUseCaseTest {
     private lateinit var useCase: ManageThreadsUseCase
     private val testModelPro = LlmModel(LlmProviderName.GEMINI, "gemini-2.5-pro")
     private val testModelFlash = LlmModel(LlmProviderName.GEMINI, "gemini-2.5-flash")
+    private val gemini = ProviderProfile.defaultGemini()
 
     @Before
     fun setup() {
@@ -69,7 +71,7 @@ class ManageThreadsUseCaseTest {
     @Test
     fun getThreads_returnsThreadsFromRepository() =
         runBlocking {
-            val threadId = useCase.createThread(testModelPro)
+            val threadId = useCase.createThread(gemini, testModelPro)
 
             val result = useCase.getThreads().first()
 
@@ -81,7 +83,7 @@ class ManageThreadsUseCaseTest {
     @Test
     fun createThread_createsThreadInRepositoryAndReturnsId() =
         runBlocking {
-            val threadId = useCase.createThread(testModelPro)
+            val threadId = useCase.createThread(gemini, testModelPro)
 
             val threads = useCase.getThreads().first()
             assertEquals(1, threads.size)
@@ -90,22 +92,52 @@ class ManageThreadsUseCaseTest {
         }
 
     @Test
-    fun updateThreadModel_updatesThreadInRepository() =
+    fun createThread_bindsTheThreadToTheGivenProfile() =
         runBlocking {
-            val threadId = useCase.createThread(testModelPro)
+            useCase.createThread(gemini, testModelPro)
 
-            useCase.updateThreadModel(threadId, testModelFlash)
+            assertEquals(gemini, useCase.getThreads().first().single().providerSnapshot)
+        }
+
+    @Test
+    fun rebindThread_replacesTheModelAndTheSnapshot() =
+        runBlocking {
+            val threadId = useCase.createThread(gemini, testModelPro)
+            val other = gemini.copy(id = "g2", displayName = "Work Gemini")
+
+            useCase.rebindThread(threadId, other, testModelFlash)
 
             val threads = useCase.getThreads().first()
             assertEquals(1, threads.size)
             assertEquals(threadId, threads[0].threadId)
             assertEquals(testModelFlash, threads[0].llmModel)
+            assertEquals(other, threads[0].providerSnapshot)
         }
+
+    @Test
+    fun aProfileOfAnotherProviderTypeCannotBeBoundToTheModel() =
+        runBlocking {
+            val openAi = gemini.copy(providerType = LlmProviderName.OPENAI_COMPATIBLE)
+            val threadId = useCase.createThread(gemini, testModelPro)
+
+            assertFailsWith<IllegalArgumentException> { useCase.createThread(openAi, testModelPro) }
+            assertFailsWith<IllegalArgumentException> { useCase.rebindThread(threadId, openAi, testModelPro) }
+            assertEquals(gemini, useCase.getThreads().first().single().providerSnapshot)
+        }
+
+    private suspend inline fun <reified T : Throwable> assertFailsWith(block: () -> Unit) {
+        try {
+            block()
+            org.junit.Assert.fail("Expected ${T::class.simpleName}")
+        } catch (e: Throwable) {
+            if (e !is T) throw e
+        }
+    }
 
     @Test
     fun deleteThread_removesThreadFromRepository() =
         runBlocking {
-            val threadId = useCase.createThread(testModelPro)
+            val threadId = useCase.createThread(gemini, testModelPro)
 
             useCase.deleteThread(threadId)
 

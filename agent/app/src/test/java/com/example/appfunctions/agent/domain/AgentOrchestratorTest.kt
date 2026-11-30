@@ -31,6 +31,8 @@ import androidx.core.net.toUri
 import com.example.appfunctions.agent.data.AgentInternalTools
 import com.example.appfunctions.agent.data.AgentInternalTools.Companion.EXPAND_FUNCTION_DECLARATIONS
 import com.example.appfunctions.agent.data.AgentInternalTools.Companion.EXPAND_TOOL_DESCRIPTION
+import com.example.appfunctions.agent.data.ChatRepository
+import com.example.appfunctions.agent.data.FakeConversationRepository
 import com.example.appfunctions.agent.data.FakeResultImageReader
 import com.example.appfunctions.agent.data.LlmModel
 import com.example.appfunctions.agent.data.LlmProviderName
@@ -49,23 +51,53 @@ import com.example.appfunctions.agent.domain.appfunction.GetAppFunctionsParams
 import com.example.appfunctions.agent.domain.appfunction.GetAppFunctionsUseCase
 import com.example.appfunctions.agent.domain.appfunction.LoadResultImagesUseCase
 import com.example.appfunctions.agent.domain.appfunction.ResolveRemoteFileToLocalUriUseCase
+import com.example.appfunctions.agent.domain.chat.ManageConversationUseCase
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.chat.ObservePendingMessagesUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
 import com.example.appfunctions.agent.domain.chat.UpdateMessageParams
 import com.example.appfunctions.agent.domain.chat.UpdateMessageUseCase
-import com.example.appfunctions.agent.domain.chat.UpdateThreadParams
-import com.example.appfunctions.agent.domain.chat.UpdateThreadUseCase
 import com.example.appfunctions.agent.domain.pendingintent.SavePendingIntentUseCase
+import com.example.appfunctions.agent.domain.tools.ToolExposureSettings
+import com.example.appfunctions.agent.domain.tools.ToolRef
+import com.example.appfunctions.agent.domain.tools.buildToolSetUseCase
+import com.example.appfunctions.agent.domain.tools.sources
+import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
+import com.example.appfunctions.agent.llm.configuration.ProviderProfile
+import com.example.appfunctions.agent.llm.configuration.ProviderResolver
+import com.example.appfunctions.agent.llm.configuration.ReasoningEffortSetting
+import com.example.appfunctions.agent.llm.configuration.Secret
+import com.example.appfunctions.agent.llm.configuration.ToolCallingSettings
+import com.example.appfunctions.agent.llm.core.AssistantPart
+import com.example.appfunctions.agent.llm.core.ConversationItem
+import com.example.appfunctions.agent.llm.core.GenerationOptions
+import com.example.appfunctions.agent.llm.core.LlmError
+import com.example.appfunctions.agent.llm.core.LlmProvider
+import com.example.appfunctions.agent.llm.core.LlmRequest
+import com.example.appfunctions.agent.llm.core.LlmResponse
+import com.example.appfunctions.agent.llm.core.NetworkFailureKind
+import com.example.appfunctions.agent.llm.core.ProviderOrigin
+import com.example.appfunctions.agent.llm.core.ReasoningEffort
+import com.example.appfunctions.agent.llm.core.Support
+import com.example.appfunctions.agent.llm.gemini.GEMINI_INTERACTION_ID_KEY
+import com.example.appfunctions.agent.llm.mapping.toJsonElement
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -79,10 +111,20 @@ import org.robolectric.annotation.Config
 class AgentOrchestratorTest {
     private val observePendingMessagesUseCase: ObservePendingMessagesUseCase = mockk()
     private val updateMessageUseCase: UpdateMessageUseCase = mockk(relaxed = true)
-    private val updateThreadUseCase: UpdateThreadUseCase = mockk(relaxed = true)
+    private val chatRepository: ChatRepository = mockk(relaxed = true)
+    private val conversationRepository = FakeConversationRepository()
     private val manageThreadsUseCase: ManageThreadsUseCase = mockk(relaxed = true)
     private val settingsRepository: SettingsRepository = mockk()
     private val llmProviderFactory: LlmProviderFactory = mockk()
+    private val providerResolver: ProviderResolver = mockk()
+    private val geminiProfile = ProviderProfile.defaultGemini()
+    private val openAiProfile =
+        ProviderProfile(
+            id = "openai",
+            displayName = "OpenAI",
+            providerType = LlmProviderName.OPENAI_COMPATIBLE,
+            baseUrl = "https://api.openai.com/v1",
+        )
     private val getAppFunctionsUseCase: GetAppFunctionsUseCase = mockk()
     private val resolveRemoteFileToLocalUriUseCase: ResolveRemoteFileToLocalUriUseCase = mockk()
     private val convertInputToAppFunctionDataUseCase: ConvertInputToAppFunctionDataUseCase = mockk()
@@ -104,10 +146,12 @@ class AgentOrchestratorTest {
                 observePendingMessagesUseCase = observePendingMessagesUseCase,
                 sendMessageUseCase = sendMessageUseCase,
                 updateMessageUseCase = updateMessageUseCase,
-                updateThreadUseCase = updateThreadUseCase,
+                manageConversationUseCase = ManageConversationUseCase(conversationRepository, chatRepository),
                 llmProviderFactory = llmProviderFactory,
+                providerResolver = providerResolver,
                 settingsRepository = settingsRepository,
                 getAppFunctionsUseCase = getAppFunctionsUseCase,
+                buildToolSetUseCase = buildToolSetUseCase(),
                 resolveRemoteFileToLocalUriUseCase = resolveRemoteFileToLocalUriUseCase,
                 convertInputToAppFunctionDataUseCase = convertInputToAppFunctionDataUseCase,
                 executeAppFunctionUseCase = executeAppFunctionUseCase,
@@ -137,7 +181,9 @@ class AgentOrchestratorTest {
                 sendMessageUseCase(
                     threadId = threadId,
                     role = MessageRole.ASSISTANT,
-                    textContent = "API key is missing for GEMINI",
+                    textContent =
+                        "Gemini has no stored credential. Add one in its settings, " +
+                            "or pick another model for this conversation.",
                     processingStatus = MessageProcessingStatus.FAILED,
                 )
             }
@@ -155,8 +201,8 @@ class AgentOrchestratorTest {
 
             val errorMsg = "LLM failed"
             coEvery {
-                llmProvider.generateResponse(any(), any(), any(), any(), any(), any())
-            } returns LlmResponse.Error(errorMsg)
+                llmProvider.chat(any())
+            } returns LlmResponse.Failure(LlmError.InvalidRequest(errorMsg))
 
             agentOrchestrator.observeAndProcessMessages(threadId)
 
@@ -188,16 +234,15 @@ class AgentOrchestratorTest {
 
             val responseText = "Hi there"
             coEvery {
-                llmProvider.generateResponse(any(), any(), any(), any(), any(), any())
+                llmProvider.chat(any())
             } returns
-                LlmResponse.Success("interaction_123", listOf(LlmResponsePart.Text(responseText)))
+                geminiTurn("interaction_123", listOf(LlmResponsePart.Text(responseText)))
 
             agentOrchestrator.observeAndProcessMessages(threadId)
 
             assertEquals(AgentStatus.Idle, agentOrchestrator.status.value)
 
             coVerify {
-                updateThreadUseCase(threadId, UpdateThreadParams(interactionId = "interaction_123"))
                 sendMessageUseCase(
                     threadId = threadId,
                     role = MessageRole.ASSISTANT,
@@ -231,8 +276,8 @@ class AgentOrchestratorTest {
             setupDefaultMocks(threadId, message, thread, llmProvider = llmProvider)
 
             coEvery {
-                llmProvider.generateResponse(any(), any(), any(), any(), any(), any())
-            } returns LlmResponse.Success("interaction_id", listOf(LlmResponsePart.Text("Success")))
+                llmProvider.chat(any())
+            } returns geminiTurn("interaction_id", listOf(LlmResponsePart.Text("Success")))
 
             agentOrchestrator.observeAndProcessMessages(threadId)
 
@@ -243,16 +288,18 @@ class AgentOrchestratorTest {
                         isEnabled = true,
                         isConnected = true,
                         includeInternalTools = true,
+                        exposedOnly = true,
                     ),
                 )
             }
             coVerify {
-                llmProvider.generateResponse(
-                    previousInteractionId = null,
-                    input = eq(LlmInput.UserMessage("run geo code address for n1c4ag")),
-                    tools = listOf(tool1),
-                    apiKey = "dummy_key",
-                    modelName = any(),
+                llmProvider.chat(
+                    match {
+                        it.anchorId() == null && it.lastInput() ==
+                            LlmInput.UserMessage(
+                                "run geo code address for n1c4ag",
+                            ) && it.toolSet.sources == listOf(tool1)
+                    },
                 )
             }
         }
@@ -273,8 +320,8 @@ class AgentOrchestratorTest {
             setupDefaultMocks(threadId, message, thread, llmProvider = llmProvider)
 
             coEvery {
-                llmProvider.generateResponse(any(), any(), any(), any(), any(), any())
-            } returns LlmResponse.Success("interaction_id", listOf(LlmResponsePart.Text("Success")))
+                llmProvider.chat(any())
+            } returns geminiTurn("interaction_id", listOf(LlmResponsePart.Text("Success")))
 
             agentOrchestrator.observeAndProcessMessages(threadId)
 
@@ -285,16 +332,75 @@ class AgentOrchestratorTest {
                         isEnabled = true,
                         isConnected = true,
                         includeInternalTools = true,
+                        exposedOnly = true,
                     ),
                 )
             }
             coVerify {
-                llmProvider.generateResponse(
-                    previousInteractionId = null,
-                    input = eq(LlmInput.UserMessage("run geo code address for n1c4ag")),
-                    tools = listOf(tool1, tool2),
-                    apiKey = "dummy_key",
-                    modelName = any(),
+                llmProvider.chat(
+                    match {
+                        it.anchorId() == null && it.lastInput() ==
+                            LlmInput.UserMessage(
+                                "run geo code address for n1c4ag",
+                            ) && it.toolSet.sources == listOf(tool1, tool2)
+                    },
+                )
+            }
+        }
+
+    @Test
+    fun `a failed follow-up request ends the message as failed and never runs the tool again`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "make a note")
+            val thread = createThread(threadId)
+            val fake = FakeLlmProvider()
+            val noteTool = createMockTool(NOTES_PKG, CREATE_NOTE)
+            mockAppFunctions(listOf(noteTool))
+            setupDefaultMocks(threadId, message, thread, llmProvider = fake, stubCapabilities = false)
+            fake.enqueueResponse(geminiTurn("i1", listOf(LlmResponsePart.ToolCall(NOTES_PKG, CREATE_NOTE, mapOf("title" to "x"), "c1"))))
+            fake.enqueueResponse(LlmResponse.Failure(LlmError.Network("Host not found", kind = NetworkFailureKind.DNS)))
+            stubToolExecution()
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            coVerify(exactly = 1) { executeAppFunctionUseCase(any(), any(), any()) }
+            assertEquals(2, fake.requests.size)
+            coVerify {
+                sendMessageUseCase(
+                    threadId = threadId,
+                    role = MessageRole.ASSISTANT,
+                    textContent = "Host not found",
+                    processingStatus = MessageProcessingStatus.FAILED,
+                )
+            }
+            assertEquals(AgentStatus.Idle, agentOrchestrator.status.value)
+        }
+
+    @Test
+    fun `a model that keeps calling tools is stopped after a bounded number of requests`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "loop")
+            val thread = createThread(threadId)
+            val fake = FakeLlmProvider()
+            val noteTool = createMockTool(NOTES_PKG, CREATE_NOTE)
+            mockAppFunctions(listOf(noteTool))
+            setupDefaultMocks(threadId, message, thread, llmProvider = fake, stubCapabilities = false)
+            fake.responseToReturn =
+                geminiTurn("i", listOf(LlmResponsePart.ToolCall(NOTES_PKG, CREATE_NOTE, mapOf("title" to "x"), "c1")))
+            stubToolExecution()
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(25, fake.requests.size)
+            coVerify(exactly = 25) { executeAppFunctionUseCase(any(), any(), any()) }
+            coVerify {
+                sendMessageUseCase(
+                    threadId = threadId,
+                    role = MessageRole.ASSISTANT,
+                    textContent = "Stopped after 25 model calls without a final answer.",
+                    processingStatus = MessageProcessingStatus.FAILED,
                 )
             }
         }
@@ -327,9 +433,9 @@ class AgentOrchestratorTest {
             } returns ExecuteAppFunctionResult.Error(appException)
 
             coEvery {
-                llmProvider.generateResponse(null, any(), any(), any(), any())
+                llmProvider.chat(match { it.anchorId() == null })
             } returns
-                LlmResponse.Success(
+                geminiTurn(
                     "interaction_1",
                     listOf(
                         LlmResponsePart.ToolCall(
@@ -345,9 +451,9 @@ class AgentOrchestratorTest {
                 "Tool execution failed for create_event: Error: " +
                     "AppFunctionPermissionRequiredException - Calendar permission required"
             coEvery {
-                llmProvider.generateResponse(eq("interaction_1"), any(), any(), any(), any())
+                llmProvider.chat(match { it.anchorId() == "interaction_1" })
             } returns
-                LlmResponse.Success(
+                geminiTurn(
                     "interaction_2",
                     listOf(LlmResponsePart.Text("Permission needed.")),
                 )
@@ -355,10 +461,9 @@ class AgentOrchestratorTest {
             agentOrchestrator.observeAndProcessMessages(threadId)
 
             coVerify {
-                llmProvider.generateResponse(
-                    previousInteractionId = eq("interaction_1"),
-                    input =
-                        eq(
+                llmProvider.chat(
+                    match {
+                        it.anchorId() == "interaction_1" && it.lastInput() ==
                             LlmInput.ToolResponse(
                                 listOf(
                                     ToolOutput(
@@ -367,11 +472,8 @@ class AgentOrchestratorTest {
                                         result = expectedErrorOutput,
                                     ),
                                 ),
-                            ),
-                        ),
-                    tools = listOf(tool1),
-                    apiKey = "dummy_key",
-                    modelName = any(),
+                            ) && it.toolSet.sources == listOf(tool1)
+                    },
                 )
             }
         }
@@ -454,22 +556,20 @@ class AgentOrchestratorTest {
             agentOrchestrator.observeAndProcessMessages(threadId)
 
             coVerify {
-                llmProvider.generateResponse(
-                    previousInteractionId = "interaction_1",
-                    input =
-                        LlmInput.ToolResponse(
-                            listOf(
-                                ToolOutput(
-                                    functionId = "generateImage",
-                                    callId = "call_1",
-                                    result = toolResultJson,
-                                    images = listOf(generatedImage),
+                llmProvider.chat(
+                    match {
+                        it.anchorId() == "interaction_1" && it.lastInput() ==
+                            LlmInput.ToolResponse(
+                                listOf(
+                                    ToolOutput(
+                                        functionId = "generateImage",
+                                        callId = "call_1",
+                                        result = toolResultJson,
+                                        images = listOf(generatedImage),
+                                    ),
                                 ),
-                            ),
-                        ),
-                    tools = any(),
-                    apiKey = any(),
-                    modelName = any(),
+                            )
+                    },
                 )
             }
             coVerify {
@@ -510,22 +610,20 @@ class AgentOrchestratorTest {
             agentOrchestrator.observeAndProcessMessages(threadId)
 
             coVerify {
-                llmProvider.generateResponse(
-                    previousInteractionId = "interaction_1",
-                    input =
-                        LlmInput.ToolResponse(
-                            listOf(
-                                ToolOutput(
-                                    functionId = GET_LAST_PHOTO,
-                                    callId = "call_1",
-                                    result = toolResultJson,
-                                    images = listOf(photo),
+                llmProvider.chat(
+                    match {
+                        it.anchorId() == "interaction_1" && it.lastInput() ==
+                            LlmInput.ToolResponse(
+                                listOf(
+                                    ToolOutput(
+                                        functionId = GET_LAST_PHOTO,
+                                        callId = "call_1",
+                                        result = toolResultJson,
+                                        images = listOf(photo),
+                                    ),
                                 ),
-                            ),
-                        ),
-                    tools = any(),
-                    apiKey = any(),
-                    modelName = any(),
+                            )
+                    },
                 )
             }
             // The chat shows only the imageUri of a result, the convention of the agent's generateImage tool.
@@ -566,7 +664,7 @@ class AgentOrchestratorTest {
                 mutableListOf(),
                 success("i1", generateImageCall("c1")),
                 success("i2", generateImageCall("c2")),
-                LlmResponse.Success("i3", listOf(LlmResponsePart.Text("Here is your dog with a hat."))),
+                geminiTurn("i3", listOf(LlmResponsePart.Text("Here is your dog with a hat."))),
             )
 
             agentOrchestrator.observeAndProcessMessages(threadId)
@@ -611,7 +709,7 @@ class AgentOrchestratorTest {
                 mutableListOf(),
                 success("i1", generateImageCall("c1")),
                 success("i2", LlmResponsePart.ToolCall(WALLPAPER_PKG, SET_WALLPAPER, emptyMap(), "c2")),
-                LlmResponse.Success("i3", listOf(LlmResponsePart.Text("Your dog is now your wallpaper."))),
+                geminiTurn("i3", listOf(LlmResponsePart.Text("Your dog is now your wallpaper."))),
             )
 
             agentOrchestrator.observeAndProcessMessages(threadId)
@@ -650,23 +748,21 @@ class AgentOrchestratorTest {
             agentOrchestrator.observeAndProcessMessages(threadId)
 
             coVerify {
-                llmProvider.generateResponse(
-                    previousInteractionId = "interaction_1",
-                    input =
-                        LlmInput.ToolResponse(
-                            listOf(
-                                ToolOutput(
-                                    functionId = GET_LAST_PHOTO,
-                                    callId = "call_1",
-                                    result =
-                                        toolResultJson +
-                                            "\nImage $PHOTO_URI was not attached because it is not an image (text/plain).",
+                llmProvider.chat(
+                    match {
+                        it.anchorId() == "interaction_1" && it.lastInput() ==
+                            LlmInput.ToolResponse(
+                                listOf(
+                                    ToolOutput(
+                                        functionId = GET_LAST_PHOTO,
+                                        callId = "call_1",
+                                        result =
+                                            toolResultJson +
+                                                "\nImage $PHOTO_URI was not attached because it is not an image (text/plain).",
+                                    ),
                                 ),
-                            ),
-                        ),
-                    tools = any(),
-                    apiKey = any(),
-                    modelName = any(),
+                            )
+                    },
                 )
             }
             // The attachment comes from the imageUri of the result, whether or not the model gets the image.
@@ -705,7 +801,7 @@ class AgentOrchestratorTest {
                 success("i1", expandToolDescriptionCall()),
                 success("i2", expandFunctionDeclarationsCall()),
                 success("i3", LlmResponsePart.ToolCall(NOTES_PKG, CREATE_NOTE, emptyMap(), "c3")),
-                LlmResponse.Success("i4", listOf(LlmResponsePart.Text("Done"))),
+                geminiTurn("i4", listOf(LlmResponsePart.Text("Done"))),
             )
 
             agentOrchestrator.observeAndProcessMessages(threadId)
@@ -765,8 +861,8 @@ class AgentOrchestratorTest {
                 mutableListOf(),
                 mutableListOf(),
                 success("i1", expandFunctionDeclarationsCall()),
-                LlmResponse.Success("i2", listOf(LlmResponsePart.Text("Done"))),
-                LlmResponse.Success("i3", listOf(LlmResponsePart.Text("Done again"))),
+                geminiTurn("i2", listOf(LlmResponsePart.Text("Done"))),
+                geminiTurn("i3", listOf(LlmResponsePart.Text("Done again"))),
             )
 
             agentOrchestrator.observeAndProcessMessages(threadId)
@@ -778,6 +874,185 @@ class AgentOrchestratorTest {
                 listOf(EXPAND_TOOL_DESCRIPTION, EXPAND_FUNCTION_DECLARATIONS),
                 capturedTools[2].map { it.id },
             )
+        }
+
+    @Test
+    fun `a function the exposure settings hide is never declared to the model`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "Create a note")
+            val thread = createThread(threadId)
+            val llmProvider = mockk<LlmProvider>()
+            val create = createMockTool(NOTES_PKG, CREATE_NOTE)
+            val delete = createMockTool(NOTES_PKG, "deleteNote")
+            // The catalog is asked to leave hidden functions out; the tool set must not rely on that alone.
+            mockAppFunctions(listOf(create, delete))
+            setupDefaultMocks(threadId, message, thread, llmProvider = llmProvider)
+            every { settingsRepository.toolExposure } returns
+                flowOf(ToolExposureSettings(hiddenFunctions = setOf(ToolRef(NOTES_PKG, "deleteNote"))))
+
+            val capturedTools = mutableListOf<List<AppFunctionMetadata>>()
+            mockLlmResponses(
+                llmProvider,
+                capturedTools,
+                mutableListOf(),
+                mutableListOf(),
+                geminiTurn("i1", listOf(LlmResponsePart.Text("Done"))),
+            )
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(listOf(create), capturedTools.single())
+        }
+
+    @Test
+    fun `a call to a hidden function is answered as unavailable and never executed`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "Delete my note")
+            val thread = createThread(threadId)
+            val llmProvider = mockk<LlmProvider>()
+            val create = createMockTool(NOTES_PKG, CREATE_NOTE)
+            val delete = createMockTool(NOTES_PKG, "deleteNote")
+            mockAppFunctions(listOf(create, delete))
+            setupDefaultMocks(threadId, message, thread, llmProvider = llmProvider)
+            every { settingsRepository.toolExposure } returns
+                flowOf(ToolExposureSettings(hiddenFunctions = setOf(ToolRef(NOTES_PKG, "deleteNote"))))
+
+            val capturedInputs = mutableListOf<LlmInput>()
+            mockLlmResponses(
+                llmProvider,
+                mutableListOf(),
+                capturedInputs,
+                mutableListOf(),
+                success("i1", LlmResponsePart.ToolCall(NOTES_PKG, "deleteNote", emptyMap(), "c1")),
+                geminiTurn("i2", listOf(LlmResponsePart.Text("Done"))),
+            )
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            val output = (capturedInputs[1] as LlmInput.ToolResponse).outputs.single()
+            assertTrue(output.result.contains("is not loaded"))
+            coVerify(exactly = 0) { executeAppFunctionUseCase(any(), any(), any()) }
+        }
+
+    @Test
+    fun `functions that do not fit the profile's tool limit fall back to progressive disclosure`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "Create a note")
+            val profile = geminiProfile.copy(toolCalling = ToolCallingSettings(maxTools = 2))
+            val llmProvider = mockk<LlmProvider>()
+            setupDefaultMocks(threadId, message, createThread(threadId, snapshot = profile), llmProvider = llmProvider)
+            mockProgressiveTools()
+            val allNotesFunctions = listOf(createNoteTool, createMockTool(NOTES_PKG, "deleteNote"), createMockTool(NOTES_PKG, "shareNote"))
+            every { getAppFunctionsUseCase(match { !it.progressiveToolDisclosure }) } returns
+                flowOf(allNotesFunctions.groupBy(AppFunctionMetadata::packageMetadata))
+            val capturedTools = mutableListOf<List<AppFunctionMetadata>>()
+            mockLlmResponses(
+                llmProvider,
+                capturedTools,
+                mutableListOf(),
+                mutableListOf(),
+                geminiTurn("i1", listOf(LlmResponsePart.Text("Done"))),
+            )
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(listOf(EXPAND_TOOL_DESCRIPTION, EXPAND_FUNCTION_DECLARATIONS), capturedTools.single().map { it.id })
+            coVerify { llmProvider.chat(match { it.toolSet.disclosureFallback }) }
+        }
+
+    @Test
+    fun `functions that fit the tool limit are declared in full without a fallback`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "Create a note")
+            val profile = geminiProfile.copy(toolCalling = ToolCallingSettings(maxTools = 2))
+            val llmProvider = mockk<LlmProvider>()
+            setupDefaultMocks(threadId, message, createThread(threadId, snapshot = profile), llmProvider = llmProvider)
+            mockAppFunctions(listOf(createNoteTool, createMockTool(NOTES_PKG, "deleteNote")))
+            val capturedTools = mutableListOf<List<AppFunctionMetadata>>()
+            mockLlmResponses(
+                llmProvider,
+                capturedTools,
+                mutableListOf(),
+                mutableListOf(),
+                geminiTurn("i1", listOf(LlmResponsePart.Text("Done"))),
+            )
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(2, capturedTools.single().size)
+            coVerify { llmProvider.chat(match { !it.toolSet.disclosureFallback }) }
+            verify(exactly = 0) { getAppFunctionsUseCase(match { it.progressiveToolDisclosure }) }
+        }
+
+    @Test
+    fun `a message aimed at one app is cut to the tool limit rather than sent through discovery`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "Create a note", targetPackageName = NOTES_PKG)
+            val profile = geminiProfile.copy(toolCalling = ToolCallingSettings(maxTools = 1))
+            val llmProvider = mockk<LlmProvider>()
+            setupDefaultMocks(threadId, message, createThread(threadId, snapshot = profile), llmProvider = llmProvider)
+            mockAppFunctions(listOf(createNoteTool, createMockTool(NOTES_PKG, "deleteNote")))
+            val capturedTools = mutableListOf<List<AppFunctionMetadata>>()
+            mockLlmResponses(
+                llmProvider,
+                capturedTools,
+                mutableListOf(),
+                mutableListOf(),
+                geminiTurn("i1", listOf(LlmResponsePart.Text("Done"))),
+            )
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(listOf(CREATE_NOTE), capturedTools.single().map { it.id })
+            verify(exactly = 0) { getAppFunctionsUseCase(match { it.progressiveToolDisclosure }) }
+        }
+
+    @Test
+    fun `a discovered function that does not fit is reported to the model as not loaded`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "Create a note")
+            val profile = geminiProfile.copy(toolCalling = ToolCallingSettings(maxTools = 3))
+            val llmProvider = mockk<LlmProvider>()
+            setupDefaultMocks(
+                threadId,
+                message,
+                createThread(threadId, snapshot = profile),
+                llmProvider = llmProvider,
+                progressiveToolDisclosure = true,
+            )
+            mockProgressiveTools()
+            mockToolExecution()
+            val deleteNoteTool = createMockTool(NOTES_PKG, "deleteNote")
+            coEvery {
+                executeAppFunctionUseCase(function = expandFunctionDeclarationsTool, parameters = any(), threadId = any())
+            } returns
+                ExecuteAppFunctionResult.ToolsDiscovered(
+                    """{"loaded":["$CREATE_NOTE","deleteNote"],"next_step":"Call them."}""",
+                    listOf(createNoteTool, deleteNoteTool),
+                )
+            val capturedTools = mutableListOf<List<AppFunctionMetadata>>()
+            val capturedInputs = mutableListOf<LlmInput>()
+            mockLlmResponses(
+                llmProvider,
+                capturedTools,
+                capturedInputs,
+                mutableListOf(),
+                success("i1", expandFunctionDeclarationsCall()),
+                geminiTurn("i2", listOf(LlmResponsePart.Text("Done"))),
+            )
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(listOf(EXPAND_TOOL_DESCRIPTION, EXPAND_FUNCTION_DECLARATIONS, CREATE_NOTE), capturedTools[1].map { it.id })
+            val result = Json.parseToJsonElement((capturedInputs[1] as LlmInput.ToolResponse).outputs.single().result).jsonObject
+            assertEquals(listOf(CREATE_NOTE), result["loaded"]!!.jsonArray.map { it.jsonPrimitive.content })
+            assertEquals(listOf("deleteNote"), result["not_loaded_budget"]!!.jsonArray.map { it.jsonPrimitive.content })
         }
 
     @Test
@@ -797,7 +1072,7 @@ class AgentOrchestratorTest {
                 capturedInputs,
                 mutableListOf(),
                 success("i1", LlmResponsePart.UnknownToolCall("notes_createNote", "c1")),
-                LlmResponse.Success("i2", listOf(LlmResponsePart.Text("Done"))),
+                geminiTurn("i2", listOf(LlmResponsePart.Text("Done"))),
             )
 
             agentOrchestrator.observeAndProcessMessages(threadId)
@@ -857,10 +1132,10 @@ class AgentOrchestratorTest {
                 mutableListOf(),
                 // Message 1: the target app's functions are declared in full.
                 success("i1", LlmResponsePart.ToolCall(NOTES_PKG, CREATE_NOTE, emptyMap(), "c1")),
-                LlmResponse.Success("i2", listOf(LlmResponsePart.Text("Done"))),
+                geminiTurn("i2", listOf(LlmResponsePart.Text("Done"))),
                 // Message 2: the model reuses the function from history, but it is not declared.
                 success("i3", LlmResponsePart.UnknownToolCall("notes_createNote", "c2")),
-                LlmResponse.Success("i4", listOf(LlmResponsePart.Text("Done again"))),
+                geminiTurn("i4", listOf(LlmResponsePart.Text("Done again"))),
             )
 
             agentOrchestrator.observeAndProcessMessages(threadId)
@@ -910,8 +1185,8 @@ class AgentOrchestratorTest {
                 capturedTools,
                 mutableListOf(),
                 mutableListOf(),
-                LlmResponse.Success("i1", listOf(LlmResponsePart.Text("One"))),
-                LlmResponse.Success("i2", listOf(LlmResponsePart.Text("Two"))),
+                geminiTurn("i1", listOf(LlmResponsePart.Text("One"))),
+                geminiTurn("i2", listOf(LlmResponsePart.Text("Two"))),
             )
 
             agentOrchestrator.observeAndProcessMessages(threadId)
@@ -933,8 +1208,8 @@ class AgentOrchestratorTest {
             setupDefaultMocks(threadId, message, thread, llmProvider = llmProvider, progressiveToolDisclosure = false)
             mockProgressiveTools()
             coEvery {
-                llmProvider.generateResponse(any(), any(), any(), any(), any(), any())
-            } returns LlmResponse.Success("interaction_id", listOf(LlmResponsePart.Text("Ok")))
+                llmProvider.chat(any())
+            } returns geminiTurn("interaction_id", listOf(LlmResponsePart.Text("Ok")))
 
             agentOrchestrator.observeAndProcessMessages(threadId)
 
@@ -942,13 +1217,7 @@ class AgentOrchestratorTest {
                 getAppFunctionsUseCase(match { it.progressiveToolDisclosure })
             }
             coVerify {
-                llmProvider.generateResponse(
-                    previousInteractionId = null,
-                    input = any(),
-                    tools = listOf(createNoteTool),
-                    apiKey = any(),
-                    modelName = any(),
-                )
+                llmProvider.chat(match { it.anchorId() == null && it.toolSet.sources == listOf(createNoteTool) })
             }
         }
 
@@ -963,8 +1232,8 @@ class AgentOrchestratorTest {
             setupDefaultMocks(threadId, message, thread, llmProvider = llmProvider, progressiveToolDisclosure = true)
             mockProgressiveTools()
             coEvery {
-                llmProvider.generateResponse(any(), any(), any(), any(), any(), any())
-            } returns LlmResponse.Success("interaction_id", listOf(LlmResponsePart.Text("Ok")))
+                llmProvider.chat(any())
+            } returns geminiTurn("interaction_id", listOf(LlmResponsePart.Text("Ok")))
 
             agentOrchestrator.observeAndProcessMessages(threadId)
 
@@ -972,13 +1241,7 @@ class AgentOrchestratorTest {
                 getAppFunctionsUseCase(match { it.progressiveToolDisclosure })
             }
             coVerify {
-                llmProvider.generateResponse(
-                    previousInteractionId = null,
-                    input = any(),
-                    tools = listOf(createNoteTool),
-                    apiKey = any(),
-                    modelName = any(),
-                )
+                llmProvider.chat(match { it.anchorId() == null && it.toolSet.sources == listOf(createNoteTool) })
             }
         }
 
@@ -1037,6 +1300,489 @@ class AgentOrchestratorTest {
         } returns ExecuteAppFunctionResult.Data(AppFunctionData.EMPTY, "{\"ok\":true}")
     }
 
+    private fun stubToolExecution(
+        result: ExecuteAppFunctionResult = ExecuteAppFunctionResult.Data(AppFunctionData.EMPTY, """{"ok":true}"""),
+    ) {
+        every { convertInputToAppFunctionDataUseCase(any(), any(), any()) } returns Result.success(AppFunctionData.EMPTY)
+        coEvery { executeAppFunctionUseCase(any(), any(), any()) } returns result
+    }
+
+    private fun textTurn(
+        interactionId: String,
+        text: String,
+    ) = geminiTurn(interactionId, listOf(LlmResponsePart.Text(text)))
+
+    @Test
+    fun `the assistant turn is saved before its tools run and the results after`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "make a note")
+            val thread = createThread(threadId)
+            val fake = FakeLlmProvider()
+            val noteTool = createMockTool(NOTES_PKG, CREATE_NOTE)
+            mockAppFunctions(listOf(noteTool))
+            setupDefaultMocks(threadId, message, thread, llmProvider = fake, stubCapabilities = false)
+            fake.enqueueResponse(geminiTurn("i1", listOf(LlmResponsePart.ToolCall(NOTES_PKG, CREATE_NOTE, mapOf("title" to "x"), "c1"))))
+            fake.enqueueResponse(textTurn("i2", "Done"))
+            every { convertInputToAppFunctionDataUseCase(any(), any(), any()) } returns Result.success(AppFunctionData.EMPTY)
+            var savedWhenToolRan: List<ConversationItem>? = null
+            coEvery { executeAppFunctionUseCase(any(), any(), any()) } coAnswers {
+                savedWhenToolRan = conversationRepository.getItems(threadId)
+                ExecuteAppFunctionResult.Data(AppFunctionData.EMPTY, """{"ok":true}""")
+            }
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(2, savedWhenToolRan?.size)
+            assertTrue(savedWhenToolRan!![1] is ConversationItem.AssistantTurn)
+            val transcript = conversationRepository.getItems(threadId)
+            assertEquals(
+                listOf("UserMessage", "AssistantTurn", "ToolResults", "AssistantTurn"),
+                transcript.map { it::class.simpleName },
+            )
+            val results = (transcript[2] as ConversationItem.ToolResults).results.single()
+            assertEquals("c1", results.callId)
+            assertEquals(CREATE_NOTE, results.functionId)
+            assertEquals("""{"ok":true}""", results.result)
+            val call = (transcript[1] as ConversationItem.AssistantTurn).toolCalls.single()
+            assertEquals("""{"title":"x"}""", call.rawArguments)
+        }
+
+    @Test
+    fun `generation options come from the profile snapshot the thread is bound to`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "hello")
+            val profile =
+                geminiProfile.copy(
+                    temperature = 0.4,
+                    topP = 0.8,
+                    maxOutputTokens = 256,
+                    reasoningEffort = ReasoningEffortSetting.HIGH,
+                    toolCalling = ToolCallingSettings(parallelToolCalls = false),
+                )
+            val fake = FakeLlmProvider()
+            setupDefaultMocks(threadId, message, createThread(threadId, snapshot = profile), llmProvider = fake, stubCapabilities = false)
+            fake.enqueueResponse(textTurn("i1", "hi"))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            val options = fake.requests.single().options
+            assertEquals(0.4, options.temperature)
+            assertEquals(0.8, options.topP)
+            assertEquals(256, options.maxOutputTokens)
+            assertEquals(ReasoningEffort.HIGH, options.reasoningEffort)
+            assertEquals(false, options.parallelToolCalls)
+            coVerify { llmProviderFactory.getProvider(profile) }
+        }
+
+    @Test
+    fun `default profile settings send no generation parameters`() =
+        runTest {
+            val threadId = "thread_1"
+            val fake = FakeLlmProvider()
+            setupDefaultMocks(
+                threadId,
+                createUserMessage(threadId, "hello"),
+                createThread(threadId),
+                llmProvider = fake,
+                stubCapabilities = false,
+            )
+            fake.enqueueResponse(textTurn("i1", "hi"))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(GenerationOptions(serviceTier = ServiceTier.STANDARD), fake.requests.single().options)
+        }
+
+    @Test
+    fun `a thread from before profiles existed is bound to its provider's fallback profile on its next message`() =
+        runTest {
+            val threadId = "thread_1"
+            val thread = createThread(threadId, snapshot = null)
+            val fake = FakeLlmProvider()
+            setupDefaultMocks(threadId, createUserMessage(threadId, "hello"), thread, llmProvider = fake, stubCapabilities = false)
+            coEvery { providerResolver.profileFor(LlmProviderName.GEMINI) } returns geminiProfile
+            fake.enqueueResponse(textTurn("i1", "hi"))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            coVerify(exactly = 1) { manageThreadsUseCase.rebindThread(threadId, geminiProfile, thread.llmModel) }
+            coVerify { llmProviderFactory.getProvider(geminiProfile) }
+            assertEquals(1, fake.requests.size)
+        }
+
+    @Test
+    fun `a legacy thread whose provider has no profile fails with a not configured message`() =
+        runTest {
+            val threadId = "thread_1"
+            val thread = createThread(threadId, snapshot = null)
+            setupDefaultMocks(
+                threadId,
+                createUserMessage(threadId, "hello"),
+                thread,
+                llmProvider = FakeLlmProvider(),
+                stubCapabilities = false,
+            )
+            coEvery { providerResolver.profileFor(LlmProviderName.GEMINI) } returns null
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            coVerify(exactly = 0) { manageThreadsUseCase.rebindThread(any(), any(), any()) }
+            coVerify {
+                sendMessageUseCase(
+                    threadId = threadId,
+                    role = MessageRole.ASSISTANT,
+                    textContent = "Gemini is not configured. Check its settings.",
+                    processingStatus = MessageProcessingStatus.FAILED,
+                )
+            }
+        }
+
+    @Test
+    fun `a profile with streaming on is called through stream and otherwise through chat`() =
+        runTest {
+            val threadId = "thread_1"
+            val streaming = FakeLlmProvider()
+            setupDefaultMocks(
+                threadId,
+                createUserMessage(threadId, "hello"),
+                createThread(threadId, snapshot = geminiProfile.copy(streaming = true)),
+                llmProvider = streaming,
+                stubCapabilities = false,
+            )
+            streaming.enqueueResponse(textTurn("i1", "hi"))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(1, streaming.streamRequests.size)
+            assertEquals(0, streaming.requests.size)
+        }
+
+    @Test
+    fun `streaming is skipped when the provider cannot stream`() =
+        runTest {
+            val threadId = "thread_1"
+            val fake = FakeLlmProvider().apply { capabilities = FULL_TEST_CAPABILITIES.copy(streaming = Support.Unsupported("no")) }
+            setupDefaultMocks(
+                threadId,
+                createUserMessage(threadId, "hello"),
+                createThread(threadId, snapshot = geminiProfile.copy(streaming = true)),
+                llmProvider = fake,
+                stubCapabilities = false,
+            )
+            fake.enqueueResponse(textTurn("i1", "hi"))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(0, fake.streamRequests.size)
+            assertEquals(1, fake.requests.size)
+        }
+
+    @Test
+    fun `a rebind or credential change during a running loop waits for the next message`() =
+        runTest {
+            val threadId = "thread_1"
+            val first = createUserMessage(threadId, "make a note", messageId = "m1")
+            val second = createUserMessage(threadId, "again", messageId = "m2")
+            val original = createThread(threadId)
+            val workProfile = geminiProfile.copy(id = "g2", displayName = "Work Gemini")
+            val rebound = original.copy(providerSnapshot = workProfile)
+            val threadUpdates = Channel<ThreadEntity>(Channel.UNLIMITED)
+            val fake = FakeLlmProvider()
+            mockAppFunctions(listOf(createMockTool(NOTES_PKG, CREATE_NOTE)))
+            setupDefaultMocks(threadId, first, original, llmProvider = fake, stubCapabilities = false)
+            // The database emits the rebound thread while the loop runs; closing the channel ends the flow so the scope can finish.
+            coEvery { manageThreadsUseCase.getThread(threadId) } returns
+                flow {
+                    emit(original)
+                    for (update in threadUpdates) emit(update)
+                }
+            var credentialCleared = false
+            val missingWorkCredential =
+                "Work Gemini has no stored credential. Add one in its settings, " +
+                    "or pick another model for this conversation."
+            coEvery { llmProviderFactory.getProvider(any<ProviderProfile>()) } coAnswers {
+                if (credentialCleared) {
+                    ProviderResult.Unavailable(missingWorkCredential)
+                } else {
+                    ProviderResult.Ready(fake, ProviderConfiguration.Gemini(firstArg(), Secret("k")))
+                }
+            }
+            fake.enqueueResponse(geminiTurn("i1", listOf(LlmResponsePart.ToolCall(NOTES_PKG, CREATE_NOTE, mapOf("title" to "x"), "c1"))))
+            fake.enqueueResponse(textTurn("i2", "Done"))
+            every { convertInputToAppFunctionDataUseCase(any(), any(), any()) } returns Result.success(AppFunctionData.EMPTY)
+            coEvery { executeAppFunctionUseCase(any(), any(), any()) } coAnswers {
+                threadUpdates.trySend(rebound)
+                threadUpdates.close()
+                credentialCleared = true
+                ExecuteAppFunctionResult.Data(AppFunctionData.EMPTY, """{"ok":true}""")
+            }
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals("the loop finishes on the provider it started with", 2, fake.requests.size)
+            coVerify(exactly = 1) { llmProviderFactory.getProvider(geminiProfile) }
+            coVerify(exactly = 0) { llmProviderFactory.getProvider(workProfile) }
+
+            coEvery { manageThreadsUseCase.getThread(threadId) } returns flowOf(rebound)
+            coEvery { observePendingMessagesUseCase(threadId) } returns
+                flow {
+                    delay(10)
+                    emit(second)
+                }
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            coVerify(exactly = 1) { llmProviderFactory.getProvider(workProfile) }
+            assertEquals("the next message never reaches the model", 2, fake.requests.size)
+            coVerify {
+                sendMessageUseCase(
+                    threadId = threadId,
+                    role = MessageRole.ASSISTANT,
+                    textContent = missingWorkCredential,
+                    processingStatus = MessageProcessingStatus.FAILED,
+                )
+            }
+        }
+
+    @Test
+    fun `a provider with tool calling turned off gets no tools at all`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "hello")
+            val thread = createThread(threadId)
+            val fake = FakeLlmProvider().apply { capabilities = FULL_TEST_CAPABILITIES.copy(toolCalling = Support.Unsupported("off")) }
+            mockAppFunctions(listOf(createMockTool(NOTES_PKG, CREATE_NOTE)))
+            setupDefaultMocks(threadId, message, thread, llmProvider = fake, stubCapabilities = false)
+            fake.enqueueResponse(textTurn("i1", "hi"))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(emptyList<AppFunctionMetadata>(), fake.requests.single().toolSet.sources)
+            verify(exactly = 0) { getAppFunctionsUseCase(any()) }
+        }
+
+    @Test
+    fun `a stateless provider receives the whole history on the next message`() =
+        runTest {
+            val threadId = "thread_1"
+            val thread = createThread(threadId, llmModel = LlmModel(LlmProviderName.OPENAI_COMPATIBLE, "gpt-4o"))
+            val fake = FakeLlmProvider()
+            val first = createUserMessage(threadId, "first", messageId = "m1")
+            val second = createUserMessage(threadId, "second", messageId = "m2")
+            setupDefaultMocks(threadId, first, thread, llmProvider = fake, stubCapabilities = false)
+            coEvery { llmProviderFactory.getProvider(openAiProfile) } returns readyOpenAi(fake)
+            fake.enqueueResponse(textTurn("i1", "reply one"))
+            fake.enqueueResponse(textTurn("i2", "reply two"))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+            coEvery { observePendingMessagesUseCase(threadId) } returns
+                flow {
+                    delay(10)
+                    emit(second)
+                }
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(
+                listOf(ConversationItem.UserMessage("first"), "reply one", ConversationItem.UserMessage("second")),
+                fake.requests[1].conversation.map {
+                    if (it is ConversationItem.AssistantTurn) (it.parts.single() as AssistantPart.Text).text else it
+                },
+            )
+        }
+
+    @Test
+    fun `a message processed again is not added to the transcript twice`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "hello")
+            val fake = FakeLlmProvider()
+            setupDefaultMocks(threadId, message, createThread(threadId), llmProvider = fake, stubCapabilities = false)
+            fake.responseToReturn = LlmResponse.Failure(LlmError.Network("offline"))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(listOf<ConversationItem>(ConversationItem.UserMessage("hello")), conversationRepository.getItems(threadId))
+        }
+
+    @Test
+    fun `a legacy thread continues its Gemini interaction`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "and then?")
+            val thread = createThread(threadId, latestInteractionId = "legacy_interaction")
+            val fake = FakeLlmProvider()
+            setupDefaultMocks(threadId, message, thread, llmProvider = fake, stubCapabilities = false)
+            fake.enqueueResponse(textTurn("i2", "ok"))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals("legacy_interaction", fake.requests.single().anchorId())
+            assertEquals(LlmInput.UserMessage("and then?"), fake.requests.single().lastInput())
+        }
+
+    @Test
+    fun `service tier is requested only from providers that support it`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "hi")
+            val supporting = FakeLlmProvider().apply { enqueueResponse(textTurn("i1", "ok")) }
+            setupDefaultMocks(threadId, message, createThread(threadId), llmProvider = supporting, stubCapabilities = false)
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            val lacking =
+                FakeLlmProvider().apply {
+                    capabilities = FULL_TEST_CAPABILITIES.copy(generationParameters = emptySet())
+                    enqueueResponse(textTurn("i1", "ok"))
+                }
+            setupDefaultMocks(threadId, message, createThread(threadId), llmProvider = lacking, stubCapabilities = false)
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(ServiceTier.STANDARD, supporting.requests.single().options.serviceTier)
+            assertEquals(null, lacking.requests.single().options.serviceTier)
+        }
+
+    @Test
+    fun `the system prompt is part of the request`() =
+        runTest {
+            val threadId = "thread_1"
+            val fake = FakeLlmProvider().apply { enqueueResponse(textTurn("i1", "ok")) }
+            setupDefaultMocks(
+                threadId,
+                createUserMessage(threadId, "hi"),
+                createThread(threadId),
+                llmProvider = fake,
+                stubCapabilities = false,
+            )
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertTrue(fake.requests.single().systemInstruction.startsWith("You are an AI assistant running on Android."))
+        }
+
+    @Test
+    fun `arguments that are not a JSON object come back to the model as an error and nothing is executed`() =
+        runTest {
+            val threadId = "thread_1"
+            val fake = FakeLlmProvider()
+            val noteTool = createMockTool(NOTES_PKG, CREATE_NOTE)
+            mockAppFunctions(listOf(noteTool))
+            setupDefaultMocks(
+                threadId,
+                createUserMessage(threadId, "note"),
+                createThread(threadId),
+                llmProvider = fake,
+                stubCapabilities = false,
+            )
+            val badCall = AssistantPart.ToolCall("c1", CREATE_NOTE, "{oops", NOTES_PKG, CREATE_NOTE)
+            fake.enqueueResponse(LlmResponse.Success(ConversationItem.AssistantTurn(listOf(badCall))))
+            fake.enqueueResponse(textTurn("i2", "Sorry"))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            coVerify(exactly = 0) { executeAppFunctionUseCase(any(), any(), any()) }
+            val output = (fake.requests[1].lastInput() as LlmInput.ToolResponse).outputs.single()
+            assertEquals("c1", output.callId)
+            assertTrue(output.result.contains("rejected"))
+        }
+
+    private fun threeCallTurn() =
+        geminiTurn(
+            "i1",
+            listOf("c1", "c2", "c3").map { LlmResponsePart.ToolCall(NOTES_PKG, CREATE_NOTE, emptyMap(), it) },
+        )
+
+    private suspend fun resultsOf(threadId: String) =
+        (conversationRepository.getItems(threadId).last() as ConversationItem.ToolResults).results
+
+    @Test
+    fun `a pending intent keeps the results of the calls that already ran`() =
+        runTest {
+            val threadId = "thread_1"
+            val fake = FakeLlmProvider()
+            mockAppFunctions(listOf(createMockTool(NOTES_PKG, CREATE_NOTE)))
+            setupDefaultMocks(
+                threadId,
+                createUserMessage(threadId, "note"),
+                createThread(threadId),
+                llmProvider = fake,
+                stubCapabilities = false,
+            )
+            fake.enqueueResponse(threeCallTurn())
+            every { convertInputToAppFunctionDataUseCase(any(), any(), any()) } returns Result.success(AppFunctionData.EMPTY)
+            coEvery { executeAppFunctionUseCase(any(), any(), any()) } returnsMany
+                listOf(
+                    ExecuteAppFunctionResult.Data(AppFunctionData.EMPTY, """{"sent":true}"""),
+                    ExecuteAppFunctionResult.PendingIntentAction(mockk()),
+                )
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(1, fake.requests.size)
+            assertEquals(
+                listOf("UserMessage", "AssistantTurn", "ToolResults"),
+                conversationRepository.getItems(threadId).map { it::class.simpleName },
+            )
+            val results = resultsOf(threadId)
+            assertEquals(listOf("c1", "c2"), results.map { it.callId })
+            assertEquals("""{"sent":true}""", results[0].result)
+            assertTrue(results[1].result.contains("action for the user to complete"))
+            coVerify(exactly = 2) { executeAppFunctionUseCase(any(), any(), any()) }
+            coVerify(exactly = 1) { savePendingIntentUseCase(any(), any()) }
+        }
+
+    @Test
+    fun `a pending intent on the first call still answers that call`() =
+        runTest {
+            val threadId = "thread_1"
+            val fake = FakeLlmProvider()
+            mockAppFunctions(listOf(createMockTool(NOTES_PKG, CREATE_NOTE)))
+            setupDefaultMocks(
+                threadId,
+                createUserMessage(threadId, "note"),
+                createThread(threadId),
+                llmProvider = fake,
+                stubCapabilities = false,
+            )
+            fake.enqueueResponse(threeCallTurn())
+            stubToolExecution(ExecuteAppFunctionResult.PendingIntentAction(mockk()))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(listOf("c1"), resultsOf(threadId).map { it.callId })
+        }
+
+    @Test
+    fun `an unexpected tool failure keeps the earlier results and reports the failed call`() =
+        runTest {
+            val threadId = "thread_1"
+            val fake = FakeLlmProvider()
+            mockAppFunctions(listOf(createMockTool(NOTES_PKG, CREATE_NOTE)))
+            setupDefaultMocks(
+                threadId,
+                createUserMessage(threadId, "note"),
+                createThread(threadId),
+                llmProvider = fake,
+                stubCapabilities = false,
+            )
+            fake.enqueueResponse(threeCallTurn())
+            every { convertInputToAppFunctionDataUseCase(any(), any(), any()) } returns Result.success(AppFunctionData.EMPTY)
+            coEvery { executeAppFunctionUseCase(any(), any(), any()) } returnsMany
+                listOf(
+                    ExecuteAppFunctionResult.Data(AppFunctionData.EMPTY, """{"sent":true}"""),
+                    ExecuteAppFunctionResult.Error(IllegalStateException("boom")),
+                )
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            val results = resultsOf(threadId)
+            assertEquals(listOf("c1", "c2"), results.map { it.callId })
+            assertEquals("""{"sent":true}""", results[0].result)
+            assertTrue(results[1].result.contains("boom"))
+            assertEquals(1, fake.requests.size)
+        }
+
     private fun mockLlmResponses(
         llmProvider: LlmProvider,
         capturedTools: MutableList<List<AppFunctionMetadata>>,
@@ -1045,16 +1791,10 @@ class AgentOrchestratorTest {
         vararg responses: LlmResponse,
     ) {
         val queue = ArrayDeque(responses.toList())
-        coEvery {
-            llmProvider.generateResponse(
-                any(),
-                capture(capturedInputs),
-                capture(capturedTools),
-                any(),
-                any(),
-                any(),
-            )
-        } answers {
+        coEvery { llmProvider.chat(any()) } answers {
+            val request = firstArg<LlmRequest>()
+            capturedInputs.add(request.lastInput())
+            capturedTools.add(request.toolSet.sources)
             statusesAtCall.add(agentOrchestrator.status.value)
             queue.removeFirst()
         }
@@ -1063,7 +1803,7 @@ class AgentOrchestratorTest {
     private fun success(
         interactionId: String,
         part: LlmResponsePart,
-    ) = LlmResponse.Success(interactionId, listOf(part))
+    ) = geminiTurn(interactionId, listOf(part))
 
     private fun expandToolDescriptionCall() =
         LlmResponsePart.ToolCall(
@@ -1121,12 +1861,17 @@ class AgentOrchestratorTest {
         threadId: String,
         llmModel: LlmModel = LlmModel(LlmProviderName.GEMINI, "gemini-2.5-flash"),
         latestInteractionId: String? = null,
+        snapshot: ProviderProfile? = if (llmModel.providerName == LlmProviderName.GEMINI) geminiProfile else openAiProfile,
     ) = ThreadEntity(
         threadId = threadId,
         createdAt = System.currentTimeMillis(),
         llmModel = llmModel,
         latestInteractionId = latestInteractionId,
+        providerSnapshot = snapshot,
     )
+
+    private fun readyOpenAi(provider: LlmProvider) =
+        ProviderResult.Ready(provider, ProviderConfiguration.OpenAiCompatible(openAiProfile, "https://api.openai.com/v1", Secret("sk")))
 
     private fun createMockTool(
         packageName: String,
@@ -1187,6 +1932,7 @@ class AgentOrchestratorTest {
         apiKey: String? = "dummy_key",
         llmProvider: LlmProvider = mockk(),
         progressiveToolDisclosure: Boolean = false,
+        stubCapabilities: Boolean = true,
     ) {
         coEvery { observePendingMessagesUseCase(threadId) } returns
             flow {
@@ -1194,11 +1940,25 @@ class AgentOrchestratorTest {
                 emit(message)
             }
         coEvery { manageThreadsUseCase.getThread(threadId) } returns flowOf(thread)
-        coEvery { settingsRepository.geminiApiKey } returns flowOf(apiKey)
+        if (stubCapabilities) {
+            every { llmProvider.capabilitiesFor(any()) } returns FULL_TEST_CAPABILITIES
+            every { llmProvider.toolDeclarationSize(any(), any()) } returns FAKE_TOOL_SIZE
+        }
+        coEvery { chatRepository.getMessagesForThread(any()) } returns flowOf(emptyList())
         coEvery { settingsRepository.serviceTier } returns flowOf(ServiceTier.STANDARD)
+        every { settingsRepository.toolExposure } returns flowOf(ToolExposureSettings())
+        every { settingsRepository.disconnectedApps } returns flowOf(emptySet())
+        every { settingsRepository.pinnedApps } returns flowOf(emptySet())
         coEvery { settingsRepository.progressiveToolDisclosure } returns
             flowOf(progressiveToolDisclosure)
-        coEvery { llmProviderFactory.getProvider(LlmProviderName.GEMINI) } returns llmProvider
+        coEvery { llmProviderFactory.getProvider(any<ProviderProfile>()) } returns
+            if (apiKey != null) {
+                ProviderResult.Ready(llmProvider, ProviderConfiguration.Gemini(geminiProfile, Secret(apiKey)))
+            } else {
+                ProviderResult.Unavailable(
+                    "Gemini has no stored credential. Add one in its settings, " + "or pick another model for this conversation.",
+                )
+            }
     }
 
     private fun setupTwoStepToolCallAndExecution(
@@ -1209,34 +1969,22 @@ class AgentOrchestratorTest {
         toolResultData: AppFunctionData = AppFunctionData.EMPTY,
     ) {
         val firstResponse =
-            LlmResponse.Success(
+            geminiTurn(
                 interactionId = "interaction_1",
                 parts = listOf(toolCall),
             )
         val secondResponse =
-            LlmResponse.Success(
+            geminiTurn(
                 interactionId = "interaction_2",
                 parts = listOf(LlmResponsePart.Text(secondResponseText)),
             )
 
         coEvery {
-            llmProvider.generateResponse(
-                previousInteractionId = null,
-                input = any(),
-                tools = any(),
-                apiKey = any(),
-                modelName = any(),
-            )
+            llmProvider.chat(match { it.anchorId() == null })
         } returns firstResponse
 
         coEvery {
-            llmProvider.generateResponse(
-                previousInteractionId = "interaction_1",
-                input = any(),
-                tools = any(),
-                apiKey = any(),
-                modelName = any(),
-            )
+            llmProvider.chat(match { it.anchorId() == "interaction_1" })
         } returns secondResponse
 
         every {
@@ -1252,6 +2000,56 @@ class AgentOrchestratorTest {
             )
     }
 
+    private fun geminiTurn(
+        interactionId: String,
+        parts: List<LlmResponsePart>,
+    ): LlmResponse =
+        LlmResponse.Success(
+            ConversationItem.AssistantTurn(
+                parts =
+                    parts.mapNotNull { part ->
+                        when (part) {
+                            is LlmResponsePart.Text -> AssistantPart.Text(part.text)
+                            is LlmResponsePart.Thought -> AssistantPart.Reasoning(part.thought)
+                            is LlmResponsePart.ToolCall ->
+                                AssistantPart.ToolCall(
+                                    callId = part.callId,
+                                    wireName = part.functionId,
+                                    rawArguments = part.arguments.toJsonElement().toString(),
+                                    packageName = part.packageName,
+                                    functionId = part.functionId,
+                                )
+                            is LlmResponsePart.UnknownToolCall ->
+                                AssistantPart.ToolCall(part.callId, part.name, "{}")
+                            is LlmResponsePart.InvalidToolCallArguments -> null
+                        }
+                    },
+                origin =
+                    ProviderOrigin(
+                        LlmProviderName.GEMINI,
+                        "gemini-2.5-flash",
+                        buildJsonObject { put(GEMINI_INTERACTION_ID_KEY, interactionId) },
+                    ),
+            ),
+        )
+
+    /** The Gemini interaction the request continues: that of the newest assistant turn before the new input. */
+    private fun LlmRequest.anchorId(): String? =
+        (conversation.dropLast(1).lastOrNull { it is ConversationItem.AssistantTurn } as? ConversationItem.AssistantTurn)
+            ?.origin
+            ?.raw
+            ?.get(GEMINI_INTERACTION_ID_KEY)
+            ?.jsonPrimitive
+            ?.contentOrNull
+
+    private fun LlmRequest.lastInput(): LlmInput =
+        when (val item = conversation.last()) {
+            is ConversationItem.UserMessage -> LlmInput.UserMessage(item.text)
+            is ConversationItem.ToolResults ->
+                LlmInput.ToolResponse(item.results.map { ToolOutput(it.functionId, it.callId, it.result, it.images) })
+            is ConversationItem.AssistantTurn -> error("A request must end with new input")
+        }
+
     private companion object {
         const val NOTES_PKG = "com.example.notes"
         const val CREATE_NOTE = "createNote"
@@ -1262,4 +2060,10 @@ class AgentOrchestratorTest {
         const val WALLPAPER_PKG = "com.example.wallpaper"
         const val SET_WALLPAPER = "setWallpaper"
     }
+}
+
+private sealed class LlmInput {
+    data class UserMessage(val text: String) : LlmInput()
+
+    data class ToolResponse(val outputs: List<ToolOutput>) : LlmInput()
 }

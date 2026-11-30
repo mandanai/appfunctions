@@ -25,7 +25,6 @@ import androidx.appfunctions.metadata.AppFunctionPackageMetadata
 import androidx.appfunctions.metadata.AppFunctionParameterMetadata
 import androidx.appfunctions.metadata.AppFunctionResponseMetadata
 import androidx.appfunctions.metadata.AppFunctionStringTypeMetadata
-import com.example.appfunctions.agent.data.GeminiLiveVoice
 import com.example.appfunctions.agent.data.LlmModel
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.db.entities.MessageAttachment
@@ -41,6 +40,15 @@ import com.example.appfunctions.agent.domain.appfunction.ResolveRemoteFileToLoca
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
 import com.example.appfunctions.agent.domain.pendingintent.LaunchPendingIntentUseCase
+import com.example.appfunctions.agent.domain.tools.buildToolSetUseCase
+import com.example.appfunctions.agent.llm.configuration.BuiltInGeminiKey
+import com.example.appfunctions.agent.llm.configuration.CredentialRef
+import com.example.appfunctions.agent.llm.configuration.DefaultProviderResolver
+import com.example.appfunctions.agent.llm.configuration.FakeCredentialRepository
+import com.example.appfunctions.agent.llm.configuration.FakeProviderProfileRepository
+import com.example.appfunctions.agent.llm.configuration.ProviderProfile
+import com.example.appfunctions.agent.llm.configuration.Secret
+import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveVoice
 import com.example.appfunctions.agent.ui.screens.agentdemo.FakeSettingsRepository
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -82,12 +90,14 @@ class LiveAgentOrchestratorTest {
     private lateinit var llmProviderFactory: LlmProviderFactory
     private lateinit var liveLlmProvider: LiveLlmProvider
     private lateinit var settingsRepository: FakeSettingsRepository
+    private lateinit var credentials: FakeCredentialRepository
     private lateinit var getAppFunctionsUseCase: GetAppFunctionsUseCase
     private lateinit var resolveRemoteFileToLocalUriUseCase: ResolveRemoteFileToLocalUriUseCase
     private lateinit var convertInputToAppFunctionDataUseCase: ConvertInputToAppFunctionDataUseCase
     private lateinit var executeAppFunctionUseCase: ExecuteAppFunctionUseCase
     private lateinit var launchPendingIntentUseCase: LaunchPendingIntentUseCase
     private lateinit var sendMessageUseCase: SendMessageUseCase
+    private val geminiRef = CredentialRef(ProviderProfile.DEFAULT_GEMINI_ID)
     private var currentAudioFactory: (LiveAudioConfig) -> LiveAudioSession = {
         mockk(relaxed = true)
     }
@@ -98,8 +108,10 @@ class LiveAgentOrchestratorTest {
             manageThreadsUseCase = mockk()
             llmProviderFactory = mockk()
             liveLlmProvider = mockk()
+            every { liveLlmProvider.toolDeclarationSize(any()) } returns FAKE_TOOL_SIZE
             settingsRepository = FakeSettingsRepository()
-            settingsRepository.setGeminiApiKey("test-api-key")
+            credentials = FakeCredentialRepository()
+            credentials.put(geminiRef, Secret("test-api-key"))
             settingsRepository.setGeminiLiveVoice(GeminiLiveVoice.AOEDE)
             getAppFunctionsUseCase = mockk()
             resolveRemoteFileToLocalUriUseCase = mockk()
@@ -114,6 +126,7 @@ class LiveAgentOrchestratorTest {
                         threadId = "thread-1",
                         createdAt = 1L,
                         llmModel = LlmModel(LlmProviderName.GEMINI, "gemini-2.5-flash"),
+                        providerSnapshot = ProviderProfile.defaultGemini(),
                     ),
                 )
             every { launchPendingIntentUseCase(any()) } returns Result.success(Unit)
@@ -130,7 +143,9 @@ class LiveAgentOrchestratorTest {
             manageThreadsUseCase = manageThreadsUseCase,
             llmProviderFactory = llmProviderFactory,
             settingsRepository = settingsRepository,
+            providerResolver = DefaultProviderResolver(FakeProviderProfileRepository(), credentials, BuiltInGeminiKey(null)),
             getAppFunctionsUseCase = getAppFunctionsUseCase,
+            buildToolSetUseCase = buildToolSetUseCase(),
             resolveRemoteFileToLocalUriUseCase = resolveRemoteFileToLocalUriUseCase,
             convertInputToAppFunctionDataUseCase = convertInputToAppFunctionDataUseCase,
             executeAppFunctionUseCase = executeAppFunctionUseCase,
@@ -140,10 +155,44 @@ class LiveAgentOrchestratorTest {
         )
 
     @Test
+    fun `runSession reports that a provider without live voice has none, not a missing key`() =
+        runTest {
+            val orchestrator = createOrchestrator()
+            every { manageThreadsUseCase.getThread("thread-1") } returns
+                flowOf(
+                    ThreadEntity(
+                        threadId = "thread-1",
+                        createdAt = 1L,
+                        llmModel = LlmModel(LlmProviderName.OPENAI_COMPATIBLE, "gpt-4o"),
+                    ),
+                )
+            every { llmProviderFactory.getLiveProvider(LlmProviderName.OPENAI_COMPATIBLE) } returns null
+
+            val statuses = mutableListOf<LiveAgentStatus>()
+            val job =
+                launch(UnconfinedTestDispatcher(testScheduler)) {
+                    orchestrator.runSession("thread-1").toList(statuses)
+                }
+            advanceUntilIdle()
+            job.join()
+
+            val message = "Live voice is not available for OpenAI-compatible"
+            assertEquals(listOf(LiveAgentStatus.Connecting, LiveAgentStatus.Error(message)), statuses)
+            coVerify {
+                sendMessageUseCase(
+                    threadId = "thread-1",
+                    role = MessageRole.ASSISTANT,
+                    textContent = message,
+                    processingStatus = MessageProcessingStatus.FAILED,
+                )
+            }
+        }
+
+    @Test
     fun `runSession emits Error and persists FAILED message when API key is missing`() =
         runTest {
             val orchestrator = createOrchestrator()
-            settingsRepository.setGeminiApiKey("")
+            credentials.delete(geminiRef)
 
             val statuses = mutableListOf<LiveAgentStatus>()
             val job =
@@ -156,7 +205,7 @@ class LiveAgentOrchestratorTest {
             assertEquals(
                 listOf(
                     LiveAgentStatus.Connecting,
-                    LiveAgentStatus.Error("API key is missing for GEMINI"),
+                    LiveAgentStatus.Error(MISSING_CREDENTIAL),
                 ),
                 statuses,
             )
@@ -164,10 +213,52 @@ class LiveAgentOrchestratorTest {
                 sendMessageUseCase(
                     threadId = "thread-1",
                     role = MessageRole.ASSISTANT,
-                    textContent = "API key is missing for GEMINI",
+                    textContent = MISSING_CREDENTIAL,
                     processingStatus = MessageProcessingStatus.FAILED,
                 )
             }
+        }
+
+    @Test
+    fun `runSession connects with the credential of the profile the thread is bound to`() =
+        runTest {
+            val orchestrator = createOrchestrator()
+            val work = ProviderProfile.defaultGemini().copy(id = "g2", displayName = "Work Gemini", credentialRef = CredentialRef("g2"))
+            credentials.put(CredentialRef("g2"), Secret("work-key"))
+            every { manageThreadsUseCase.getThread("thread-1") } returns
+                flowOf(
+                    ThreadEntity("thread-1", 1L, LlmModel(LlmProviderName.GEMINI, "gemini-2.5-flash"), providerSnapshot = work),
+                )
+            val events = Channel<LiveLlmEvent>(Channel.UNLIMITED).apply { close() }
+            var connectedWith: String? = null
+            coEvery { liveLlmProvider.connect(any(), any(), any()) } coAnswers {
+                connectedWith = firstArg()
+                FakeLiveLlmSession(events.receiveAsFlow())
+            }
+
+            val job = launch(UnconfinedTestDispatcher(testScheduler)) { orchestrator.runSession("thread-1").toList(mutableListOf()) }
+            advanceUntilIdle()
+            job.join()
+
+            assertEquals("work-key", connectedWith)
+        }
+
+    @Test
+    fun `runSession binds a thread from before profiles existed and names the missing credential`() =
+        runTest {
+            val orchestrator = createOrchestrator()
+            val legacy = ThreadEntity("thread-1", 1L, LlmModel(LlmProviderName.GEMINI, "gemini-2.5-flash"))
+            every { manageThreadsUseCase.getThread("thread-1") } returns flowOf(legacy)
+            coEvery { manageThreadsUseCase.rebindThread(any(), any(), any()) } returns Unit
+            credentials.delete(geminiRef)
+
+            val statuses = mutableListOf<LiveAgentStatus>()
+            val job = launch(UnconfinedTestDispatcher(testScheduler)) { orchestrator.runSession("thread-1").toList(statuses) }
+            advanceUntilIdle()
+            job.join()
+
+            coVerify(exactly = 1) { manageThreadsUseCase.rebindThread("thread-1", ProviderProfile.defaultGemini(), legacy.llmModel) }
+            assertEquals(listOf(LiveAgentStatus.Connecting, LiveAgentStatus.Error(MISSING_CREDENTIAL)), statuses)
         }
 
     @Test
@@ -528,6 +619,7 @@ class LiveAgentOrchestratorTest {
                         isEnabled = true,
                         isConnected = true,
                         includeInternalTools = true,
+                        exposedOnly = true,
                     ),
                 )
             } returns flowOf(mapOf(notesPkg to listOf(noteTool, callTool)))
@@ -833,4 +925,10 @@ class LiveAgentOrchestratorTest {
             deprecation = null,
             packageMetadata = packageMetadata,
         )
+
+    private companion object {
+        const val MISSING_CREDENTIAL =
+            "Gemini has no stored credential. Add one in its settings, " +
+                "or pick another model for this conversation."
+    }
 }

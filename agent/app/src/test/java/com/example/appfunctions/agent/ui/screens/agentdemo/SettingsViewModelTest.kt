@@ -15,38 +15,70 @@
  */
 package com.example.appfunctions.agent.ui.screens.agentdemo
 
-import androidx.compose.runtime.snapshots.Snapshot
-import com.example.appfunctions.agent.data.GeminiLiveVoice
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.ServiceTier
+import com.example.appfunctions.agent.domain.LlmProviderFactory
+import com.example.appfunctions.agent.domain.providers.ManageProviderProfilesUseCase
+import com.example.appfunctions.agent.domain.providers.ProfileStatus
+import com.example.appfunctions.agent.llm.configuration.AuthHeader
+import com.example.appfunctions.agent.llm.configuration.BuiltInGeminiKey
+import com.example.appfunctions.agent.llm.configuration.CredentialRef
+import com.example.appfunctions.agent.llm.configuration.DefaultProviderResolver
+import com.example.appfunctions.agent.llm.configuration.FakeCredentialRepository
+import com.example.appfunctions.agent.llm.configuration.FakeProviderProfileRepository
+import com.example.appfunctions.agent.llm.configuration.ProviderProfile
+import com.example.appfunctions.agent.llm.configuration.Secret
+import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveVoice
+import com.example.appfunctions.agent.security.TransportPolicy
+import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
-import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
 
-@RunWith(RobolectricTestRunner::class)
 @OptIn(ExperimentalCoroutinesApi::class)
 class SettingsViewModelTest {
+    private lateinit var settings: FakeSettingsRepository
+    private lateinit var profiles: FakeProviderProfileRepository
+    private lateinit var credentials: FakeCredentialRepository
     private lateinit var viewModel: SettingsViewModel
-    private lateinit var fakeRepository: FakeSettingsRepository
     private val testDispatcher = UnconfinedTestDispatcher()
+
+    private val geminiRef = CredentialRef(ProviderProfile.DEFAULT_GEMINI_ID)
+    private val local =
+        ProviderProfile(
+            id = "local",
+            displayName = "Local",
+            providerType = LlmProviderName.OPENAI_COMPATIBLE,
+            baseUrl = "http://localhost:11434/v1",
+            modelId = "llama3",
+            authHeader = AuthHeader.None,
+            allowCleartextHttp = true,
+        )
 
     @Before
     fun setUp() {
         Dispatchers.setMain(testDispatcher)
-        fakeRepository = FakeSettingsRepository()
-        viewModel = SettingsViewModel(fakeRepository)
+        settings = FakeSettingsRepository()
+        profiles = FakeProviderProfileRepository()
+        credentials = FakeCredentialRepository()
+        val devPolicy = TransportPolicy(cleartextAvailable = true)
+        val resolver = DefaultProviderResolver(profiles, credentials, BuiltInGeminiKey(null), devPolicy)
+        val factory: LlmProviderFactory = mockk()
+        viewModel =
+            SettingsViewModel(
+                settings,
+                ManageProviderProfilesUseCase(profiles, credentials, resolver, factory, BuiltInGeminiKey(null), devPolicy),
+            )
     }
 
     @After
@@ -54,60 +86,11 @@ class SettingsViewModelTest {
         Dispatchers.resetMain()
     }
 
-    @Test
-    fun uiState_reflectsRepositoryValues() =
-        runTest {
-            fakeRepository.setGeminiApiKey("gemini_key")
-            fakeRepository.setSelectedProvider(LlmProviderName.GEMINI)
-
-            // Recreate ViewModel to trigger init load
-            viewModel = SettingsViewModel(fakeRepository)
-
-            val job = backgroundScope.launch { viewModel.uiState.collect {} }
-            testScheduler.advanceUntilIdle()
-
-            assertEquals("gemini_key", viewModel.geminiApiKeyState.text.toString())
-
-            val uiState = viewModel.uiState.value
-            assertEquals(LlmProviderName.GEMINI, uiState.selectedProvider)
-
-            job.cancel()
-        }
-
-    @Test
-    fun updateGeminiApiKey_updatesRepository() =
-        runTest {
-            val job = backgroundScope.launch { viewModel.uiState.collect {} }
-
-            Snapshot.withMutableSnapshot {
-                viewModel.geminiApiKeyState.edit { replace(0, length, "new_gemini_key") }
-            }
-            Snapshot.sendApplyNotifications()
-            yield()
-
-            viewModel.saveSettings()
-
-            testScheduler.advanceUntilIdle()
-
-            assertEquals("new_gemini_key", fakeRepository.geminiApiKey.first())
-
-            job.cancel()
-        }
-
-    @Test
-    fun setSelectedProvider_updatesRepository() =
-        runTest {
-            val job = backgroundScope.launch { viewModel.uiState.collect {} }
-
-            viewModel.setSelectedProvider(LlmProviderName.GEMINI)
-
-            testScheduler.advanceUntilIdle()
-
-            val uiState = viewModel.uiState.value
-            assertEquals(LlmProviderName.GEMINI, uiState.selectedProvider)
-
-            job.cancel()
-        }
+    private suspend fun TestScope.state(): SettingsUiState {
+        val job = backgroundScope.launch { viewModel.uiState.collect {} }
+        testScheduler.advanceUntilIdle()
+        return viewModel.uiState.value.also { job.cancel() }
+    }
 
     @Test
     fun setServiceTier_updatesRepository() =
@@ -115,12 +98,9 @@ class SettingsViewModelTest {
             val job = backgroundScope.launch { viewModel.uiState.collect {} }
 
             viewModel.setServiceTier(ServiceTier.PRIORITY)
-
             testScheduler.advanceUntilIdle()
 
-            val uiState = viewModel.uiState.value
-            assertEquals(ServiceTier.PRIORITY, uiState.serviceTier)
-
+            assertEquals(ServiceTier.PRIORITY, viewModel.uiState.value.serviceTier)
             job.cancel()
         }
 
@@ -128,16 +108,80 @@ class SettingsViewModelTest {
     fun setGeminiLiveVoice_updatesRepository() =
         runTest {
             val job = backgroundScope.launch { viewModel.uiState.collect {} }
-
             assertEquals(GeminiLiveVoice.ZEPHYR, viewModel.uiState.value.geminiLiveVoice)
 
             viewModel.setGeminiLiveVoice(GeminiLiveVoice.AOEDE)
-
             testScheduler.advanceUntilIdle()
 
-            val uiState = viewModel.uiState.value
-            assertEquals(GeminiLiveVoice.AOEDE, uiState.geminiLiveVoice)
-
+            assertEquals(GeminiLiveVoice.AOEDE, viewModel.uiState.value.geminiLiveVoice)
             job.cancel()
+        }
+
+    @Test
+    fun providers_startWithTheBuiltInGeminiProfileActiveAndMissingItsCredential() =
+        runTest {
+            val item = state().providers.single()
+
+            assertEquals(ProviderProfile.DEFAULT_GEMINI_ID, item.profile.id)
+            assertEquals(true, item.isActive)
+            assertEquals(ProfileStatus.CREDENTIAL_MISSING, item.status)
+        }
+
+    @Test
+    fun providers_showEachProfilesStatus() =
+        runTest {
+            credentials.put(geminiRef, Secret("key"))
+            profiles.upsert(local)
+            profiles.upsert(local.copy(id = "broken", displayName = "Broken", baseUrl = "http://example.com/v1"))
+
+            val byId = state().providers.associate { it.profile.id to it.status }
+
+            assertEquals(
+                mapOf(
+                    ProviderProfile.DEFAULT_GEMINI_ID to ProfileStatus.READY,
+                    "local" to ProfileStatus.READY,
+                    "broken" to ProfileStatus.INCOMPLETE,
+                ),
+                byId,
+            )
+        }
+
+    @Test
+    fun setActiveProvider_movesTheActiveMarker() =
+        runTest {
+            profiles.upsert(local)
+
+            viewModel.setActiveProvider("local")
+
+            assertEquals(listOf("local"), state().providers.filter { it.isActive }.map { it.profile.id })
+        }
+
+    @Test
+    fun restoreDefaultGemini_resetsItAndMakesItActiveKeepingItsKey() =
+        runTest {
+            credentials.put(geminiRef, Secret("key"))
+            profiles.upsert(ProviderProfile.defaultGemini().copy(temperature = 0.9))
+            profiles.upsert(local)
+            profiles.setActive("local")
+
+            viewModel.restoreDefaultGemini()
+
+            val items = state().providers
+            assertNull(items.first { it.profile.isBuiltIn }.profile.temperature)
+            assertEquals(listOf(ProviderProfile.DEFAULT_GEMINI_ID), items.filter { it.isActive }.map { it.profile.id })
+            assertEquals("key", credentials.get(geminiRef)?.reveal())
+        }
+
+    @Test
+    fun clearAllCredentials_leavesTheProfilesButMakesThemUnusable() =
+        runTest {
+            credentials.put(geminiRef, Secret("key"))
+            assertEquals(ProfileStatus.READY, state().providers.single().status)
+
+            viewModel.clearAllCredentials()
+
+            val item = state().providers.single()
+            assertEquals(ProfileStatus.CREDENTIAL_MISSING, item.status)
+            assertNull(credentials.get(geminiRef))
         }
 }

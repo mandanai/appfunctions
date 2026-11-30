@@ -13,6 +13,8 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+import com.android.build.api.variant.HostTestBuilder
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -21,6 +23,17 @@ plugins {
     alias(libs.plugins.hilt)
     alias(libs.plugins.screenshot)
     alias(libs.plugins.oss.licenses)
+}
+
+// IDE sync realizes Compose Preview tasks, which need a unit-test component with Android resources on every variant.
+val isIdeSync = providers.gradleProperty("android.injected.invoked.from.ide").isPresent
+
+androidComponents {
+    beforeVariants { variantBuilder ->
+        if (isIdeSync) {
+            variantBuilder.hostTests[HostTestBuilder.UNIT_TEST_TYPE]?.enable = true
+        }
+    }
 }
 
 android {
@@ -85,7 +98,12 @@ android {
     @Suppress("UnstableApiUsage")
     experimentalProperties["android.experimental.enableScreenshotTest"] = true
 
+    sourceSets {
+        getByName("androidTest").assets.srcDir("$projectDir/schemas")
+    }
+
     testOptions {
+        unitTests.isIncludeAndroidResources = isIdeSync
         screenshotTests {
             imageDifferenceThreshold = 0.01f // 1%
         }
@@ -108,6 +126,7 @@ android {
 
 ksp {
     arg("appfunctions:aggregateAppFunctions", "true")
+    arg("room.schemaLocation", "$projectDir/schemas")
 }
 
 dependencies {
@@ -148,6 +167,7 @@ dependencies {
 
     // Testing
     androidTestImplementation(libs.androidx.junit)
+    androidTestImplementation(libs.androidx.room.testing)
     androidTestImplementation(libs.androidx.test.core)
     androidTestImplementation(libs.androidx.test.runner)
 

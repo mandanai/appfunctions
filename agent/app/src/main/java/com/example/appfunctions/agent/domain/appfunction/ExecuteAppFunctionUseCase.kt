@@ -77,6 +77,7 @@ class ExecuteAppFunctionUseCase
                                 isEnabled = true,
                                 isConnected = true,
                                 includeInternalTools = false,
+                                exposedOnly = true,
                             ),
                         ).first()
                     } else {

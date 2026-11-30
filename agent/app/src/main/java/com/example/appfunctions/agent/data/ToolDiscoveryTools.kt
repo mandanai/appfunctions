@@ -30,13 +30,17 @@ import com.example.appfunctions.agent.data.AgentInternalTools.Companion.EXPAND_T
 import com.example.appfunctions.agent.data.AgentInternalTools.Companion.INTERNAL_TOOL_PACKAGE
 import com.example.appfunctions.agent.domain.appfunction.ExecuteAppFunctionResult
 import com.example.appfunctions.agent.domain.appfunction.toSummary
+import com.example.appfunctions.agent.domain.tools.AppFunctionSchemaMapper
+import com.example.appfunctions.agent.domain.tools.ToolMapping
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -63,6 +67,7 @@ class ToolDiscoveryTools
     @Inject
     constructor(
         @ApplicationContext private val context: Context,
+        private val mapper: AppFunctionSchemaMapper,
     ) {
         /**
          * Builds the tool discovery tools for [apps]. Returns no tools when there are no apps.
@@ -166,6 +171,10 @@ class ToolDiscoveryTools
                                     buildJsonObject {
                                         put("function_id", function.id)
                                         put("description", function.description.toSummary())
+                                        (mapper.map(function) as? ToolMapping.Rejected)?.let {
+                                            put("available", false)
+                                            put("unavailable_reason", it.rejection.summary)
+                                        }
                                     },
                                 )
                             }
@@ -186,15 +195,37 @@ class ToolDiscoveryTools
             requestedIds: List<String>,
         ): ExecuteAppFunctionResult {
             val requested = requestedIds.distinct()
-            val loaded =
+            val found =
                 requested.mapNotNull { id ->
                     functions.find { it.name == AppFunctionName(packageName, id) }
                 }
-            val notFound = requested - loaded.map { it.id }.toSet()
+            val notFound = requested - found.map { it.id }.toSet()
+            val mappings = found.associateWith(mapper::map)
+            val loaded = found.filter { mappings[it] is ToolMapping.Mapped }
+            val notLoaded =
+                found.mapNotNull {
+                        function ->
+                    (mappings[function] as? ToolMapping.Rejected)?.let { function.id to it.rejection }
+                }
             val json =
                 buildJsonObject {
                     put(PARAM_PACKAGE_NAME, packageName)
                     put("loaded", JsonArray(loaded.map { JsonPrimitive(it.id) }))
+                    if (notLoaded.isNotEmpty()) {
+                        put(
+                            "not_loaded",
+                            buildJsonArray {
+                                notLoaded.forEach { (id, rejection) ->
+                                    add(
+                                        buildJsonObject {
+                                            put("function_id", id)
+                                            put("reason", rejection.summary)
+                                        },
+                                    )
+                                }
+                            },
+                        )
+                    }
                     if (notFound.isNotEmpty()) {
                         put("not_found", JsonArray(notFound.map { JsonPrimitive(it) }))
                     }
@@ -285,6 +316,35 @@ class ToolDiscoveryTools
         }
 
         companion object {
+            /**
+             * Rewrites an `expand_function_declarations` result so that the functions in [leftOutIds], which the
+             * request had no room to declare, are not reported as loaded.
+             */
+            fun withBudgetShortfall(
+                json: String,
+                leftOutIds: List<String>,
+            ): String {
+                if (leftOutIds.isEmpty()) return json
+                val original = Json.parseToJsonElement(json) as? JsonObject ?: return json
+                val loaded = (original["loaded"] as? JsonArray).orEmpty().filter { (it as? JsonPrimitive)?.content !in leftOutIds }
+                return JsonObject(
+                    original +
+                        mapOf(
+                            "loaded" to JsonArray(loaded),
+                            "not_loaded_budget" to JsonArray(leftOutIds.map { JsonPrimitive(it) }),
+                            "next_step" to
+                                JsonPrimitive(
+                                    if (loaded.isEmpty()) {
+                                        "No functions were loaded: this request has no room for more tool declarations."
+                                    } else {
+                                        "The loaded functions are now available as tools. Call them directly. The others in " +
+                                            "not_loaded_budget don't fit this request's tool limit."
+                                    },
+                                ),
+                        ),
+                ).toString()
+            }
+
             const val PARAM_PACKAGE_NAME = "package_name"
             const val PARAM_FUNCTION_IDS = "function_ids"
             const val NO_INSTRUCTIONS = "No instructions provided."

@@ -38,15 +38,11 @@ import androidx.appfunctions.metadata.AppFunctionResponseMetadata
 import androidx.appfunctions.metadata.AppFunctionStringTypeMetadata
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
-import androidx.datastore.core.DataStore
-import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.stringPreferencesKey
-import com.example.appfunctions.agent.BuildConfig
 import com.example.appfunctions.agent.domain.appfunction.ExecuteAppFunctionResult
+import com.example.appfunctions.agent.llm.configuration.ProviderResolver
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -66,7 +62,7 @@ class AgentInternalTools
     @Inject
     constructor(
         @ApplicationContext private val context: Context,
-        private val settingsDataStore: DataStore<Preferences>,
+        private val providerResolver: ProviderResolver,
         private val toolDiscoveryTools: ToolDiscoveryTools,
     ) {
         /**
@@ -187,12 +183,13 @@ class AgentInternalTools
                 saveBase64ImageToCache(responseText, prompt)
             }
 
+        /** Whether a Gemini API key is set; image generation always calls Gemini, whatever provider chats. */
+        suspend fun isImageGenerationAvailable(): Boolean = !geminiApiKey().isNullOrBlank()
+
+        private suspend fun geminiApiKey(): String? = providerResolver.geminiCredentialForTools()?.reveal()?.takeIf { it.isNotBlank() }
+
         private suspend fun getOrFetchApiKey(): String {
-            val apiKey =
-                settingsDataStore.data
-                    .first()[stringPreferencesKey("gemini_api_key")]
-                    ?.takeIf { it.isNotBlank() }
-                    ?: BuildConfig.GEMINI_API_KEY.takeIf { it.isNotBlank() }
+            val apiKey = geminiApiKey()
             if (apiKey.isNullOrBlank()) {
                 throw IllegalStateException(
                     "Gemini API key is not configured. Please set gemini_api_key in settings.",
@@ -354,7 +351,7 @@ class AgentInternalTools
          * Generates a list of AppFunctionMetadata representing these internal tools so the LLM provider
          * can convert them to standard schemas.
          */
-        fun getInternalToolsMetadata(): List<Pair<AppFunctionMetadata, AppFunctionState>> {
+        fun getInternalToolsMetadata(includeImageGeneration: Boolean = true): List<Pair<AppFunctionMetadata, AppFunctionState>> {
             val latLngType =
                 AppFunctionObjectTypeMetadata(
                     properties =
@@ -458,7 +455,7 @@ class AgentInternalTools
                 getCurrentLocationTool to AppFunctionState(functionName = getCurrentLocationTool.name, isEnabled = true),
                 geocodeAddressTool to AppFunctionState(functionName = geocodeAddressTool.name, isEnabled = true),
                 generateImageTool to AppFunctionState(functionName = generateImageTool.name, isEnabled = true),
-            )
+            ).filter { includeImageGeneration || it.first !== generateImageTool }
         }
 
         /**

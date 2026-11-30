@@ -22,12 +22,23 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.appfunctions.agent.data.AgentInternalTools
+import com.example.appfunctions.agent.data.AppFunctionCatalogRepository
+import com.example.appfunctions.agent.data.DataStoreProviderProfileRepository
 import com.example.appfunctions.agent.data.DataStoreSettingsRepository
+import com.example.appfunctions.agent.data.LegacyProviderSettingsMigration
 import com.example.appfunctions.agent.data.ToolDiscoveryTools
+import com.example.appfunctions.agent.data.security.KeystoreCredentialRepository
+import com.example.appfunctions.agent.data.security.KeystoreSecretCipher
+import com.example.appfunctions.agent.di.credentialsDataStore
 import com.example.appfunctions.agent.di.settingsDataStore
-import com.example.appfunctions.agent.domain.appfunction.GetAppFunctionStatesUseCase
 import com.example.appfunctions.agent.domain.appfunction.GetAppFunctionsParams
 import com.example.appfunctions.agent.domain.appfunction.GetAppFunctionsUseCase
+import com.example.appfunctions.agent.domain.tools.AppFunctionSchemaMapper
+import com.example.appfunctions.agent.llm.configuration.BuiltInGeminiKey
+import com.example.appfunctions.agent.llm.configuration.DefaultProviderResolver
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertFalse
@@ -48,16 +59,22 @@ class GetAppFunctionsUseCaseTest {
         context = ApplicationProvider.getApplicationContext()
         appFunctionManager = AppFunctionManager.getInstance(context)!!
         val dataStore = context.settingsDataStore
+        val credentials = KeystoreCredentialRepository(context.credentialsDataStore, KeystoreSecretCipher())
+        val providerResolver =
+            DefaultProviderResolver(
+                DataStoreProviderProfileRepository(dataStore, credentials, LegacyProviderSettingsMigration(dataStore, credentials)),
+                credentials,
+                BuiltInGeminiKey.fromBuildConfig(),
+            )
         useCase =
             GetAppFunctionsUseCase(
-                appFunctionManager = appFunctionManager,
-                getAppFunctionStatesUseCase = GetAppFunctionStatesUseCase(appFunctionManager),
+                catalog = AppFunctionCatalogRepository(appFunctionManager, CoroutineScope(SupervisorJob() + Dispatchers.Default)),
                 settingsRepository = DataStoreSettingsRepository(dataStore),
                 agentInternalTools =
                     AgentInternalTools(
                         context = context,
-                        settingsDataStore = dataStore,
-                        toolDiscoveryTools = ToolDiscoveryTools(context),
+                        providerResolver = providerResolver,
+                        toolDiscoveryTools = ToolDiscoveryTools(context, AppFunctionSchemaMapper()),
                     ),
             )
 

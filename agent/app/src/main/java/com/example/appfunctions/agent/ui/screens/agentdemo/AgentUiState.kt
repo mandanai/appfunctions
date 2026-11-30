@@ -21,6 +21,17 @@ import com.example.appfunctions.agent.data.db.entities.ThreadEntity
 import com.example.appfunctions.agent.domain.AgentStatus
 import com.example.appfunctions.agent.domain.LiveAgentStatus
 import com.example.appfunctions.agent.domain.appfunction.AppInfo
+import com.example.appfunctions.agent.llm.configuration.ProviderProfile
+
+/** A model offered by one profile; the same model name can be offered by several profiles. */
+data class ModelChoice(
+    val profile: ProviderProfile,
+    val model: LlmModel,
+) {
+    /** Whether [thread] runs this model on this profile; a thread from before profiles matches any profile offering the model. */
+    fun isSelectedBy(thread: ThreadEntity): Boolean =
+        model == thread.llmModel && (thread.providerSnapshot == null || thread.providerSnapshot.id == profile.id)
+}
 
 /** Represents the UI state for the Agent Demo screen. */
 sealed class AgentUiState {
@@ -37,22 +48,22 @@ sealed class AgentUiState {
         val threads: List<ThreadEntity> = emptyList(),
         val activePendingActionIds: Set<String> = emptySet(),
         val installedApps: List<AppInfo> = emptyList(),
-        val availableModels: List<LlmModel> = emptyList(),
-        /** The model for new threads among [availableModels], as its provider resolves it. */
-        val defaultModel: LlmModel? = null,
+        val availableModels: List<ModelChoice> = emptyList(),
+        /** The choice for new threads among [availableModels]: the active profile's default model. */
+        val defaultModel: ModelChoice? = null,
     ) : AgentUiState() {
         /**
-         * The model for a new thread: the current thread's model while [availableModels] offers it,
-         * otherwise [defaultModel]. While no models are loaded, new threads keep the current
-         * thread's model. A Live thread's model is never copied.
+         * The choice for a new thread: the current thread's model and profile while [availableModels]
+         * offers them, otherwise [defaultModel]. While no models are loaded, new threads keep the
+         * current thread's own model and profile. A Live thread's model is never copied.
          */
-        val newThreadModel: LlmModel?
-            get() =
-                currentThread
-                    ?.llmModel
-                    ?.takeUnless { isCurrentThreadLive }
-                    ?.takeIf { availableModels.isEmpty() || it in availableModels }
-                    ?: defaultModel
+        val newThreadModel: ModelChoice?
+            get() {
+                val thread = currentThread?.takeUnless { isCurrentThreadLive } ?: return defaultModel
+                availableModels.firstOrNull { it.isSelectedBy(thread) }?.let { return it }
+                if (availableModels.isNotEmpty()) return defaultModel
+                return thread.providerSnapshot?.let { ModelChoice(it, thread.llmModel) } ?: defaultModel
+            }
     }
 }
 
@@ -83,9 +94,9 @@ sealed class AgentUiEvent {
         val targetPackageName: String? = null,
     ) : AgentUiEvent()
 
-    data class OnModelSelected(val model: LlmModel) : AgentUiEvent()
+    data class OnModelSelected(val choice: ModelChoice) : AgentUiEvent()
 
-    data class OnCreateThread(val model: LlmModel) : AgentUiEvent()
+    data class OnCreateThread(val choice: ModelChoice) : AgentUiEvent()
 
     data class OnThreadSelected(val threadId: String) : AgentUiEvent()
 

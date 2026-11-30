@@ -15,42 +15,80 @@
  */
 package com.example.appfunctions.agent.domain
 
-import androidx.appfunctions.metadata.AppFunctionMetadata
-import com.example.appfunctions.agent.data.ServiceTier
+import com.example.appfunctions.agent.data.LlmProviderName
+import com.example.appfunctions.agent.domain.tools.ToolDeclaration
+import com.example.appfunctions.agent.domain.tools.ToolNamingPolicy
+import com.example.appfunctions.agent.llm.core.ConnectionTestResult
+import com.example.appfunctions.agent.llm.core.GenerationParameter
+import com.example.appfunctions.agent.llm.core.LlmError
+import com.example.appfunctions.agent.llm.core.LlmProvider
+import com.example.appfunctions.agent.llm.core.LlmRequest
+import com.example.appfunctions.agent.llm.core.LlmResponse
+import com.example.appfunctions.agent.llm.core.LlmStreamEvent
+import com.example.appfunctions.agent.llm.core.ModelDiscoveryResult
+import com.example.appfunctions.agent.llm.core.OutputLimit
+import com.example.appfunctions.agent.llm.core.ProviderCapabilities
+import com.example.appfunctions.agent.llm.core.SUPPORTED
+import com.example.appfunctions.agent.llm.core.Support
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+
+/** Capabilities of a provider that supports everything the orchestrator may ask for. */
+val FULL_TEST_CAPABILITIES =
+    ProviderCapabilities(
+        toolCalling = SUPPORTED,
+        multipleToolCalls = SUPPORTED,
+        parallelToolCalls = SUPPORTED,
+        streaming = SUPPORTED,
+        reasoningEffort = Support.Unsupported("test"),
+        modelDiscovery = SUPPORTED,
+        outputLimit = Support.Supported(OutputLimit("max_tokens")),
+        imagesInToolResults = Support.Supported(setOf("image/png")),
+        toolNaming = ToolNamingPolicy.GEMINI,
+        strictToolSchemas = Support.Unsupported("test"),
+        generationParameters = GenerationParameter.entries.toSet(),
+    )
+
+/** What every tool declaration counts for against a budget when a test uses [FakeLlmProvider]. */
+const val FAKE_TOOL_SIZE = 100
 
 class FakeLlmProvider : LlmProvider {
+    override val providerType: LlmProviderName = LlmProviderName.GEMINI
     override var defaultModelName: String? = null
-    var responseToReturn: LlmResponse = LlmResponse.Error("Default fake error")
+
+    override fun toolDeclarationSize(
+        declaration: ToolDeclaration,
+        strict: Boolean,
+    ): Int = FAKE_TOOL_SIZE
+
+    var capabilities: ProviderCapabilities = FULL_TEST_CAPABILITIES
+    var responseToReturn: LlmResponse = LlmResponse.Failure(LlmError.MalformedResponse("Default fake error"))
     private val enqueuedResponses = mutableListOf<LlmResponse>()
-    var capturedPreviousInteractionId: String? = null
-    var capturedInput: String? = null
-    var capturedTools: List<AppFunctionMetadata>? = null
-    var capturedToolOutputs: List<ToolOutput>? = null
+    var connectionResult: ConnectionTestResult = ConnectionTestResult.Success(0)
+    val requests = mutableListOf<LlmRequest>()
+    val streamRequests = mutableListOf<LlmRequest>()
 
     fun enqueueResponse(response: LlmResponse) {
         enqueuedResponses.add(response)
     }
 
-    override suspend fun generateResponse(
-        previousInteractionId: String?,
-        input: LlmInput,
-        tools: List<AppFunctionMetadata>,
-        apiKey: String,
-        modelName: String,
-        serviceTier: ServiceTier,
-    ): LlmResponse {
-        capturedPreviousInteractionId = previousInteractionId
-        if (input is LlmInput.UserMessage) {
-            capturedInput = input.text
-        }
-        capturedTools = tools
-        if (input is LlmInput.ToolResponse) {
-            capturedToolOutputs = input.outputs
-        }
-        return if (enqueuedResponses.isNotEmpty()) {
-            enqueuedResponses.removeAt(0)
-        } else {
-            responseToReturn
-        }
+    override fun capabilitiesFor(model: String): ProviderCapabilities = capabilities
+
+    override suspend fun chat(request: LlmRequest): LlmResponse {
+        requests += request
+        return if (enqueuedResponses.isNotEmpty()) enqueuedResponses.removeAt(0) else responseToReturn
     }
+
+    override fun stream(request: LlmRequest): Flow<LlmStreamEvent> =
+        flow {
+            streamRequests += request
+            when (val response = if (enqueuedResponses.isNotEmpty()) enqueuedResponses.removeAt(0) else responseToReturn) {
+                is LlmResponse.Success -> emit(LlmStreamEvent.Completed(response))
+                is LlmResponse.Failure -> emit(LlmStreamEvent.Failed(response.error))
+            }
+        }
+
+    override suspend fun testConnection(): ConnectionTestResult = connectionResult
+
+    override suspend fun listModels(): ModelDiscoveryResult = ModelDiscoveryResult.Success(emptyList())
 }

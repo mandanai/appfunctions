@@ -19,6 +19,7 @@ import com.example.appfunctions.agent.data.db.dao.ChatDao
 import com.example.appfunctions.agent.data.db.entities.MessageEntity
 import com.example.appfunctions.agent.data.db.entities.MessageProcessingStatus
 import com.example.appfunctions.agent.data.db.entities.ThreadEntity
+import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import kotlinx.coroutines.flow.Flow
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -49,11 +50,12 @@ class RoomChatRepository
             chatDao.insertThread(thread)
         }
 
-        override suspend fun updateThreadModel(
+        override suspend fun updateThreadBinding(
             threadId: String,
             llmModel: LlmModel,
+            providerSnapshot: ProviderProfile,
         ) {
-            chatDao.updateThreadModel(threadId, llmModel)
+            chatDao.updateThreadBinding(threadId, llmModel, providerSnapshot)
         }
 
         override fun getThreads(): Flow<List<ThreadEntity>> {

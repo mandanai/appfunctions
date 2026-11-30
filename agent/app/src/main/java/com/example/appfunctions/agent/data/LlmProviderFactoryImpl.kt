@@ -15,9 +15,22 @@
  */
 package com.example.appfunctions.agent.data
 
+import com.example.appfunctions.agent.di.OpenAiHttpClient
 import com.example.appfunctions.agent.domain.LiveLlmProvider
-import com.example.appfunctions.agent.domain.LlmProvider
 import com.example.appfunctions.agent.domain.LlmProviderFactory
+import com.example.appfunctions.agent.domain.ProviderResult
+import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
+import com.example.appfunctions.agent.llm.configuration.ProviderProfile
+import com.example.appfunctions.agent.llm.configuration.ProviderResolution
+import com.example.appfunctions.agent.llm.configuration.ProviderResolver
+import com.example.appfunctions.agent.llm.configuration.failureMessage
+import com.example.appfunctions.agent.llm.core.LlmProvider
+import com.example.appfunctions.agent.llm.gemini.GeminiChatProvider
+import com.example.appfunctions.agent.llm.gemini.GeminiProviderImpl
+import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveProviderImpl
+import com.example.appfunctions.agent.llm.openai.OpenAiCompatibleProvider
+import com.example.appfunctions.agent.llm.openai.OpenAiToolRenderer
+import io.ktor.client.HttpClient
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -26,18 +39,28 @@ import javax.inject.Singleton
 class LlmProviderFactoryImpl
     @Inject
     constructor(
-        private val geminiProvider: GeminiProviderImpl,
+        private val resolver: ProviderResolver,
+        private val geminiEngine: GeminiProviderImpl,
         private val geminiLiveProvider: GeminiLiveProviderImpl,
+        @OpenAiHttpClient private val httpClient: HttpClient,
+        private val openAiToolRenderer: OpenAiToolRenderer,
     ) : LlmProviderFactory {
-        override fun getProvider(name: LlmProviderName): LlmProvider {
-            return when (name) {
-                LlmProviderName.GEMINI -> geminiProvider
+        override suspend fun getProvider(profile: ProviderProfile): ProviderResult =
+            when (val resolution = resolver.resolve(profile)) {
+                is ProviderResolution.Ready -> ProviderResult.Ready(create(resolution.configuration), resolution.configuration)
+                else -> ProviderResult.Unavailable(checkNotNull(resolution.failureMessage))
             }
-        }
 
-        override fun getLiveProvider(name: LlmProviderName): LiveLlmProvider {
-            return when (name) {
-                LlmProviderName.GEMINI -> geminiLiveProvider
+        override fun create(configuration: ProviderConfiguration): LlmProvider =
+            when (configuration) {
+                is ProviderConfiguration.Gemini -> GeminiChatProvider(configuration, geminiEngine)
+                is ProviderConfiguration.OpenAiCompatible ->
+                    OpenAiCompatibleProvider(configuration, httpClient, openAiToolRenderer)
             }
-        }
+
+        override fun getLiveProvider(name: LlmProviderName): LiveLlmProvider? =
+            when (name) {
+                LlmProviderName.GEMINI -> geminiLiveProvider
+                LlmProviderName.OPENAI_COMPATIBLE -> null
+            }
     }

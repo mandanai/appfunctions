@@ -135,7 +135,6 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.appfunctions.agent.R
-import com.example.appfunctions.agent.data.LlmModel
 import com.example.appfunctions.agent.data.db.entities.MessageEntity
 import com.example.appfunctions.agent.data.db.entities.MessageProcessingStatus
 import com.example.appfunctions.agent.data.db.entities.MessageRole
@@ -752,15 +751,15 @@ fun AgentDemoLoadedScreen(
 fun ModelDropdown(
     modifier: Modifier = Modifier,
     currentThread: ThreadEntity?,
-    availableModels: List<LlmModel> = emptyList(),
+    availableModels: List<ModelChoice> = emptyList(),
     isModelSelectionEnabled: Boolean = true,
-    onModelSelected: (LlmModel) -> Unit,
+    onModelSelected: (ModelChoice) -> Unit,
     onMenuClick: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    val modelsByProvider =
+    val choicesByProfile =
         remember(availableModels) {
-            availableModels.groupBy { it.providerName }
+            availableModels.groupBy { it.profile }
         }
     ExposedDropdownMenuBox(
         modifier = modifier,
@@ -807,7 +806,14 @@ fun ModelDropdown(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = stringResource(R.string.agent_demo_title),
+                            text =
+                                currentThread?.providerSnapshot?.let {
+                                    stringResource(
+                                        R.string.agent_demo_title_with_profile,
+                                        stringResource(R.string.agent_demo_title),
+                                        it.displayName,
+                                    )
+                                } ?: stringResource(R.string.agent_demo_title),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -833,23 +839,23 @@ fun ModelDropdown(
             containerColor = MaterialTheme.colorScheme.surfaceBright,
             shape = RoundedCornerShape(28.dp),
         ) {
-            modelsByProvider.forEach { (provider, models) ->
-                item(key = "header_${provider.name}") {
+            choicesByProfile.forEach { (profile, choices) ->
+                item(key = "header_${profile.id}") {
                     Text(
-                        "--- ${provider.displayName} ---",
+                        "--- ${profile.displayName} ---",
                         color = MaterialTheme.colorScheme.secondary,
                         modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
                         style = MaterialTheme.typography.labelLarge,
                     )
                 }
                 items(
-                    items = models,
-                    key = { model -> "${model.providerName.name}:${model.modelName}" },
-                ) { model ->
+                    items = choices,
+                    key = { choice -> "${choice.profile.id}:${choice.model.modelName}" },
+                ) { choice ->
                     DropdownMenuItem(
-                        text = { Text(model.modelName) },
+                        text = { Text(choice.model.modelName) },
                         onClick = {
-                            onModelSelected(model)
+                            onModelSelected(choice)
                             expanded = false
                         },
                         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 8.dp),

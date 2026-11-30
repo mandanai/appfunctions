@@ -15,21 +15,26 @@
  */
 package com.example.appfunctions.agent.domain.appfunction
 
-import androidx.appfunctions.AppFunctionManager
 import androidx.appfunctions.AppFunctionName
 import androidx.appfunctions.AppFunctionState
 import androidx.appfunctions.metadata.AppFunctionComponentsMetadata
 import androidx.appfunctions.metadata.AppFunctionMetadata
 import androidx.appfunctions.metadata.AppFunctionPackageMetadata
 import com.example.appfunctions.agent.data.AgentInternalTools
+import com.example.appfunctions.agent.data.AppFunctionCatalogRepository
+import com.example.appfunctions.agent.data.CatalogSnapshot
 import com.example.appfunctions.agent.data.SettingsRepository
+import com.example.appfunctions.agent.domain.tools.ToolExposureMode
+import com.example.appfunctions.agent.domain.tools.ToolExposureSettings
+import com.example.appfunctions.agent.domain.tools.ToolRef
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -37,30 +42,27 @@ import org.junit.Before
 import org.junit.Test
 
 class GetAppFunctionsUseCaseTest {
-    private val appFunctionManager: AppFunctionManager = mockk()
-    private val getAppFunctionStatesUseCase: GetAppFunctionStatesUseCase = mockk()
+    private val catalog: AppFunctionCatalogRepository = mockk()
+    private val snapshots = MutableStateFlow(snapshotOf(emptyList()))
     private val settingsRepository: SettingsRepository = mockk()
     private val agentInternalTools: AgentInternalTools = mockk()
 
     private val disconnectedAppsFlow = MutableStateFlow<Set<String>>(emptySet())
+    private val exposureFlow = MutableStateFlow(ToolExposureSettings())
 
     private lateinit var useCase: GetAppFunctionsUseCase
 
     @Before
     fun setUp() {
-        every { appFunctionManager.observeAppFunctions() } returns emptyFlow()
+        every { catalog.snapshots } returns snapshots
         every { settingsRepository.disconnectedApps } returns disconnectedAppsFlow
-        every { agentInternalTools.getInternalToolsMetadata() } returns emptyList()
-        coEvery { getAppFunctionStatesUseCase(any()) } answers {
-            firstArg<List<AppFunctionName>>().map { name ->
-                createState(name, isEnabled = true)
-            }
-        }
+        every { settingsRepository.toolExposure } returns exposureFlow
+        every { agentInternalTools.getInternalToolsMetadata(any()) } returns emptyList()
+        coEvery { agentInternalTools.isImageGenerationAvailable() } returns true
 
         useCase =
             GetAppFunctionsUseCase(
-                appFunctionManager = appFunctionManager,
-                getAppFunctionStatesUseCase = getAppFunctionStatesUseCase,
+                catalog = catalog,
                 settingsRepository = settingsRepository,
                 agentInternalTools = agentInternalTools,
             )
@@ -79,9 +81,8 @@ class GetAppFunctionsUseCaseTest {
             val internalTool = createTool(internalPkg, "generateImage")
 
             disconnectedAppsFlow.value = setOf("com.example.chat")
-            coEvery { appFunctionManager.searchAppFunctions(any()) } returns
-                listOf(enabledTool, disabledTool, disconnectedTool)
-            every { agentInternalTools.getInternalToolsMetadata() } returns
+            snapshots.value = snapshotOf(listOf(enabledTool, disabledTool, disconnectedTool))
+            every { agentInternalTools.getInternalToolsMetadata(any()) } returns
                 listOf(internalTool to createState(internalTool.name, isEnabled = true))
 
             val result = useCase().first()
@@ -89,7 +90,27 @@ class GetAppFunctionsUseCaseTest {
             assertEquals(listOf(enabledTool, disabledTool), result[notesPkg])
             assertEquals(listOf(disconnectedTool), result[chatPkg])
             assertEquals(listOf(internalTool), result[internalPkg])
-            coVerify(exactly = 0) { getAppFunctionStatesUseCase(any()) }
+        }
+
+    @Test
+    fun `image generation is left out of the internal tools while no Gemini key is configured`() =
+        runTest {
+            snapshots.value = snapshotOf(emptyList())
+            coEvery { agentInternalTools.isImageGenerationAvailable() } returns false
+
+            useCase().first()
+
+            coVerify { agentInternalTools.getInternalToolsMetadata(false) }
+        }
+
+    @Test
+    fun `image generation is offered while a Gemini key is configured`() =
+        runTest {
+            snapshots.value = snapshotOf(emptyList())
+
+            useCase().first()
+
+            coVerify { agentInternalTools.getInternalToolsMetadata(true) }
         }
 
     @Test
@@ -101,8 +122,8 @@ class GetAppFunctionsUseCaseTest {
             val internalTool = createTool(internalPkg, "generateImage")
             val discoveryTool = createTool(internalPkg, AgentInternalTools.EXPAND_TOOL_DESCRIPTION)
 
-            coEvery { appFunctionManager.searchAppFunctions(any()) } returns listOf(notesTool)
-            every { agentInternalTools.getInternalToolsMetadata() } returns
+            snapshots.value = snapshotOf(listOf(notesTool))
+            every { agentInternalTools.getInternalToolsMetadata(any()) } returns
                 listOf(internalTool to createState(internalTool.name, isEnabled = true))
             coEvery {
                 agentInternalTools.buildToolDiscoveryTools(mapOf(notesPkg to listOf(notesTool)))
@@ -119,7 +140,7 @@ class GetAppFunctionsUseCaseTest {
         runTest {
             val notesPkg = createPackage("com.example.notes")
             val notesTool = createTool(notesPkg, "createNote")
-            coEvery { appFunctionManager.searchAppFunctions(any()) } returns listOf(notesTool)
+            snapshots.value = snapshotOf(listOf(notesTool))
 
             val result = useCase(GetAppFunctionsParams()).first()
 
@@ -135,8 +156,8 @@ class GetAppFunctionsUseCaseTest {
             val notesTool = createTool(notesPkg, "createNote")
             val internalTool = createTool(internalPkg, "generateImage")
 
-            coEvery { appFunctionManager.searchAppFunctions(any()) } returns listOf(notesTool)
-            every { agentInternalTools.getInternalToolsMetadata() } returns
+            snapshots.value = snapshotOf(listOf(notesTool))
+            every { agentInternalTools.getInternalToolsMetadata(any()) } returns
                 listOf(internalTool to createState(internalTool.name, isEnabled = true))
 
             val result =
@@ -158,15 +179,9 @@ class GetAppFunctionsUseCaseTest {
             val internalTool = createTool(internalPkg, "generateImage")
 
             disconnectedAppsFlow.value = setOf("com.example.chat")
-            coEvery { appFunctionManager.searchAppFunctions(any()) } returns
-                listOf(enabledTool, disabledTool, disconnectedTool)
-            every { agentInternalTools.getInternalToolsMetadata() } returns
+            every { agentInternalTools.getInternalToolsMetadata(any()) } returns
                 listOf(internalTool to createState(internalTool.name, isEnabled = true))
-            coEvery { getAppFunctionStatesUseCase(any()) } answers {
-                firstArg<List<AppFunctionName>>().map { name ->
-                    createState(name, isEnabled = name != disabledTool.name)
-                }
-            }
+            snapshots.value = snapshotOf(listOf(enabledTool, disabledTool, disconnectedTool)) { it != disabledTool }
 
             val enabledConnected =
                 useCase(
@@ -205,12 +220,8 @@ class GetAppFunctionsUseCaseTest {
             val calendarTool = createTool(calendarPkg, "createEvent")
             val internalTool = createTool(internalPkg, "geocodeAddress")
 
-            coEvery {
-                appFunctionManager.searchAppFunctions(
-                    match { it.packageNames == setOf("com.example.calendar") },
-                )
-            } returns listOf(calendarTool)
-            every { agentInternalTools.getInternalToolsMetadata() } returns
+            snapshots.value = snapshotOf(listOf(notesTool, calendarTool))
+            every { agentInternalTools.getInternalToolsMetadata(any()) } returns
                 listOf(internalTool to createState(internalTool.name, isEnabled = true))
 
             val result =
@@ -227,28 +238,112 @@ class GetAppFunctionsUseCaseTest {
         }
 
     @Test
-    fun `null AppFunctionManager still emits internal tools when includeInternalTools is true`() =
+    fun `an empty catalog still emits internal tools when includeInternalTools is true`() =
         runTest {
             val internalPkg = createPackage(AgentInternalTools.INTERNAL_TOOL_PACKAGE)
             val internalTool = createTool(internalPkg, "getCurrentLocation")
-            every { agentInternalTools.getInternalToolsMetadata() } returns
+            every { agentInternalTools.getInternalToolsMetadata(any()) } returns
                 listOf(internalTool to createState(internalTool.name, isEnabled = true))
 
-            val nullManagerUseCase =
-                GetAppFunctionsUseCase(
-                    appFunctionManager = null,
-                    getAppFunctionStatesUseCase = getAppFunctionStatesUseCase,
-                    settingsRepository = settingsRepository,
-                    agentInternalTools = agentInternalTools,
-                )
+            snapshots.value = snapshotOf(emptyList())
 
-            val withInternal = nullManagerUseCase().first()
+            val withInternal = useCase().first()
             assertEquals(mapOf(internalPkg to listOf(internalTool)), withInternal)
 
             val withoutInternal =
-                nullManagerUseCase(GetAppFunctionsParams(includeInternalTools = false)).first()
+                useCase(GetAppFunctionsParams(includeInternalTools = false)).first()
             assertTrue(withoutInternal.isEmpty())
         }
+
+    @Test
+    fun `exposedOnly in allowlist mode keeps the allowed apps and the agent's own tools`() =
+        runTest {
+            val notesPkg = createPackage("com.example.notes")
+            val chatPkg = createPackage("com.example.chat")
+            val internalPkg = createPackage(AgentInternalTools.INTERNAL_TOOL_PACKAGE)
+            val notesTool = createTool(notesPkg, "createNote")
+            val chatTool = createTool(chatPkg, "sendMessage")
+            val internalTool = createTool(internalPkg, "getCurrentLocation")
+            snapshots.value = snapshotOf(listOf(notesTool, chatTool))
+            every { agentInternalTools.getInternalToolsMetadata(any()) } returns
+                listOf(internalTool to createState(internalTool.name, isEnabled = true))
+            exposureFlow.value = ToolExposureSettings(ToolExposureMode.ALLOWLIST, allowedPackages = setOf("com.example.notes"))
+
+            val result = useCase(GetAppFunctionsParams(exposedOnly = true)).first()
+
+            assertEquals(mapOf(notesPkg to listOf(notesTool), internalPkg to listOf(internalTool)), result)
+        }
+
+    @Test
+    fun `exposedOnly leaves out hidden functions of an allowed app`() =
+        runTest {
+            val notesPkg = createPackage("com.example.notes")
+            val create = createTool(notesPkg, "createNote")
+            val delete = createTool(notesPkg, "deleteNote")
+            snapshots.value = snapshotOf(listOf(create, delete))
+            exposureFlow.value = ToolExposureSettings(hiddenFunctions = setOf(ToolRef("com.example.notes", "deleteNote")))
+
+            val result = useCase(GetAppFunctionsParams(exposedOnly = true)).first()
+
+            assertEquals(mapOf(notesPkg to listOf(create)), result)
+        }
+
+    @Test
+    fun `without exposedOnly the exposure settings do not apply`() =
+        runTest {
+            val notesPkg = createPackage("com.example.notes")
+            val create = createTool(notesPkg, "createNote")
+            snapshots.value = snapshotOf(listOf(create))
+            exposureFlow.value = ToolExposureSettings(ToolExposureMode.ALLOWLIST)
+
+            val result = useCase().first()
+
+            assertEquals(mapOf(notesPkg to listOf(create)), result)
+        }
+
+    @Test
+    fun `exposedOnly leaves out disconnected apps even when isConnected is not set`() =
+        runTest {
+            val notesPkg = createPackage("com.example.notes")
+            val chatPkg = createPackage("com.example.chat")
+            val create = createTool(notesPkg, "createNote")
+            val send = createTool(chatPkg, "sendMessage")
+            snapshots.value = snapshotOf(listOf(create, send))
+            disconnectedAppsFlow.value = setOf("com.example.chat")
+
+            val result = useCase(GetAppFunctionsParams(exposedOnly = true)).first()
+
+            assertEquals(mapOf(notesPkg to listOf(create)), result)
+        }
+
+    @Test
+    fun `changing the exposure settings emits the new set of functions`() =
+        runTest {
+            val notesPkg = createPackage("com.example.notes")
+            val create = createTool(notesPkg, "createNote")
+            snapshots.value = snapshotOf(listOf(create))
+            val results = mutableListOf<Map<AppFunctionPackageMetadata, List<AppFunctionMetadata>>>()
+            val job =
+                launch(
+                    UnconfinedTestDispatcher(testScheduler),
+                ) { useCase(GetAppFunctionsParams(exposedOnly = true)).collect { results += it } }
+
+            exposureFlow.value = ToolExposureSettings(ToolExposureMode.ALLOWLIST)
+            job.cancel()
+
+            assertEquals(listOf(mapOf(notesPkg to listOf(create)), emptyMap()), results)
+        }
+
+    private fun snapshotOf(
+        tools: List<AppFunctionMetadata>,
+        isEnabled: (AppFunctionMetadata) -> Boolean = { true },
+    ) = CatalogSnapshot(
+        functions = tools,
+        enabled = tools.associate { it.name to isEnabled(it) },
+        fingerprints = emptyMap(),
+        generation = 1,
+        refreshedAtMillis = 0,
+    )
 
     private fun createPackage(packageName: String): AppFunctionPackageMetadata =
         AppFunctionPackageMetadata(

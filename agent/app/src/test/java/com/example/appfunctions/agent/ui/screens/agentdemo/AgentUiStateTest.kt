@@ -18,44 +18,69 @@ package com.example.appfunctions.agent.ui.screens.agentdemo
 import com.example.appfunctions.agent.data.LlmModel
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.db.entities.ThreadEntity
+import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 class AgentUiStateTest {
+    private val gemini = ProviderProfile.defaultGemini()
+    private val work = gemini.copy(id = "work", displayName = "Work Gemini")
+
     private val proModel = LlmModel(LlmProviderName.GEMINI, "gemini-3.1-pro-preview")
     private val flashModel = LlmModel(LlmProviderName.GEMINI, "gemini-flash-latest")
     private val ttsModel = LlmModel(LlmProviderName.GEMINI, "gemini-2.5-flash-preview-tts")
     private val liveModel = LlmModel(LlmProviderName.GEMINI, "gemini-3.8-live")
 
-    // The default model isn't the first available model, so that the tests tell the two apart.
-    private val availableModels = listOf(proModel, flashModel)
-    private val defaultModel = flashModel
+    private val pro = ModelChoice(gemini, proModel)
+    private val flash = ModelChoice(gemini, flashModel)
+    private val workPro = ModelChoice(work, proModel)
 
-    private fun threadWithModel(model: LlmModel): ThreadEntity =
-        ThreadEntity(
-            threadId = "thread-1",
-            createdAt = 1_000L,
-            llmModel = model,
-        )
+    // The default isn't the first available choice, so that the tests tell the two apart.
+    private val availableModels = listOf(pro, flash)
+    private val defaultModel = flash
+
+    private fun thread(
+        model: LlmModel,
+        snapshot: ProviderProfile? = gemini,
+    ): ThreadEntity = ThreadEntity(threadId = "thread-1", createdAt = 1_000L, llmModel = model, providerSnapshot = snapshot)
 
     @Test
-    fun newThreadModel_currentModelOffered_returnsCurrentModel() {
-        val uiState =
-            AgentUiState.Loaded(
-                currentThread = threadWithModel(proModel),
-                availableModels = availableModels,
-                defaultModel = defaultModel,
-            )
+    fun newThreadModel_currentChoiceOffered_returnsCurrentChoice() {
+        val uiState = AgentUiState.Loaded(currentThread = thread(proModel), availableModels = availableModels, defaultModel = defaultModel)
 
-        assertEquals(proModel, uiState.newThreadModel)
+        assertEquals(pro, uiState.newThreadModel)
     }
 
     @Test
-    fun newThreadModel_currentModelNotOffered_returnsDefaultModel() {
+    fun newThreadModel_sameModelOnAnotherProfile_returnsTheThreadsOwnProfile() {
         val uiState =
             AgentUiState.Loaded(
-                currentThread = threadWithModel(ttsModel),
+                currentThread = thread(proModel, snapshot = work),
+                availableModels = listOf(pro, workPro, flash),
+                defaultModel = defaultModel,
+            )
+
+        assertEquals(workPro, uiState.newThreadModel)
+    }
+
+    @Test
+    fun newThreadModel_threadFromBeforeProfiles_matchesTheFirstProfileOfferingItsModel() {
+        val uiState =
+            AgentUiState.Loaded(
+                currentThread = thread(proModel, snapshot = null),
+                availableModels = listOf(workPro, pro, flash),
+                defaultModel = defaultModel,
+            )
+
+        assertEquals(workPro, uiState.newThreadModel)
+    }
+
+    @Test
+    fun newThreadModel_currentProfileNoLongerOffersTheModel_returnsDefault() {
+        val uiState =
+            AgentUiState.Loaded(
+                currentThread = thread(proModel, snapshot = work),
                 availableModels = availableModels,
                 defaultModel = defaultModel,
             )
@@ -64,42 +89,45 @@ class AgentUiStateTest {
     }
 
     @Test
-    fun newThreadModel_noModelsLoaded_returnsCurrentModel() {
-        val uiState =
-            AgentUiState.Loaded(
-                currentThread = threadWithModel(proModel),
-                availableModels = emptyList(),
-            )
+    fun newThreadModel_currentModelNotOffered_returnsDefault() {
+        val uiState = AgentUiState.Loaded(currentThread = thread(ttsModel), availableModels = availableModels, defaultModel = defaultModel)
 
-        assertEquals(proModel, uiState.newThreadModel)
+        assertEquals(defaultModel, uiState.newThreadModel)
     }
 
     @Test
-    fun newThreadModel_noCurrentThread_returnsDefaultModel() {
-        val uiState =
-            AgentUiState.Loaded(
-                currentThread = null,
-                availableModels = availableModels,
-                defaultModel = defaultModel,
-            )
+    fun newThreadModel_noModelsLoaded_keepsTheCurrentModelAndProfile() {
+        val uiState = AgentUiState.Loaded(currentThread = thread(proModel, snapshot = work), availableModels = emptyList())
+
+        assertEquals(workPro, uiState.newThreadModel)
+    }
+
+    @Test
+    fun newThreadModel_noModelsLoadedAndNoSnapshot_returnsNull() {
+        val uiState = AgentUiState.Loaded(currentThread = thread(proModel, snapshot = null), availableModels = emptyList())
+
+        assertNull(uiState.newThreadModel)
+    }
+
+    @Test
+    fun newThreadModel_noCurrentThread_returnsDefault() {
+        val uiState = AgentUiState.Loaded(currentThread = null, availableModels = availableModels, defaultModel = defaultModel)
 
         assertEquals(defaultModel, uiState.newThreadModel)
     }
 
     @Test
     fun newThreadModel_noCurrentThreadAndNoModels_returnsNull() {
-        val uiState = AgentUiState.Loaded(currentThread = null, availableModels = emptyList())
-
-        assertNull(uiState.newThreadModel)
+        assertNull(AgentUiState.Loaded(currentThread = null, availableModels = emptyList()).newThreadModel)
     }
 
     @Test
-    fun newThreadModel_currentThreadLive_returnsDefaultModel() {
+    fun newThreadModel_currentThreadLive_returnsDefault() {
         val uiState =
             AgentUiState.Loaded(
-                currentThread = threadWithModel(liveModel),
+                currentThread = thread(liveModel),
                 isCurrentThreadLive = true,
-                availableModels = listOf(liveModel) + availableModels,
+                availableModels = listOf(ModelChoice(gemini, liveModel)) + availableModels,
                 defaultModel = defaultModel,
             )
 
@@ -108,12 +136,7 @@ class AgentUiStateTest {
 
     @Test
     fun newThreadModel_currentThreadLiveAndNoModels_returnsNull() {
-        val uiState =
-            AgentUiState.Loaded(
-                currentThread = threadWithModel(liveModel),
-                isCurrentThreadLive = true,
-                availableModels = emptyList(),
-            )
+        val uiState = AgentUiState.Loaded(currentThread = thread(liveModel), isCurrentThreadLive = true, availableModels = emptyList())
 
         assertNull(uiState.newThreadModel)
     }

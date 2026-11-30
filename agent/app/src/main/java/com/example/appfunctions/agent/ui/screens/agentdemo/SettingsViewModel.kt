@@ -15,46 +15,40 @@
  */
 package com.example.appfunctions.agent.ui.screens.agentdemo
 
-import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.appfunctions.agent.data.GeminiLiveVoice
-import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.ServiceTier
 import com.example.appfunctions.agent.data.SettingsRepository
+import com.example.appfunctions.agent.domain.providers.ManageProviderProfilesUseCase
+import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveVoice
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
-/** ViewModel for the Settings screen, managing API keys and provider selection. */
+/** ViewModel for the Settings screen: agent preferences and the provider profile list. */
 @HiltViewModel
 class SettingsViewModel
     @Inject
     constructor(
         private val settingsRepository: SettingsRepository,
+        private val manageProfiles: ManageProviderProfilesUseCase,
     ) : ViewModel() {
-        val geminiApiKeyState = TextFieldState()
-
         val uiState: StateFlow<SettingsUiState> =
             combine(
-                settingsRepository.selectedProvider,
                 settingsRepository.serviceTier,
                 settingsRepository.progressiveToolDisclosure,
                 settingsRepository.geminiLiveVoice,
-            ) { provider, serviceTier, progressiveToolDisclosure, geminiLiveVoice ->
+                manageProfiles.observeItems(),
+            ) { serviceTier, progressiveToolDisclosure, geminiLiveVoice, providers ->
                 SettingsUiState(
-                    selectedProvider = provider,
                     serviceTier = serviceTier,
                     progressiveToolDisclosure = progressiveToolDisclosure,
                     geminiLiveVoice = geminiLiveVoice,
+                    providers = providers,
                 )
             }
                 .stateIn(
@@ -62,27 +56,6 @@ class SettingsViewModel
                     started = SharingStarted.WhileSubscribed(5000),
                     initialValue = SettingsUiState(),
                 )
-
-        init {
-            viewModelScope.launch {
-                val geminiKey = settingsRepository.geminiApiKey.firstOrNull()
-                if (!geminiKey.isNullOrEmpty()) {
-                    geminiApiKeyState.setTextAndPlaceCursorAtEnd(geminiKey)
-                }
-            }
-        }
-
-        fun saveSettings() {
-            viewModelScope.launch {
-                withContext(NonCancellable) {
-                    settingsRepository.setGeminiApiKey(geminiApiKeyState.text.toString())
-                }
-            }
-        }
-
-        fun setSelectedProvider(provider: LlmProviderName) {
-            viewModelScope.launch { settingsRepository.setSelectedProvider(provider) }
-        }
 
         fun setServiceTier(tier: ServiceTier) {
             viewModelScope.launch { settingsRepository.setServiceTier(tier) }
@@ -94,5 +67,18 @@ class SettingsViewModel
 
         fun setGeminiLiveVoice(voice: GeminiLiveVoice) {
             viewModelScope.launch { settingsRepository.setGeminiLiveVoice(voice) }
+        }
+
+        /** Makes [profileId] the profile new conversations start on. */
+        fun setActiveProvider(profileId: String) {
+            viewModelScope.launch { manageProfiles.setActive(profileId) }
+        }
+
+        fun restoreDefaultGemini() {
+            viewModelScope.launch { manageProfiles.restoreDefaultGemini() }
+        }
+
+        fun clearAllCredentials() {
+            viewModelScope.launch { manageProfiles.clearAllCredentials() }
         }
     }

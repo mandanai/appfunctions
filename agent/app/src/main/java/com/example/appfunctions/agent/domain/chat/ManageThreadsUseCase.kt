@@ -20,6 +20,7 @@ import com.example.appfunctions.agent.data.AppInteractionSessionRepository
 import com.example.appfunctions.agent.data.ChatRepository
 import com.example.appfunctions.agent.data.LlmModel
 import com.example.appfunctions.agent.data.db.entities.ThreadEntity
+import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import dagger.Lazy
 import kotlinx.coroutines.flow.Flow
 import java.util.UUID
@@ -42,8 +43,12 @@ class ManageThreadsUseCase
             return chatRepository.getThread(threadId)
         }
 
-        /** Creates a new thread. */
-        suspend fun createThread(llmModel: LlmModel): String {
+        /** Creates a thread bound to a snapshot of [profile] running [llmModel]. */
+        suspend fun createThread(
+            profile: ProviderProfile,
+            llmModel: LlmModel,
+        ): String {
+            requireMatching(profile, llmModel)
             val threadId = UUID.randomUUID().toString()
             val thread =
                 ThreadEntity(
@@ -51,17 +56,30 @@ class ManageThreadsUseCase
                     createdAt = System.currentTimeMillis(),
                     llmModel = llmModel,
                     latestInteractionId = null,
+                    providerSnapshot = profile,
                 )
             chatRepository.createThread(thread)
             return threadId
         }
 
-        /** Updates the model of a thread. */
-        suspend fun updateThreadModel(
+        /**
+         * Binds an existing thread to a new snapshot of [profile] and [llmModel]. It takes effect from
+         * the thread's next message; a tool loop already running keeps what it started with.
+         */
+        suspend fun rebindThread(
             threadId: String,
+            profile: ProviderProfile,
             llmModel: LlmModel,
         ) {
-            chatRepository.updateThreadModel(threadId, llmModel)
+            requireMatching(profile, llmModel)
+            chatRepository.updateThreadBinding(threadId, llmModel, profile)
+        }
+
+        private fun requireMatching(
+            profile: ProviderProfile,
+            llmModel: LlmModel,
+        ) = require(profile.providerType == llmModel.providerName) {
+            "Profile '${profile.displayName}' is a ${profile.providerType} profile, not ${llmModel.providerName}"
         }
 
         /** Deletes a thread and closes any [android.app.AppInteractionSession] cached for it. */

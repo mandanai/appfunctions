@@ -19,9 +19,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.appfunctions.agent.MainActivity
-import com.example.appfunctions.agent.data.LlmModel
 import com.example.appfunctions.agent.data.LlmProviderName
-import com.example.appfunctions.agent.data.SettingsRepository
 import com.example.appfunctions.agent.data.db.entities.MessageProcessingStatus
 import com.example.appfunctions.agent.data.db.entities.MessageRole
 import com.example.appfunctions.agent.data.db.entities.ThreadEntity
@@ -39,10 +37,15 @@ import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
 import com.example.appfunctions.agent.domain.live.CheckAudioPermissionUseCase
 import com.example.appfunctions.agent.domain.live.CheckVoiceServiceActiveUseCase
+import com.example.appfunctions.agent.domain.liveProviderFor
 import com.example.appfunctions.agent.domain.pendingintent.ConsumePendingIntentUseCase
 import com.example.appfunctions.agent.domain.pendingintent.LaunchPendingIntentUseCase
 import com.example.appfunctions.agent.domain.pendingintent.ObserveActivePendingIntentsUseCase
-import com.example.appfunctions.agent.domain.resolveDefaultModel
+import com.example.appfunctions.agent.llm.configuration.ProviderProfileRepository
+import com.example.appfunctions.agent.llm.configuration.ProviderResolver
+import com.example.appfunctions.agent.llm.configuration.activeProviderType
+import com.example.appfunctions.agent.llm.core.ModelDiscoveryResult
+import com.example.appfunctions.agent.llm.core.resolveDefaultModel
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -68,8 +71,9 @@ class AgentDemoViewModel
         private val liveAgentOrchestrator: LiveAgentOrchestrator,
         private val checkAudioPermissionUseCase: CheckAudioPermissionUseCase,
         private val checkVoiceServiceActiveUseCase: CheckVoiceServiceActiveUseCase,
-        private val settingsRepository: SettingsRepository,
+        private val profiles: ProviderProfileRepository,
         private val llmProviderFactory: LlmProviderFactory,
+        private val providerResolver: ProviderResolver,
         private val observeActivePendingIntentsUseCase: ObserveActivePendingIntentsUseCase,
         private val launchPendingIntentUseCase: LaunchPendingIntentUseCase,
         private val consumePendingIntentUseCase: ConsumePendingIntentUseCase,
@@ -88,21 +92,31 @@ class AgentDemoViewModel
 
         init {
             viewModelScope.launch {
-                settingsRepository.geminiApiKey.collectLatest { geminiApiKey ->
-                    val choicesByProvider =
-                        LlmProviderName.entries.map { providerName ->
-                            val apiKey =
-                                when (providerName) {
-                                    LlmProviderName.GEMINI -> geminiApiKey
-                                }
-                            val provider = llmProviderFactory.getProvider(providerName)
-                            val models = provider.getAvailableModels(apiKey)
-                            ModelChoices(models, provider.resolveDefaultModel(models))
+                combine(providerResolver.readyConfigurations(), profiles.activeProfile) { configurations, active ->
+                    configurations to active
+                }.collectLatest { (configurations, active) ->
+                    val choicesByProfile =
+                        configurations.map { configuration ->
+                            val provider = llmProviderFactory.create(configuration)
+                            val models =
+                                (provider.listModels() as? ModelDiscoveryResult.Success)
+                                    ?.models
+                                    .orEmpty()
+                                    .map { it.toLlmModel(configuration.providerType) }
+                            val profile = configuration.profile
+                            profile.id to
+                                ModelChoices(
+                                    availableModels = models.map { ModelChoice(profile, it) },
+                                    defaultModel = provider.resolveDefaultModel(models)?.let { ModelChoice(profile, it) },
+                                )
                         }
                     val choices =
                         ModelChoices(
-                            availableModels = choicesByProvider.flatMap { it.availableModels },
-                            defaultModel = choicesByProvider.firstNotNullOfOrNull { it.defaultModel },
+                            availableModels = choicesByProfile.flatMap { it.second.availableModels },
+                            defaultModel =
+                                choicesByProfile
+                                    .sortedByDescending { it.first == active.id }
+                                    .firstNotNullOfOrNull { it.second.defaultModel },
                         )
                     modelChoices.value = choices
                     val defaultModel = choices.defaultModel
@@ -140,7 +154,7 @@ class AgentDemoViewModel
                 combine(
                     combine(
                         manageThreadsUseCase.getThreads(),
-                        settingsRepository.selectedProvider,
+                        profiles.activeProviderType,
                         agentOrchestrator.status,
                         liveAgentOrchestrator.activeSession,
                     ) { threads, provider, status, activeLiveSession ->
@@ -196,7 +210,7 @@ class AgentDemoViewModel
                                 currentThread.llmModel ==
                                 llmProviderFactory
                                     .getLiveProvider(currentThread.llmModel.providerName)
-                                    .liveModel
+                                    ?.liveModel
                         _uiState.value =
                             AgentUiState.Loaded(
                                 currentThread = currentThread,
@@ -272,18 +286,15 @@ class AgentDemoViewModel
                         viewModelScope.launch {
                             val currentThread = currentState.currentThread
                             if (currentThread != null && !currentState.isCurrentThreadLive) {
-                                manageThreadsUseCase.updateThreadModel(
-                                    currentThread.threadId,
-                                    event.model,
-                                )
+                                manageThreadsUseCase.rebindThread(currentThread.threadId, event.choice.profile, event.choice.model)
                             } else {
-                                createAndSelectThread(event.model)
+                                createAndSelectThread(event.choice)
                             }
                         }
                     }
                 }
                 is AgentUiEvent.OnCreateThread -> {
-                    viewModelScope.launch { createAndSelectThread(event.model) }
+                    viewModelScope.launch { createAndSelectThread(event.choice) }
                 }
                 is AgentUiEvent.OnThreadSelected -> {
                     savedStateHandle[MainActivity.ARG_THREAD_ID] = event.threadId
@@ -379,9 +390,15 @@ class AgentDemoViewModel
                 viewModelScope.launch {
                     val previousThreadId =
                         (_uiState.value as? AgentUiState.Loaded)?.currentThread?.threadId
-                    val selectedProvider = settingsRepository.selectedProvider.first()
-                    val liveModel = llmProviderFactory.getLiveProvider(selectedProvider).liveModel
-                    val liveThreadId = manageThreadsUseCase.createThread(liveModel)
+                    val selectedProvider = profiles.activeProviderType.first()
+                    val liveModel =
+                        llmProviderFactory.liveProviderFor(selectedProvider)?.liveModel
+                            ?: return@launch
+                    val liveProfile =
+                        providerResolver.readyProfileFor(liveModel.providerName)
+                            ?: providerResolver.profileFor(liveModel.providerName)
+                            ?: return@launch
+                    val liveThreadId = manageThreadsUseCase.createThread(liveProfile, liveModel)
                     savedStateHandle[KEY_PENDING_LAUNCH_THREAD_ID] = liveThreadId
                     savedStateHandle[KEY_PREVIOUS_THREAD_ID] = previousThreadId
                     savedStateHandle[MainActivity.ARG_THREAD_ID] = liveThreadId
@@ -402,8 +419,8 @@ class AgentDemoViewModel
             savedStateHandle.remove<String?>(KEY_PREVIOUS_THREAD_ID)
         }
 
-        private suspend fun createAndSelectThread(llmModel: LlmModel) {
-            val threadId = manageThreadsUseCase.createThread(llmModel)
+        private suspend fun createAndSelectThread(choice: ModelChoice) {
+            val threadId = manageThreadsUseCase.createThread(choice.profile, choice.model)
             savedStateHandle[MainActivity.ARG_THREAD_ID] = threadId
         }
 
@@ -434,6 +451,6 @@ private data class ThreadConfig(
 
 /** The models the picker offers, and the default model among them for new threads. */
 private data class ModelChoices(
-    val availableModels: List<LlmModel> = emptyList(),
-    val defaultModel: LlmModel? = null,
+    val availableModels: List<ModelChoice> = emptyList(),
+    val defaultModel: ModelChoice? = null,
 )

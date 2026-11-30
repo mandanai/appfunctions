@@ -20,12 +20,21 @@ import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
 import com.example.appfunctions.agent.data.LlmModelConverter
 import com.example.appfunctions.agent.data.db.dao.ChatDao
+import com.example.appfunctions.agent.data.db.dao.ConversationDao
+import com.example.appfunctions.agent.data.db.entities.ConversationItemEntity
 import com.example.appfunctions.agent.data.db.entities.MessageAttachmentConverter
 import com.example.appfunctions.agent.data.db.entities.MessageEntity
+import com.example.appfunctions.agent.data.db.entities.ProviderProfileConverter
 import com.example.appfunctions.agent.data.db.entities.ThreadEntity
 
-@Database(entities = [ThreadEntity::class, MessageEntity::class], version = 4, exportSchema = false)
-@TypeConverters(MessageAttachmentConverter::class, LlmModelConverter::class)
+@Database(
+    entities = [ThreadEntity::class, MessageEntity::class, ConversationItemEntity::class],
+    version = 6,
+    exportSchema = true,
+)
+@TypeConverters(MessageAttachmentConverter::class, LlmModelConverter::class, ProviderProfileConverter::class)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun chatDao(): ChatDao
+
+    abstract fun conversationDao(): ConversationDao
 }

@@ -21,9 +21,12 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.room.Room
+import com.example.appfunctions.agent.BuildConfig
 import com.example.appfunctions.agent.data.AndroidLiveAudioSession
 import com.example.appfunctions.agent.data.AppInteractionSessionRepository
 import com.example.appfunctions.agent.data.ChatRepository
+import com.example.appfunctions.agent.data.ConversationRepository
+import com.example.appfunctions.agent.data.DataStoreProviderProfileRepository
 import com.example.appfunctions.agent.data.DataStoreSettingsRepository
 import com.example.appfunctions.agent.data.FileDownloadHelper
 import com.example.appfunctions.agent.data.FileDownloadHelperImpl
@@ -34,11 +37,25 @@ import com.example.appfunctions.agent.data.PendingIntentRepository
 import com.example.appfunctions.agent.data.ResultImageReader
 import com.example.appfunctions.agent.data.ResultImageReaderImpl
 import com.example.appfunctions.agent.data.RoomChatRepository
+import com.example.appfunctions.agent.data.RoomConversationRepository
 import com.example.appfunctions.agent.data.SettingsRepository
 import com.example.appfunctions.agent.data.db.AppDatabase
+import com.example.appfunctions.agent.data.db.MIGRATION_4_5
+import com.example.appfunctions.agent.data.db.MIGRATION_5_6
 import com.example.appfunctions.agent.data.db.dao.ChatDao
+import com.example.appfunctions.agent.data.db.dao.ConversationDao
+import com.example.appfunctions.agent.data.security.CredentialsDataStore
+import com.example.appfunctions.agent.data.security.KeystoreCredentialRepository
+import com.example.appfunctions.agent.data.security.KeystoreSecretCipher
+import com.example.appfunctions.agent.data.security.SecretCipher
 import com.example.appfunctions.agent.domain.LiveAudioSessionFactory
 import com.example.appfunctions.agent.domain.LlmProviderFactory
+import com.example.appfunctions.agent.llm.configuration.BuiltInGeminiKey
+import com.example.appfunctions.agent.llm.configuration.CredentialRepository
+import com.example.appfunctions.agent.llm.configuration.DefaultProviderResolver
+import com.example.appfunctions.agent.llm.configuration.ProviderProfileRepository
+import com.example.appfunctions.agent.llm.configuration.ProviderResolver
+import com.example.appfunctions.agent.security.TransportPolicy
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -52,10 +69,19 @@ import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.json.Json
+import javax.inject.Qualifier
 import javax.inject.Singleton
+
+/** The HTTP client for OpenAI-compatible servers, as opposed to the shared one. */
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class OpenAiHttpClient
 
 val Context.settingsDataStore: DataStore<Preferences> by
     preferencesDataStore(name = "settings")
+
+val Context.credentialsDataStore: DataStore<Preferences> by
+    preferencesDataStore(name = "credentials")
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -67,6 +93,26 @@ abstract class DataModule {
     @Binds
     @Singleton
     abstract fun bindChatRepository(impl: RoomChatRepository): ChatRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindConversationRepository(impl: RoomConversationRepository): ConversationRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindProviderResolver(impl: DefaultProviderResolver): ProviderResolver
+
+    @Binds
+    @Singleton
+    abstract fun bindProviderProfileRepository(impl: DataStoreProviderProfileRepository): ProviderProfileRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindCredentialRepository(impl: KeystoreCredentialRepository): CredentialRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindSecretCipher(impl: KeystoreSecretCipher): SecretCipher
 
     @Binds
     @Singleton
@@ -99,6 +145,19 @@ abstract class DataModule {
 
         @Provides
         @Singleton
+        fun provideBuiltInGeminiKey(): BuiltInGeminiKey = BuiltInGeminiKey.fromBuildConfig()
+
+        @Provides
+        @Singleton
+        @CredentialsDataStore
+        fun provideCredentialsDataStore(
+            @ApplicationContext context: Context,
+        ): DataStore<Preferences> {
+            return context.credentialsDataStore
+        }
+
+        @Provides
+        @Singleton
         fun provideAppDatabase(
             @ApplicationContext context: Context,
         ): AppDatabase {
@@ -107,6 +166,7 @@ abstract class DataModule {
                 AppDatabase::class.java,
                 "app_database",
             )
+                .addMigrations(MIGRATION_4_5, MIGRATION_5_6)
                 .fallbackToDestructiveMigration()
                 .build()
         }
@@ -115,6 +175,12 @@ abstract class DataModule {
         @Singleton
         fun provideChatDao(db: AppDatabase): ChatDao {
             return db.chatDao()
+        }
+
+        @Provides
+        @Singleton
+        fun provideConversationDao(db: AppDatabase): ConversationDao {
+            return db.conversationDao()
         }
 
         @Provides
@@ -134,6 +200,33 @@ abstract class DataModule {
                 install(WebSockets) { pingIntervalMillis = WEBSOCKET_PING_INTERVAL_MS }
             }
         }
+
+        /**
+         * The client for OpenAI-compatible servers. Redirects are never followed (a server could send
+         * the request, and its credential, somewhere else) and OkHttp's own connection retry is off, so
+         * the provider's bounded retry is the only one.
+         */
+        @Provides
+        @Singleton
+        @OpenAiHttpClient
+        fun provideOpenAiHttpClient(): HttpClient {
+            return HttpClient(OkHttp) {
+                followRedirects = false
+                expectSuccess = false
+                install(HttpTimeout)
+                engine {
+                    config {
+                        followRedirects(false)
+                        followSslRedirects(false)
+                        retryOnConnectionFailure(false)
+                    }
+                }
+            }
+        }
+
+        @Provides
+        @Singleton
+        fun provideTransportPolicy(): TransportPolicy = TransportPolicy(cleartextAvailable = BuildConfig.DEBUG)
 
         @Provides
         @Singleton

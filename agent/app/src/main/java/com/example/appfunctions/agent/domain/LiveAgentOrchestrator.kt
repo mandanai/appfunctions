@@ -18,12 +18,13 @@ package com.example.appfunctions.agent.domain
 import android.Manifest
 import android.util.Log
 import androidx.annotation.RequiresPermission
-import androidx.appfunctions.metadata.AppFunctionMetadata
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.SettingsRepository
+import com.example.appfunctions.agent.data.currentExposurePolicy
 import com.example.appfunctions.agent.data.db.entities.MessageAttachment
 import com.example.appfunctions.agent.data.db.entities.MessageProcessingStatus
 import com.example.appfunctions.agent.data.db.entities.MessageRole
+import com.example.appfunctions.agent.data.db.entities.ThreadEntity
 import com.example.appfunctions.agent.domain.appfunction.AppFunctionExceptionFormatter
 import com.example.appfunctions.agent.domain.appfunction.ConvertInputToAppFunctionDataUseCase
 import com.example.appfunctions.agent.domain.appfunction.ExecuteAppFunctionResult
@@ -34,6 +35,18 @@ import com.example.appfunctions.agent.domain.appfunction.ResolveRemoteFileToLoca
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
 import com.example.appfunctions.agent.domain.pendingintent.LaunchPendingIntentUseCase
+import com.example.appfunctions.agent.domain.tools.BuildToolSetUseCase
+import com.example.appfunctions.agent.domain.tools.ToolBudget
+import com.example.appfunctions.agent.domain.tools.ToolNamingPolicy
+import com.example.appfunctions.agent.domain.tools.ToolPriority
+import com.example.appfunctions.agent.domain.tools.ToolRef
+import com.example.appfunctions.agent.domain.tools.ToolSet
+import com.example.appfunctions.agent.domain.tools.ToolSetOptions
+import com.example.appfunctions.agent.llm.configuration.ProviderProfile
+import com.example.appfunctions.agent.llm.configuration.ProviderResolution
+import com.example.appfunctions.agent.llm.configuration.ProviderResolver
+import com.example.appfunctions.agent.llm.configuration.ToolCallingSettings
+import com.example.appfunctions.agent.llm.configuration.failureMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
@@ -68,7 +81,9 @@ class LiveAgentOrchestrator
         private val manageThreadsUseCase: ManageThreadsUseCase,
         private val llmProviderFactory: LlmProviderFactory,
         private val settingsRepository: SettingsRepository,
+        private val providerResolver: ProviderResolver,
         private val getAppFunctionsUseCase: GetAppFunctionsUseCase,
+        private val buildToolSetUseCase: BuildToolSetUseCase,
         private val resolveRemoteFileToLocalUriUseCase: ResolveRemoteFileToLocalUriUseCase,
         private val convertInputToAppFunctionDataUseCase: ConvertInputToAppFunctionDataUseCase,
         private val executeAppFunctionUseCase: ExecuteAppFunctionUseCase,
@@ -130,15 +145,17 @@ class LiveAgentOrchestrator
                 }
             }.conflate()
 
-        private suspend fun getApiKey(provider: LlmProviderName): String? {
-            return when (provider) {
-                LlmProviderName.GEMINI -> settingsRepository.geminiApiKey.first()
-            }
+        /** The profile a thread from before profiles existed falls back to; it is bound to it so later messages agree. */
+        private suspend fun bindLegacyThread(thread: ThreadEntity): ProviderProfile? {
+            val profile = providerResolver.profileFor(thread.llmModel.providerName) ?: return null
+            manageThreadsUseCase.rebindThread(thread.threadId, profile, thread.llmModel)
+            return profile
         }
 
         private suspend fun getVoiceName(provider: LlmProviderName): String {
             return when (provider) {
                 LlmProviderName.GEMINI -> settingsRepository.geminiLiveVoice.first().apiName
+                LlmProviderName.OPENAI_COMPATIBLE -> error("${provider.name} has no live voice")
             }
         }
 
@@ -164,10 +181,25 @@ class LiveAgentOrchestrator
                 }
 
                 val providerName = thread.llmModel.providerName
-                val apiKey = getApiKey(providerName)?.takeIf { it.isNotBlank() }
+                val liveProvider = llmProviderFactory.getLiveProvider(providerName)
+                if (liveProvider == null) {
+                    val errorMsg = "Live voice is not available for ${providerName.displayName}"
+                    terminatedWithError.set(true)
+                    sendMessageUseCase(
+                        threadId = threadId,
+                        role = MessageRole.ASSISTANT,
+                        textContent = errorMsg,
+                        processingStatus = MessageProcessingStatus.FAILED,
+                    )
+                    statusSink(LiveAgentStatus.Error(errorMsg))
+                    return
+                }
+                val snapshot = thread.providerSnapshot ?: bindLegacyThread(thread)
+                val resolution = snapshot?.let { providerResolver.resolve(it) }
                 currentCoroutineContext().ensureActive()
+                val apiKey = (resolution as? ProviderResolution.Ready)?.configuration?.apiKey?.reveal()?.takeIf { it.isNotBlank() }
                 if (apiKey == null) {
-                    val errorMsg = "API key is missing for ${providerName.name}"
+                    val errorMsg = resolution?.failureMessage ?: "${providerName.displayName} is not configured. Check its settings."
                     terminatedWithError.set(true)
                     sendMessageUseCase(
                         threadId = threadId,
@@ -194,16 +226,29 @@ class LiveAgentOrchestrator
                             isEnabled = true,
                             isConnected = true,
                             includeInternalTools = true,
+                            exposedOnly = true,
                         ),
                     ).first().values.flatten()
+                // The setup declares every tool at once, so what doesn't fit the profile's budget is left out.
+                val toolCalling = snapshot?.toolCalling ?: ToolCallingSettings()
+                val toolSet =
+                    buildToolSetUseCase.build(
+                        tools,
+                        ToolNamingPolicy.GEMINI,
+                        ToolSetOptions(
+                            exposure = settingsRepository.currentExposurePolicy(),
+                            budget = ToolBudget(toolCalling.maxTools, toolCalling.maxToolMetadataChars),
+                            priority = ToolPriority(targetPackageName, settingsRepository.pinnedApps.first()),
+                            sizeOf = { declaration, _ -> liveProvider.toolDeclarationSize(declaration) },
+                        ),
+                    )
                 currentCoroutineContext().ensureActive()
 
                 val voiceName = getVoiceName(providerName)
-                val liveProvider = llmProviderFactory.getLiveProvider(providerName)
 
                 liveProvider.withSession(
                     apiKey = apiKey,
-                    tools = tools,
+                    toolSet = toolSet,
                     voiceName = voiceName,
                 ) { session ->
                     currentCoroutineContext().ensureActive()
@@ -233,7 +278,7 @@ class LiveAgentOrchestrator
                                         statusSink = statusSink,
                                         session = session,
                                         threadId = threadId,
-                                        tools = tools,
+                                        toolSet = toolSet,
                                         audioSession = audioSession,
                                         userTranscriptBuilder = userTranscriptBuilder,
                                         modelTranscriptBuilder = modelTranscriptBuilder,
@@ -295,7 +340,7 @@ class LiveAgentOrchestrator
             statusSink: suspend (LiveAgentStatus) -> Unit,
             session: LiveLlmSession,
             threadId: String,
-            tools: List<AppFunctionMetadata>,
+            toolSet: ToolSet,
             audioSession: LiveAudioSession,
             userTranscriptBuilder: StringBuilder,
             modelTranscriptBuilder: StringBuilder,
@@ -335,8 +380,11 @@ class LiveAgentOrchestrator
                                     statusSink = statusSink,
                                     threadId = threadId,
                                     toolCalls = event.calls,
-                                    tools = tools,
-                                )
+                                    toolSet = toolSet,
+                                ).map { output ->
+                                    val call = event.calls.firstOrNull { it.callId == output.callId }
+                                    output.copy(packageName = output.packageName ?: call?.packageName)
+                                }
                             session.sendToolResponses(toolOutputs)
                         } finally {
                             audioSession.resumeRecording()
@@ -369,7 +417,7 @@ class LiveAgentOrchestrator
             statusSink: suspend (LiveAgentStatus) -> Unit,
             threadId: String,
             toolCalls: List<LlmResponsePart.ToolCall>,
-            tools: List<AppFunctionMetadata>,
+            toolSet: ToolSet,
         ): List<ToolOutput> {
             val outputs = mutableListOf<ToolOutput>()
             val capturedAttachments = mutableListOf<MessageAttachment>()
@@ -379,9 +427,7 @@ class LiveAgentOrchestrator
                         LiveAgentStatus.InvokingTool(toolCall.functionId, toolCall.packageName),
                     )
                     val matchingTool =
-                        tools.find {
-                            it.packageName == toolCall.packageName && it.id == toolCall.functionId
-                        }
+                        toolSet.registry.declarationFor(ToolRef(toolCall.packageName, toolCall.functionId))?.source
                     if (matchingTool == null) {
                         outputs.add(
                             ToolOutput(
