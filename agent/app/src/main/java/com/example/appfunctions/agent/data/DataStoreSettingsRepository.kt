@@ -16,12 +16,14 @@
 package com.example.appfunctions.agent.data
 
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.example.appfunctions.agent.BuildConfig
+import com.example.appfunctions.agent.llm.configuration.OpenAiSettings
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -37,6 +39,9 @@ class DataStoreSettingsRepository
         private object PreferencesKeys {
             val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
             val SELECTED_PROVIDER = stringPreferencesKey("selected_provider")
+            val OPENAI_BASE_URL = stringPreferencesKey("openai_base_url")
+            val OPENAI_API_KEY = stringPreferencesKey("openai_api_key")
+            val OPENAI_DEFAULT_MODEL = stringPreferencesKey("openai_default_model")
             val SERVICE_TIER = stringPreferencesKey("service_tier")
             val GEMINI_LIVE_VOICE = stringPreferencesKey("gemini_live_voice")
             val PINNED_APPS = stringSetPreferencesKey("pinned_apps")
@@ -62,13 +67,19 @@ class DataStoreSettingsRepository
                 dataStore.data.map { preferences -> preferences[PreferencesKeys.GEMINI_API_KEY] }
             }
 
+        override val openAiSettings: Flow<OpenAiSettings> =
+            dataStore.data.map { preferences ->
+                OpenAiSettings(
+                    baseUrl = preferences[PreferencesKeys.OPENAI_BASE_URL] ?: OpenAiSettings.DEFAULT_BASE_URL,
+                    apiKey = preferences[PreferencesKeys.OPENAI_API_KEY],
+                    defaultModel = preferences[PreferencesKeys.OPENAI_DEFAULT_MODEL],
+                )
+            }
+
         override val selectedProvider: Flow<LlmProviderName> =
             dataStore.data.map { preferences ->
                 preferences[PreferencesKeys.SELECTED_PROVIDER]?.let { storedValue ->
-                    when (storedValue.uppercase()) {
-                        "GEMINI" -> LlmProviderName.GEMINI
-                        else -> LlmProviderName.GEMINI
-                    }
+                    LlmProviderName.entries.find { it.name.equals(storedValue, ignoreCase = true) }
                 } ?: LlmProviderName.GEMINI
             }
 
@@ -94,6 +105,21 @@ class DataStoreSettingsRepository
 
         override suspend fun setGeminiApiKey(apiKey: String) {
             dataStore.edit { preferences -> preferences[PreferencesKeys.GEMINI_API_KEY] = apiKey }
+        }
+
+        override suspend fun setOpenAiSettings(settings: OpenAiSettings) {
+            dataStore.edit { preferences ->
+                preferences[PreferencesKeys.OPENAI_BASE_URL] = settings.baseUrl
+                preferences.setOrRemove(PreferencesKeys.OPENAI_API_KEY, settings.apiKey)
+                preferences.setOrRemove(PreferencesKeys.OPENAI_DEFAULT_MODEL, settings.defaultModel)
+            }
+        }
+
+        private fun MutablePreferences.setOrRemove(
+            key: Preferences.Key<String>,
+            value: String?,
+        ) {
+            if (value.isNullOrBlank()) remove(key) else this[key] = value
         }
 
         override suspend fun setSelectedProvider(provider: LlmProviderName) {

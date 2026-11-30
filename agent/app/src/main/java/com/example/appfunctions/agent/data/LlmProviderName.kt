@@ -24,6 +24,7 @@ import kotlinx.serialization.json.Json
 @Serializable
 enum class LlmProviderName(val displayName: String) {
     GEMINI("Gemini"),
+    OPENAI_COMPATIBLE("OpenAI-compatible"),
 }
 
 /** Represents an LLM model offered by a specific [LlmProviderName]. */

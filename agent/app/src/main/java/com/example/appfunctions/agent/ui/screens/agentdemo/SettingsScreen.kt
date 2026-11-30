@@ -94,6 +94,15 @@ fun SettingsScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     SettingsScreenContent(
+        openAi =
+            OpenAiFormState(
+                baseUrl = viewModel.openAiBaseUrlState,
+                apiKey = viewModel.openAiApiKeyState,
+                defaultModel = viewModel.openAiDefaultModelState,
+                baseUrlProblem = viewModel.baseUrlProblem(viewModel.openAiBaseUrlState.text.toString()),
+                connectionTest = uiState.openAiConnectionTest,
+                onTestConnection = viewModel::testOpenAiConnection,
+            ),
         geminiApiKeyState = viewModel.geminiApiKeyState,
         serviceTier = uiState.serviceTier,
         onServiceTierSelected = viewModel::setServiceTier,
@@ -119,6 +128,7 @@ fun SettingsScreenContent(
     onNavigateToConnectedApps: () -> Unit,
     geminiLiveVoice: GeminiLiveVoice = GeminiLiveVoice.DEFAULT,
     onGeminiLiveVoiceSelected: (GeminiLiveVoice) -> Unit = {},
+    openAi: OpenAiFormState? = null,
 ) {
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -233,6 +243,10 @@ fun SettingsScreenContent(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 4.dp),
                 )
+            }
+
+            if (openAi != null) {
+                OpenAiSettingsSection(form = openAi)
             }
 
             ListItem(

@@ -16,17 +16,19 @@
 package com.example.appfunctions.agent.data
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.example.appfunctions.agent.domain.LlmProvider
+import com.example.appfunctions.agent.llm.core.LlmProvider
+import com.example.appfunctions.agent.llm.gemini.GeminiChatProvider
 import io.ktor.client.HttpClient
 import org.junit.runner.RunWith
 
-/** Integration tests for [GeminiProviderImpl]. */
+/** Integration tests for [GeminiChatProvider] over [GeminiProviderImpl]. */
 @RunWith(AndroidJUnit4::class)
 class GeminiProviderImplIntegrationTest : LlmProviderIntegrationTestBase() {
     override val modelName: String = "gemini-3-flash-preview"
     override val apiKeyArgumentKey: String = "gemini_api_key"
 
-    override fun createProvider(httpClient: HttpClient): LlmProvider {
-        return GeminiProviderImpl(httpClient, GeminiToolConverter())
-    }
+    override fun createProvider(
+        httpClient: HttpClient,
+        apiKey: String,
+    ): LlmProvider = GeminiChatProvider(apiKey, GeminiProviderImpl(httpClient, GeminiToolConverter()))
 }

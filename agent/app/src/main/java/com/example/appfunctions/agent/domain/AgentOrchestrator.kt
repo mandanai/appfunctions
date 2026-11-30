@@ -19,7 +19,6 @@ import android.app.PendingIntent
 import android.util.Log
 import androidx.appfunctions.metadata.AppFunctionMetadata
 import com.example.appfunctions.agent.data.AgentInternalTools
-import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.SettingsRepository
 import com.example.appfunctions.agent.data.ToolDiscoveryTools
 import com.example.appfunctions.agent.data.db.entities.MessageAttachment
@@ -36,14 +35,22 @@ import com.example.appfunctions.agent.domain.appfunction.GetAppFunctionsUseCase
 import com.example.appfunctions.agent.domain.appfunction.LoadResultImagesUseCase
 import com.example.appfunctions.agent.domain.appfunction.ResolveRemoteFileToLocalUriUseCase
 import com.example.appfunctions.agent.domain.appfunction.SkippedResultImage
+import com.example.appfunctions.agent.domain.chat.ManageConversationUseCase
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.chat.ObservePendingMessagesUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
 import com.example.appfunctions.agent.domain.chat.UpdateMessageParams
 import com.example.appfunctions.agent.domain.chat.UpdateMessageUseCase
-import com.example.appfunctions.agent.domain.chat.UpdateThreadParams
-import com.example.appfunctions.agent.domain.chat.UpdateThreadUseCase
 import com.example.appfunctions.agent.domain.pendingintent.SavePendingIntentUseCase
+import com.example.appfunctions.agent.llm.core.AssistantPart
+import com.example.appfunctions.agent.llm.core.ConversationItem
+import com.example.appfunctions.agent.llm.core.GenerationOptions
+import com.example.appfunctions.agent.llm.core.GenerationParameter
+import com.example.appfunctions.agent.llm.core.LlmProvider
+import com.example.appfunctions.agent.llm.core.LlmRequest
+import com.example.appfunctions.agent.llm.core.LlmResponse
+import com.example.appfunctions.agent.llm.mapping.toLlmResponsePart
+import com.example.appfunctions.agent.llm.mapping.toToolResults
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -68,7 +75,7 @@ class AgentOrchestrator
         private val observePendingMessagesUseCase: ObservePendingMessagesUseCase,
         private val sendMessageUseCase: SendMessageUseCase,
         private val updateMessageUseCase: UpdateMessageUseCase,
-        private val updateThreadUseCase: UpdateThreadUseCase,
+        private val manageConversationUseCase: ManageConversationUseCase,
         private val llmProviderFactory: LlmProviderFactory,
         private val settingsRepository: SettingsRepository,
         private val getAppFunctionsUseCase: GetAppFunctionsUseCase,
@@ -110,12 +117,12 @@ class AgentOrchestrator
 
             try {
                 val provider = thread.llmModel.providerName
-                val apiKey = getApiKey(provider)
-                if (apiKey == null) {
+                val llmProvider = llmProviderFactory.getProvider(provider)
+                if (llmProvider == null) {
                     completeMessageWithError(
                         message.messageId,
                         message.threadId,
-                        "API key is missing for ${provider.name}",
+                        "${provider.displayName} is not configured. Check its settings.",
                     )
                     _status.value = AgentStatus.Idle
                     return
@@ -148,7 +155,7 @@ class AgentOrchestrator
                 runInteractionLoop(
                     message = message,
                     thread = thread,
-                    apiKey = apiKey,
+                    llmProvider = llmProvider,
                     tools = tools,
                     progressiveToolDisclosure = progressiveToolDisclosure,
                     initialInput = message.textContent,
@@ -172,20 +179,26 @@ class AgentOrchestrator
         private suspend fun runInteractionLoop(
             message: MessageEntity,
             thread: ThreadEntity,
-            apiKey: String,
+            llmProvider: LlmProvider,
             tools: List<AppFunctionMetadata>,
             progressiveToolDisclosure: Boolean,
             initialInput: String,
         ) {
-            val provider = thread.llmModel.providerName
             val modelName = thread.llmModel.modelName
-            val llmProvider = llmProviderFactory.getProvider(provider)
-            val serviceTier = settingsRepository.serviceTier.first()
+            val options =
+                GenerationOptions(
+                    serviceTier =
+                        settingsRepository.serviceTier.first()
+                            .takeIf { llmProvider.capabilitiesFor(modelName).supports(GenerationParameter.SERVICE_TIER) },
+                )
 
-            var previousInteractionId = thread.latestInteractionId
-            var currentToolOutputs = emptyList<ToolOutput>()
+            val conversation = manageConversationUseCase.load(thread).toMutableList()
+            val userItem = ConversationItem.UserMessage(initialInput)
+            if (conversation.lastOrNull() != userItem) {
+                manageConversationUseCase.append(thread.threadId, listOf(userItem))
+                conversation += userItem
+            }
             var continueLoop = true
-            val currentInput = initialInput
             val capturedAttachments = mutableListOf<MessageAttachment>()
             // Tools declared to the model. Functions loaded through tool discovery are appended for
             // the rest of this agent turn only; nothing is kept across messages.
@@ -196,17 +209,15 @@ class AgentOrchestrator
             }
 
             while (continueLoop) {
-                val llmInput = prepareLlmInput(currentToolOutputs, currentInput)
-
-                currentToolOutputs = emptyList()
                 val response =
-                    llmProvider.generateResponse(
-                        previousInteractionId = previousInteractionId,
-                        input = llmInput,
-                        tools = activeTools.toList(),
-                        apiKey = apiKey,
-                        modelName = modelName,
-                        serviceTier = serviceTier,
+                    llmProvider.chat(
+                        LlmRequest(
+                            model = modelName,
+                            systemInstruction = AgentSystemInstruction.build(),
+                            conversation = conversation.toList(),
+                            tools = activeTools.toList(),
+                            options = options,
+                        ),
                     )
 
                 when (
@@ -217,12 +228,10 @@ class AgentOrchestrator
                             activeTools,
                             progressiveToolDisclosure,
                             capturedAttachments,
+                            conversation,
                         )
                 ) {
-                    is HandleResult.Continue -> {
-                        currentToolOutputs = handleResult.toolOutputs
-                        previousInteractionId = handleResult.interactionId
-                    }
+                    is HandleResult.Continue -> Unit
 
                     is HandleResult.Stop -> {
                         continueLoop = false
@@ -231,26 +240,8 @@ class AgentOrchestrator
             }
         }
 
-        private suspend fun getApiKey(provider: LlmProviderName): String? {
-            return when (provider) {
-                LlmProviderName.GEMINI -> settingsRepository.geminiApiKey.first()
-            }
-        }
-
-        private fun prepareLlmInput(
-            currentToolOutputs: List<ToolOutput>,
-            currentInput: String,
-        ): LlmInput {
-            return if (currentToolOutputs.isNotEmpty()) {
-                LlmInput.ToolResponse(currentToolOutputs)
-            } else {
-                LlmInput.UserMessage(currentInput)
-            }
-        }
-
         private sealed class HandleResult {
-            data class Continue(val toolOutputs: List<ToolOutput>, val interactionId: String) :
-                HandleResult()
+            object Continue : HandleResult()
 
             object Stop : HandleResult()
         }
@@ -261,9 +252,10 @@ class AgentOrchestrator
             data class PendingIntentAction(
                 val pendingIntentId: String,
                 val pendingIntent: PendingIntent,
+                val completed: List<ToolOutput>,
             ) : ExecuteToolCallsResult()
 
-            object Error : ExecuteToolCallsResult()
+            data class Error(val completed: List<ToolOutput>) : ExecuteToolCallsResult()
         }
 
         private suspend fun handleLlmResponse(
@@ -272,23 +264,20 @@ class AgentOrchestrator
             activeTools: MutableList<AppFunctionMetadata>,
             progressiveToolDisclosure: Boolean,
             capturedAttachments: MutableList<MessageAttachment>,
+            conversation: MutableList<ConversationItem>,
         ): HandleResult {
             return when (response) {
                 is LlmResponse.Success -> {
-                    updateThreadUseCase(
-                        message.threadId,
-                        UpdateThreadParams(interactionId = response.interactionId),
-                    )
+                    val turn = response.turn
+                    manageConversationUseCase.append(message.threadId, listOf(turn))
+                    conversation += turn
                     updateMessageUseCase(
                         message.messageId,
                         UpdateMessageParams(status = MessageProcessingStatus.PROCESSED),
                     )
 
-                    val toolCalls =
-                        response.parts.filter {
-                            it is LlmResponsePart.ToolCall || it is LlmResponsePart.UnknownToolCall
-                        }
-                    val textParts = response.parts.filterIsInstance<LlmResponsePart.Text>()
+                    val toolCalls = turn.toolCalls.map { it.toLlmResponsePart() }
+                    val textParts = turn.parts.filterIsInstance<AssistantPart.Text>()
 
                     val textContent = textParts.joinToString("\n") { it.text }
 
@@ -312,13 +301,12 @@ class AgentOrchestrator
                                         processingStatus = MessageProcessingStatus.PROCESSED,
                                     )
                                 }
-                                HandleResult.Continue(
-                                    toolResult.toolOutputs,
-                                    response.interactionId,
-                                )
+                                persistToolResults(message.threadId, turn, toolResult.toolOutputs, conversation)
+                                HandleResult.Continue
                             }
 
                             is ExecuteToolCallsResult.PendingIntentAction -> {
+                                persistToolResults(message.threadId, turn, toolResult.completed, conversation)
                                 savePendingIntentUseCase(
                                     toolResult.pendingIntentId,
                                     toolResult.pendingIntent,
@@ -334,6 +322,7 @@ class AgentOrchestrator
                             }
 
                             is ExecuteToolCallsResult.Error -> {
+                                persistToolResults(message.threadId, turn, toolResult.completed, conversation)
                                 HandleResult.Stop
                             }
                         }
@@ -351,17 +340,30 @@ class AgentOrchestrator
                     }
                 }
 
-                is LlmResponse.Error -> {
-                    Log.e(TAG, "LLM Error: ${response.errorMessage}")
+                is LlmResponse.Failure -> {
+                    Log.e(TAG, "LLM Error: ${response.error.message}")
                     completeMessageWithError(
                         message.messageId,
                         message.threadId,
-                        response.errorMessage,
+                        response.error.message,
                     )
                     _status.value = AgentStatus.Idle
                     HandleResult.Stop
                 }
             }
+        }
+
+        /** Saves the results of the calls that ran, so a later request doesn't claim they never produced one. */
+        private suspend fun persistToolResults(
+            threadId: String,
+            turn: ConversationItem.AssistantTurn,
+            outputs: List<ToolOutput>,
+            conversation: MutableList<ConversationItem>,
+        ) {
+            if (outputs.isEmpty()) return
+            val item = ConversationItem.ToolResults(outputs.toToolResults(turn.toolCalls))
+            manageConversationUseCase.append(threadId, listOf(item))
+            conversation += item
         }
 
         private suspend fun executeToolCalls(
@@ -386,6 +388,23 @@ class AgentOrchestrator
                                     functionId = part.name,
                                     callId = part.callId,
                                     result = unavailableFunctionResult(part.name, progressiveToolDisclosure),
+                                ),
+                            )
+                            continue
+                        }
+                        is LlmResponsePart.InvalidToolCallArguments -> {
+                            results.add(
+                                ToolOutput(
+                                    functionId = part.name,
+                                    callId = part.callId,
+                                    result =
+                                        buildJsonObject {
+                                            put(
+                                                "error",
+                                                "The arguments for '${part.name}' were rejected: ${part.reason}. " +
+                                                    "Call it again with its arguments as a JSON object.",
+                                            )
+                                        }.toString(),
                                 ),
                             )
                             continue
@@ -450,7 +469,8 @@ class AgentOrchestrator
                         message.threadId,
                         errorMessage,
                     )
-                    return ExecuteToolCallsResult.Error
+                    results.add(failedCallOutput(toolCall, errorMessage))
+                    return ExecuteToolCallsResult.Error(results.toList())
                 }
 
                 when (
@@ -491,9 +511,20 @@ class AgentOrchestrator
                     }
 
                     is ExecuteAppFunctionResult.PendingIntentAction -> {
+                        results.add(
+                            ToolOutput(
+                                functionId = toolCall.functionId,
+                                callId = toolCall.callId,
+                                result =
+                                    buildJsonObject {
+                                        put("status", "The app returned an action for the user to complete.")
+                                    }.toString(),
+                            ),
+                        )
                         return ExecuteToolCallsResult.PendingIntentAction(
                             pendingIntentId = UUID.randomUUID().toString(),
                             pendingIntent = executionResult.pendingIntent,
+                            completed = results.toList(),
                         )
                     }
 
@@ -525,7 +556,8 @@ class AgentOrchestrator
                                 message.threadId,
                                 errorMessage,
                             )
-                            return ExecuteToolCallsResult.Error
+                            results.add(failedCallOutput(toolCall, errorMessage))
+                            return ExecuteToolCallsResult.Error(results.toList())
                         }
                     }
                 }
@@ -541,6 +573,15 @@ class AgentOrchestrator
             }
             return ExecuteToolCallsResult.Success(results)
         }
+
+        private fun failedCallOutput(
+            toolCall: LlmResponsePart.ToolCall,
+            errorMessage: String,
+        ) = ToolOutput(
+            functionId = toolCall.functionId,
+            callId = toolCall.callId,
+            result = buildJsonObject { put("error", errorMessage) }.toString(),
+        )
 
         /**
          * Summarizes the tool discovery calls of one model turn into a status. Loading functions

@@ -17,6 +17,7 @@ package com.example.appfunctions.agent.ui.screens.agentdemo
 
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
+import com.example.appfunctions.agent.MainActivity
 import com.example.appfunctions.agent.data.LlmModel
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.SettingsRepository
@@ -30,7 +31,6 @@ import com.example.appfunctions.agent.domain.AgentStatus
 import com.example.appfunctions.agent.domain.LiveAgentOrchestrator
 import com.example.appfunctions.agent.domain.LiveAgentStatus
 import com.example.appfunctions.agent.domain.LiveLlmProvider
-import com.example.appfunctions.agent.domain.LlmProvider
 import com.example.appfunctions.agent.domain.LlmProviderFactory
 import com.example.appfunctions.agent.domain.appfunction.GetAppFunctionsParams
 import com.example.appfunctions.agent.domain.appfunction.GetAppFunctionsUseCase
@@ -43,6 +43,12 @@ import com.example.appfunctions.agent.domain.live.CheckVoiceServiceActiveUseCase
 import com.example.appfunctions.agent.domain.pendingintent.ConsumePendingIntentUseCase
 import com.example.appfunctions.agent.domain.pendingintent.LaunchPendingIntentUseCase
 import com.example.appfunctions.agent.domain.pendingintent.ObserveActivePendingIntentsUseCase
+import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
+import com.example.appfunctions.agent.llm.configuration.ProviderConfigurationRepository
+import com.example.appfunctions.agent.llm.core.LlmError
+import com.example.appfunctions.agent.llm.core.LlmProvider
+import com.example.appfunctions.agent.llm.core.ModelDiscoveryResult
+import com.example.appfunctions.agent.llm.core.ModelInfo
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -78,6 +84,7 @@ class AgentDemoViewModelTest {
     private lateinit var settingsRepository: SettingsRepository
     private lateinit var llmProviderFactory: LlmProviderFactory
     private lateinit var llmProvider: LlmProvider
+    private lateinit var providerConfigurations: ProviderConfigurationRepository
     private lateinit var liveLlmProvider: LiveLlmProvider
     private lateinit var savedStateHandle: SavedStateHandle
     private lateinit var observeActivePendingIntentsUseCase: ObserveActivePendingIntentsUseCase
@@ -94,7 +101,10 @@ class AgentDemoViewModelTest {
 
     private val threadsFlow = MutableStateFlow<List<ThreadEntity>>(emptyList())
     private val selectedProviderFlow = MutableStateFlow<LlmProviderName>(LlmProviderName.GEMINI)
-    private val geminiApiKeyFlow = MutableStateFlow<String?>(null)
+    private val configurationsFlow =
+        MutableStateFlow<Map<LlmProviderName, ProviderConfiguration>>(
+            mapOf(LlmProviderName.GEMINI to ProviderConfiguration.Gemini("test-api-key")),
+        )
     private val agentStatusFlow = MutableStateFlow<AgentStatus>(AgentStatus.Idle)
     private val activeLiveSessionFlow = MutableStateFlow<ActiveLiveSession?>(null)
     private val messagesFlow = MutableStateFlow<List<MessageEntity>>(emptyList())
@@ -114,6 +124,7 @@ class AgentDemoViewModelTest {
         settingsRepository = mockk()
         llmProviderFactory = mockk()
         llmProvider = mockk()
+        providerConfigurations = mockk()
         liveLlmProvider = mockk()
         savedStateHandle = SavedStateHandle()
         observeActivePendingIntentsUseCase = mockk()
@@ -129,9 +140,9 @@ class AgentDemoViewModelTest {
 
         every { manageThreadsUseCase.getThreads() } returns threadsFlow
         every { settingsRepository.selectedProvider } returns selectedProviderFlow
-        every { settingsRepository.geminiApiKey } returns geminiApiKeyFlow
-        every { llmProviderFactory.getProvider(any()) } returns llmProvider
-        coEvery { llmProvider.getAvailableModels(any()) } returns listOf(testModelFlash, testModelPro)
+        every { providerConfigurations.allConfigurations() } returns configurationsFlow
+        every { llmProviderFactory.create(any()) } returns llmProvider
+        coEvery { llmProvider.listModels() } returns modelListing(testModelFlash, testModelPro)
         every { llmProvider.defaultModelName } returns null
         every { llmProviderFactory.getLiveProvider(any()) } returns liveLlmProvider
         every { liveLlmProvider.liveModel } returns testModelLive
@@ -151,6 +162,9 @@ class AgentDemoViewModelTest {
         Dispatchers.resetMain()
     }
 
+    private fun modelListing(vararg models: LlmModel): ModelDiscoveryResult =
+        ModelDiscoveryResult.Success(models.map { ModelInfo(it.modelName) })
+
     private fun createViewModel(): AgentDemoViewModel =
         AgentDemoViewModel(
             savedStateHandle,
@@ -163,6 +177,7 @@ class AgentDemoViewModelTest {
             checkVoiceServiceActiveUseCase,
             settingsRepository,
             llmProviderFactory,
+            providerConfigurations,
             observeActivePendingIntentsUseCase,
             launchPendingIntentUseCase,
             consumePendingIntentUseCase,
@@ -326,8 +341,7 @@ class AgentDemoViewModelTest {
     fun `availableModels loads dynamically from provider`() =
         runTest {
             val dynamicModels = listOf(testModelPro)
-            coEvery { llmProvider.getAvailableModels("test-api-key") } returns dynamicModels
-            geminiApiKeyFlow.value = "test-api-key"
+            coEvery { llmProvider.listModels() } returns modelListing(*dynamicModels.toTypedArray())
             val existingThread =
                 ThreadEntity(
                     "thread-1",
@@ -349,7 +363,7 @@ class AgentDemoViewModelTest {
     fun `init emits Loaded with null currentThread when no threads and no models exist`() =
         runTest {
             threadsFlow.value = emptyList()
-            coEvery { llmProvider.getAvailableModels(any()) } returns emptyList()
+            coEvery { llmProvider.listModels() } returns modelListing()
 
             viewModel = createViewModel()
 
@@ -557,5 +571,89 @@ class AgentDemoViewModelTest {
             assertEquals(existingThread, loadedState.currentThread)
             assertEquals(testModelPro, loadedState.defaultModel)
             assertEquals(testModelPro, loadedState.newThreadModel)
+        }
+
+    private val openAiModel = LlmModel(LlmProviderName.OPENAI_COMPATIBLE, "gpt-4o")
+
+    private fun openAiProviderListing(vararg models: LlmModel): LlmProvider {
+        val provider = mockk<LlmProvider>()
+        coEvery { provider.listModels() } returns modelListing(*models)
+        every { provider.defaultModelName } returns null
+        every { llmProviderFactory.create(match { it is ProviderConfiguration.OpenAiCompatible }) } returns provider
+        return provider
+    }
+
+    @Test
+    fun `availableModels include the models of every configured provider`() =
+        runTest {
+            openAiProviderListing(openAiModel)
+            configurationsFlow.value =
+                mapOf(
+                    LlmProviderName.GEMINI to ProviderConfiguration.Gemini("key"),
+                    LlmProviderName.OPENAI_COMPATIBLE to ProviderConfiguration.OpenAiCompatible("https://api.openai.com/v1", "sk", null),
+                )
+            threadsFlow.value = listOf(ThreadEntity("thread-1", 1L, testModelFlash, null))
+
+            viewModel = createViewModel()
+
+            assertEquals(
+                listOf(testModelFlash, testModelPro, openAiModel),
+                (viewModel.uiState.value as AgentUiState.Loaded).availableModels,
+            )
+        }
+
+    @Test
+    fun `a provider that is not configured contributes no models`() =
+        runTest {
+            configurationsFlow.value = mapOf(LlmProviderName.GEMINI to ProviderConfiguration.Gemini("key"))
+            openAiProviderListing(openAiModel)
+            threadsFlow.value = listOf(ThreadEntity("thread-1", 1L, testModelFlash, null))
+
+            viewModel = createViewModel()
+
+            assertEquals(
+                listOf(testModelFlash, testModelPro),
+                (viewModel.uiState.value as AgentUiState.Loaded).availableModels,
+            )
+        }
+
+    @Test
+    fun `when only the OpenAI provider is configured its model becomes the default for new threads`() =
+        runTest {
+            openAiProviderListing(openAiModel)
+            configurationsFlow.value =
+                mapOf(LlmProviderName.OPENAI_COMPATIBLE to ProviderConfiguration.OpenAiCompatible("https://api.openai.com/v1", "sk", null))
+            threadsFlow.value = emptyList()
+            coEvery { manageThreadsUseCase.createThread(any()) } returns "new-thread"
+
+            viewModel = createViewModel()
+
+            coVerify { manageThreadsUseCase.createThread(openAiModel) }
+        }
+
+    @Test
+    fun `a failed model listing leaves that provider without models instead of failing`() =
+        runTest {
+            coEvery { llmProvider.listModels() } returns
+                ModelDiscoveryResult.Failure(LlmError.Authentication("bad key"))
+            threadsFlow.value = listOf(ThreadEntity("thread-1", 1L, testModelFlash, null))
+
+            viewModel = createViewModel()
+
+            assertEquals(emptyList<LlmModel>(), (viewModel.uiState.value as AgentUiState.Loaded).availableModels)
+        }
+
+    @Test
+    fun `a thread on a provider without live voice is not a live thread`() =
+        runTest {
+            every { llmProviderFactory.getLiveProvider(LlmProviderName.OPENAI_COMPATIBLE) } returns null
+            threadsFlow.value = listOf(ThreadEntity("thread-1", 1L, openAiModel, null))
+            savedStateHandle[MainActivity.ARG_THREAD_ID] = "thread-1"
+
+            viewModel = createViewModel()
+
+            val state = viewModel.uiState.value as AgentUiState.Loaded
+            assertEquals(false, state.isCurrentThreadLive)
+            assertEquals(openAiModel, state.currentThread?.llmModel)
         }
 }

@@ -18,18 +18,25 @@ package com.example.appfunctions.agent.data
 import androidx.appfunctions.metadata.AppFunctionComponentsMetadata
 import androidx.appfunctions.metadata.AppFunctionMetadata
 import androidx.appfunctions.metadata.AppFunctionParameterMetadata
+import androidx.appfunctions.metadata.AppFunctionParcelableTypeMetadata
 import androidx.appfunctions.metadata.AppFunctionResponseMetadata
 import androidx.appfunctions.metadata.AppFunctionStringTypeMetadata
-import com.example.appfunctions.agent.domain.LlmInput
-import com.example.appfunctions.agent.domain.LlmProvider
-import com.example.appfunctions.agent.domain.LlmResponse
-import com.example.appfunctions.agent.domain.LlmResponsePart
+import androidx.test.platform.app.InstrumentationRegistry
+import com.example.appfunctions.agent.llm.core.AssistantPart
+import com.example.appfunctions.agent.llm.core.ConversationItem
+import com.example.appfunctions.agent.llm.core.LlmProvider
+import com.example.appfunctions.agent.llm.core.LlmRequest
+import com.example.appfunctions.agent.llm.core.LlmResponse
+import com.example.appfunctions.agent.llm.core.ModelDiscoveryResult
+import com.example.appfunctions.agent.llm.core.ToolResult
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -45,358 +52,245 @@ import org.junit.Test
 abstract class LlmProviderIntegrationTestBase {
     protected lateinit var provider: LlmProvider
     protected lateinit var apiKey: String
+    private lateinit var httpClient: HttpClient
 
     /** The name of the model to use for testing. */
     protected abstract val modelName: String
 
-    /** Creates the specific [LlmProvider] instance. */
-    protected abstract fun createProvider(httpClient: HttpClient): LlmProvider
+    /** Creates the specific [LlmProvider] instance, bound to [apiKey]. */
+    protected abstract fun createProvider(
+        httpClient: HttpClient,
+        apiKey: String,
+    ): LlmProvider
 
     /** Returns the argument key used to retrieve the API key from instrumentation arguments. */
     protected abstract val apiKeyArgumentKey: String
 
     @Before
     fun setUp() {
-        val arguments = androidx.test.platform.app.InstrumentationRegistry.getArguments()
+        val arguments = InstrumentationRegistry.getArguments()
         apiKey = arguments.getString(apiKeyArgumentKey) ?: ""
         assumeTrue(
             "API key is required. Please provide it via instrumentation arguments.",
             apiKey.isNotEmpty() && apiKey != "PLACEHOLDER",
         )
 
-        val httpClient =
+        httpClient =
             HttpClient(OkHttp) {
                 install(ContentNegotiation) {
                     json(
                         Json {
                             ignoreUnknownKeys = true
-                            prettyPrint = true
                             isLenient = true
                         },
                     )
                 }
             }
-        provider = createProvider(httpClient)
+        provider = createProvider(httpClient, apiKey)
     }
 
-    @Test
-    fun generateResponse_realTest() =
-        runBlocking {
-            val response =
-                provider.generateResponse(
-                    previousInteractionId = null,
-                    input = LlmInput.UserMessage("Tell me a short joke about programming."),
-                    tools = emptyList(),
-                    apiKey = apiKey,
-                    modelName = modelName,
-                )
+    private suspend fun chat(
+        conversation: List<ConversationItem>,
+        tools: List<AppFunctionMetadata> = emptyList(),
+        provider: LlmProvider = this.provider,
+    ): LlmResponse =
+        provider.chat(
+            LlmRequest(
+                model = modelName,
+                systemInstruction = "You are a helpful assistant.",
+                conversation = conversation,
+                tools = tools,
+            ),
+        )
 
-            assertTrue(response is LlmResponse.Success)
-            val successResponse = response as LlmResponse.Success
-            val textPart = successResponse.parts.filterIsInstance<LlmResponsePart.Text>().firstOrNull()
-            println("Real Test Response: ${textPart?.text}")
-            assertNotNull(textPart)
-            assertTrue(textPart!!.text.isNotEmpty())
+    private fun LlmResponse.success(): LlmResponse.Success {
+        assertTrue("Expected Success but got $this", this is LlmResponse.Success)
+        return this as LlmResponse.Success
+    }
+
+    private fun LlmResponse.Success.text(): String? = turn.parts.filterIsInstance<AssistantPart.Text>().firstOrNull()?.text
+
+    private fun stringTool(
+        id: String,
+        packageName: String,
+        parameterName: String,
+        parameterDescription: String,
+        description: String,
+        response: AppFunctionResponseMetadata =
+            AppFunctionResponseMetadata(
+                valueType = AppFunctionStringTypeMetadata(isNullable = false),
+                description = "Returns a string",
+            ),
+    ): AppFunctionMetadata =
+        AppFunctionMetadata(
+            id = id,
+            packageName = packageName,
+            isEnabled = true,
+            schema = null,
+            parameters =
+                listOf(
+                    AppFunctionParameterMetadata(
+                        name = parameterName,
+                        isRequired = true,
+                        dataType = AppFunctionStringTypeMetadata(isNullable = false),
+                        description = parameterDescription,
+                    ),
+                ),
+            response = response,
+            components = AppFunctionComponentsMetadata(emptyMap()),
+            description = description,
+            deprecation = null,
+        )
+
+    private fun weatherTool() =
+        stringTool(
+            id = "com.example.appfunctions.agent.get_weather",
+            packageName = "com.example.appfunctions.agent",
+            parameterName = "location",
+            parameterDescription = "The location to get weather for",
+            description = "Gets the weather for a given location.",
+        )
+
+    @Test
+    fun chat_realTest() =
+        runBlocking {
+            val response = chat(listOf(ConversationItem.UserMessage("Tell me a short joke about programming."))).success()
+
+            val text = response.text()
+            println("Real Test Response: $text")
+            assertNotNull(text)
+            assertTrue(text!!.isNotEmpty())
         }
 
     @Test
-    fun generateResponse_statefulTest() =
+    fun chat_conversationIsRememberedTest() =
         runBlocking {
-            val response1 =
-                provider.generateResponse(
-                    previousInteractionId = null,
-                    input = LlmInput.UserMessage("My name is Phil."),
-                    tools = emptyList(),
-                    apiKey = apiKey,
-                    modelName = modelName,
-                )
+            val first = chat(listOf(ConversationItem.UserMessage("My name is Phil."))).success()
 
-            assertTrue("Expected Success but got $response1", response1 is LlmResponse.Success)
-            val interactionId = (response1 as LlmResponse.Success).interactionId
-            assertNotNull(interactionId)
+            val second =
+                chat(
+                    listOf(
+                        ConversationItem.UserMessage("My name is Phil."),
+                        first.turn,
+                        ConversationItem.UserMessage("What is my name?"),
+                    ),
+                ).success()
 
-            val response2 =
-                provider.generateResponse(
-                    previousInteractionId = interactionId,
-                    input = LlmInput.UserMessage("What is my name?"),
-                    tools = emptyList(),
-                    apiKey = apiKey,
-                    modelName = modelName,
-                )
-
-            assertTrue(response2 is LlmResponse.Success)
-            val textPart =
-                (response2 as LlmResponse.Success)
-                    .parts
-                    .filterIsInstance<LlmResponsePart.Text>()
-                    .firstOrNull()
-            println("Stateful Test Response 2: ${textPart?.text}")
-            assertNotNull(textPart)
-            assertTrue(textPart!!.text.contains("Phil"))
+            val text = second.text()
+            println("Conversation Test Response 2: $text")
+            assertNotNull(text)
+            assertTrue(text!!.contains("Phil"))
         }
 
     @Test
-    fun generateResponse_toolCallTest() =
+    fun chat_toolCallTest() =
         runBlocking {
-            val stringType = AppFunctionStringTypeMetadata(isNullable = false)
-            val responseMetadata =
-                AppFunctionResponseMetadata(
-                    valueType = stringType,
-                    description = "Returns a string",
-                )
-            val components = AppFunctionComponentsMetadata(emptyMap())
-            val parameter =
-                AppFunctionParameterMetadata(
-                    name = "location",
-                    isRequired = true,
-                    dataType = stringType,
-                    description = "The location to get weather for",
-                )
-
-            val realTool =
-                AppFunctionMetadata(
-                    id = "com.example.appfunctions.agent.get_weather",
-                    packageName = "com.example.appfunctions.agent",
-                    isEnabled = true,
-                    schema = null,
-                    parameters = listOf(parameter),
-                    response = responseMetadata,
-                    components = components,
-                    description = "Gets the weather for a given location.",
-                    deprecation = null,
-                )
-
             val response =
-                provider.generateResponse(
-                    previousInteractionId = null,
-                    input = LlmInput.UserMessage("Tell me the weather in Mountain View"),
-                    tools = listOf(realTool),
-                    apiKey = apiKey,
-                    modelName = modelName,
-                )
+                chat(listOf(ConversationItem.UserMessage("Tell me the weather in Mountain View")), listOf(weatherTool())).success()
 
-            assertTrue(response is LlmResponse.Success)
-            val successResponse = response as LlmResponse.Success
-            val toolCalls = successResponse.parts.filterIsInstance<LlmResponsePart.ToolCall>()
+            val toolCalls = response.turn.toolCalls
             println("Tool Calls: $toolCalls")
 
             assertTrue(toolCalls.isNotEmpty())
-            val toolCall = toolCalls[0]
-            assertEquals("com.example.appfunctions.agent", toolCall.packageName)
-            assertEquals("com.example.appfunctions.agent.get_weather", toolCall.functionId)
+            assertEquals("com.example.appfunctions.agent", toolCalls[0].packageName)
+            assertEquals("com.example.appfunctions.agent.get_weather", toolCalls[0].functionId)
         }
 
     @Test
-    fun generateResponse_toolCallWithLongNameTest() =
+    fun chat_toolCallWithLongNameTest() =
         runBlocking {
-            val stringType = AppFunctionStringTypeMetadata(isNullable = false)
-            val responseMetadata =
-                AppFunctionResponseMetadata(
-                    valueType = stringType,
-                    description = "Returns a string",
-                )
-            val components = AppFunctionComponentsMetadata(emptyMap())
-            val parameter =
-                AppFunctionParameterMetadata(
-                    name = "param1",
-                    isRequired = true,
-                    dataType = stringType,
-                    description = "A parameter",
-                )
-
             val longPackageName = "com.example.verylongpackagename.that.exceeds.sixtyfour.chars"
-            val functionId = "my_function"
-
-            val realTool =
-                AppFunctionMetadata(
-                    id = functionId,
+            val tool =
+                stringTool(
+                    id = "my_function",
                     packageName = longPackageName,
-                    isEnabled = true,
-                    schema = null,
-                    parameters = listOf(parameter),
-                    response = responseMetadata,
-                    components = components,
+                    parameterName = "param1",
+                    parameterDescription = "A parameter",
                     description = "Greets the user with a message.",
-                    deprecation = null,
                 )
 
-            val response =
-                provider.generateResponse(
-                    previousInteractionId = null,
-                    input = LlmInput.UserMessage("Greet me with 'hello'"),
-                    tools = listOf(realTool),
-                    apiKey = apiKey,
-                    modelName = modelName,
-                )
+            val response = chat(listOf(ConversationItem.UserMessage("Greet me with 'hello'")), listOf(tool)).success()
 
-            assertTrue(response is LlmResponse.Success)
-            val successResponse = response as LlmResponse.Success
-            val toolCalls = successResponse.parts.filterIsInstance<LlmResponsePart.ToolCall>()
+            val toolCalls = response.turn.toolCalls
             println("Long Tool Calls: $toolCalls")
-
             assertTrue(toolCalls.isNotEmpty())
-            val toolCall = toolCalls[0]
-            assertEquals(longPackageName, toolCall.packageName)
-            assertEquals(functionId, toolCall.functionId)
-            assertEquals("hello", toolCall.arguments["param1"])
+            assertEquals(longPackageName, toolCalls[0].packageName)
+            assertEquals("my_function", toolCalls[0].functionId)
+            assertEquals("hello", Json.parseToJsonElement(toolCalls[0].rawArguments).jsonObject["param1"]!!.jsonPrimitive.content)
         }
 
     @Test
-    fun generateResponse_toolCallWithPendingIntentResponseTest() =
+    fun chat_toolCallWithPendingIntentResponseTest() =
         runBlocking {
-            val stringType = AppFunctionStringTypeMetadata(isNullable = false)
-            val parcelableType =
-                androidx.appfunctions.metadata.AppFunctionParcelableTypeMetadata(
-                    qualifiedName = "android.app.PendingIntent",
-                    isNullable = false,
-                )
-            val responseMetadata =
-                AppFunctionResponseMetadata(
-                    valueType = parcelableType,
-                    description = "Returns a PendingIntent",
-                )
-            val components = AppFunctionComponentsMetadata(emptyMap())
-            val parameter =
-                AppFunctionParameterMetadata(
-                    name = "recipient",
-                    isRequired = true,
-                    dataType = stringType,
-                    description = "The recipient of the email",
-                )
-
-            val realTool =
-                AppFunctionMetadata(
+            val tool =
+                stringTool(
                     id = "com.example.appfunctions.agent.open_email",
                     packageName = "com.example.appfunctions.agent",
-                    isEnabled = true,
-                    schema = null,
-                    parameters = listOf(parameter),
-                    response = responseMetadata,
-                    components = components,
+                    parameterName = "recipient",
+                    parameterDescription = "The recipient of the email",
                     description = "Opens the email app with a dynamic recipient.",
-                    deprecation = null,
+                    response =
+                        AppFunctionResponseMetadata(
+                            valueType = AppFunctionParcelableTypeMetadata(qualifiedName = "android.app.PendingIntent", isNullable = false),
+                            description = "Returns a PendingIntent",
+                        ),
                 )
 
-            val response =
-                provider.generateResponse(
-                    previousInteractionId = null,
-                    input = LlmInput.UserMessage("Open email for Phil"),
-                    tools = listOf(realTool),
-                    apiKey = apiKey,
-                    modelName = modelName,
-                )
+            val response = chat(listOf(ConversationItem.UserMessage("Open email for Phil")), listOf(tool)).success()
 
-            assertTrue(response is LlmResponse.Success)
-            val successResponse = response as LlmResponse.Success
-            val toolCalls = successResponse.parts.filterIsInstance<LlmResponsePart.ToolCall>()
+            val toolCalls = response.turn.toolCalls
             assertTrue(toolCalls.isNotEmpty())
-            val toolCall = toolCalls[0]
-            assertEquals("com.example.appfunctions.agent", toolCall.packageName)
-            assertEquals("com.example.appfunctions.agent.open_email", toolCall.functionId)
-            assertEquals("Phil", toolCall.arguments["recipient"])
+            assertEquals("com.example.appfunctions.agent", toolCalls[0].packageName)
+            assertEquals("com.example.appfunctions.agent.open_email", toolCalls[0].functionId)
+            assertEquals("Phil", Json.parseToJsonElement(toolCalls[0].rawArguments).jsonObject["recipient"]!!.jsonPrimitive.content)
         }
 
     @Test
-    fun generateResponse_invalidApiKeyTest() =
+    fun chat_invalidApiKeyTest() =
         runBlocking {
-            val response =
-                provider.generateResponse(
-                    previousInteractionId = null,
-                    input = LlmInput.UserMessage("Hello"),
-                    tools = emptyList(),
-                    apiKey = "INVALID_KEY",
-                    modelName = modelName,
-                )
+            val invalid = createProvider(httpClient, "INVALID_KEY")
 
-            assertTrue(response is LlmResponse.Error)
-            val errorResponse = response as LlmResponse.Error
-            assertTrue(errorResponse.errorMessage.contains("Gemini API error"))
+            val response = chat(listOf(ConversationItem.UserMessage("Hello")), provider = invalid)
+
+            assertTrue("Expected Failure but got $response", response is LlmResponse.Failure)
+            assertTrue((response as LlmResponse.Failure).error.message.isNotBlank())
         }
 
     @Test
-    fun generateResponse_toolResponseTest() =
+    fun chat_toolResponseTest() =
         runBlocking {
-            val stringType = AppFunctionStringTypeMetadata(isNullable = false)
-            val responseMetadata =
-                AppFunctionResponseMetadata(
-                    valueType = stringType,
-                    description = "Returns a string",
-                )
-            val components = AppFunctionComponentsMetadata(emptyMap())
-            val parameter =
-                AppFunctionParameterMetadata(
-                    name = "location",
-                    isRequired = true,
-                    dataType = stringType,
-                    description = "The location to get weather for",
-                )
+            val user = ConversationItem.UserMessage("Tell me the weather in Mountain View")
+            val first = chat(listOf(user), listOf(weatherTool())).success()
+            val call = first.turn.toolCalls.first()
+            assertNotNull(call.callId)
 
-            val realTool =
-                AppFunctionMetadata(
-                    id = "com.example.appfunctions.agent.get_weather",
-                    packageName = "com.example.appfunctions.agent",
-                    isEnabled = true,
-                    schema = null,
-                    parameters = listOf(parameter),
-                    response = responseMetadata,
-                    components = components,
-                    description = "Gets the weather for a given location.",
-                    deprecation = null,
+            val results =
+                ConversationItem.ToolResults(
+                    listOf(ToolResult(call.callId, call.wireName, call.functionId!!, "It is sunny in Mountain View")),
                 )
+            val second = chat(listOf(user, first.turn, results), listOf(weatherTool())).success()
 
-            val response1 =
-                provider.generateResponse(
-                    previousInteractionId = null,
-                    input = LlmInput.UserMessage("Tell me the weather in Mountain View"),
-                    tools = listOf(realTool),
-                    apiKey = apiKey,
-                    modelName = modelName,
-                )
-
-            assertTrue(response1 is LlmResponse.Success)
-            val successResponse1 = response1 as LlmResponse.Success
-            val toolCalls = successResponse1.parts.filterIsInstance<LlmResponsePart.ToolCall>()
-            assertTrue(toolCalls.isNotEmpty())
-            val toolCall = toolCalls[0]
-            assertNotNull(toolCall.callId)
-
-            val toolOutput =
-                com.example.appfunctions.agent.domain.ToolOutput(
-                    functionId = toolCall.functionId,
-                    callId = toolCall.callId,
-                    result = "It is sunny in Mountain View",
-                )
-
-            val response2 =
-                provider.generateResponse(
-                    previousInteractionId = successResponse1.interactionId,
-                    input = LlmInput.ToolResponse(listOf(toolOutput)),
-                    tools = listOf(realTool),
-                    apiKey = apiKey,
-                    modelName = modelName,
-                )
-
-            assertTrue(response2 is LlmResponse.Success)
-            val successResponse2 = response2 as LlmResponse.Success
-            val textPart = successResponse2.parts.filterIsInstance<LlmResponsePart.Text>().firstOrNull()
-            println("Tool Response Test Response: ${textPart?.text}")
-            assertNotNull(textPart)
-            assertTrue(textPart!!.text.contains("sunny"))
+            val text = second.text()
+            println("Tool Response Test Response: $text")
+            assertNotNull(text)
+            assertTrue(text!!.contains("sunny"))
         }
 
     @Test
-    fun getAvailableModels_realTest() =
+    fun listModels_realTest() =
         runBlocking {
-            val models = provider.getAvailableModels(apiKey)
-            println("Available Models: $models")
-            assertTrue(models.isNotEmpty())
-            assertTrue(models.any { it.modelName == modelName })
+            val result = provider.listModels()
+
+            println("Available Models: $result")
+            assertTrue(result is ModelDiscoveryResult.Success)
+            assertTrue((result as ModelDiscoveryResult.Success).models.any { it.id == modelName })
         }
 
     @Test
-    fun getAvailableModels_invalidApiKeyTest() =
+    fun listModels_invalidApiKeyTest() =
         runBlocking {
-            val models = provider.getAvailableModels("INVALID_KEY")
-            assertTrue(models.isEmpty())
+            val result = createProvider(httpClient, "INVALID_KEY").listModels()
+
+            assertTrue("Expected Failure but got $result", result is ModelDiscoveryResult.Failure)
         }
 }

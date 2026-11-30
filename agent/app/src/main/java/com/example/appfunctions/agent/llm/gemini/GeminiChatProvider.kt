@@ -1,0 +1,217 @@
+/*
+ * Copyright 2026 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.example.appfunctions.agent.llm.gemini
+
+import android.util.Log
+import androidx.appfunctions.metadata.AppFunctionMetadata
+import com.example.appfunctions.agent.data.GeminiProviderImpl
+import com.example.appfunctions.agent.data.LlmProviderName
+import com.example.appfunctions.agent.data.ServiceTier
+import com.example.appfunctions.agent.domain.LlmInput
+import com.example.appfunctions.agent.domain.LlmResponsePart
+import com.example.appfunctions.agent.domain.ToolOutput
+import com.example.appfunctions.agent.llm.core.AssistantPart
+import com.example.appfunctions.agent.llm.core.ConnectionTestResult
+import com.example.appfunctions.agent.llm.core.ConversationItem
+import com.example.appfunctions.agent.llm.core.FinishReason
+import com.example.appfunctions.agent.llm.core.GenerationParameter
+import com.example.appfunctions.agent.llm.core.LlmError
+import com.example.appfunctions.agent.llm.core.LlmProvider
+import com.example.appfunctions.agent.llm.core.LlmRequest
+import com.example.appfunctions.agent.llm.core.LlmResponse
+import com.example.appfunctions.agent.llm.core.ModelDiscoveryResult
+import com.example.appfunctions.agent.llm.core.ProviderCapabilities
+import com.example.appfunctions.agent.llm.core.ProviderOrigin
+import com.example.appfunctions.agent.llm.core.SUPPORTED
+import com.example.appfunctions.agent.llm.core.Support
+import com.example.appfunctions.agent.llm.mapping.restrictTo
+import com.example.appfunctions.agent.llm.mapping.toJsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
+import kotlin.time.TimeSource
+import com.example.appfunctions.agent.domain.LlmResponse as GeminiResponse
+
+/** Key of the Gemini interaction ID inside [ProviderOrigin.raw]. */
+const val GEMINI_INTERACTION_ID_KEY = "interaction_id"
+
+/**
+ * The Gemini Interactions API behind the provider-neutral contract. The server keeps the
+ * conversation, so a request carries the last Gemini interaction ID and only the newest item.
+ */
+class GeminiChatProvider(
+    private val apiKey: String,
+    private val engine: GeminiProviderImpl,
+) : LlmProvider {
+    override val providerType: LlmProviderName = LlmProviderName.GEMINI
+
+    override val defaultModelName: String = engine.defaultModelName
+
+    override fun capabilitiesFor(model: String): ProviderCapabilities =
+        ProviderCapabilities(
+            toolCalling = SUPPORTED,
+            multipleToolCalls = SUPPORTED,
+            parallelToolCalls = SUPPORTED,
+            streaming = Support.Unsupported("Streaming is not implemented for the Gemini Interactions API"),
+            reasoningEffort = Support.Unsupported("Not sent to the Gemini Interactions API"),
+            modelDiscovery = SUPPORTED,
+            outputLimit = Support.Unsupported("Not sent to the Gemini Interactions API"),
+            imagesInToolResults =
+                if (GeminiProviderImpl.PRE_GEMINI_3_MODEL_NAME.containsMatchIn(model)) {
+                    Support.Unsupported("Gemini 1 and 2 models don't accept images in function results")
+                } else {
+                    Support.Supported(GeminiProviderImpl.SUPPORTED_IMAGE_MIME_TYPES)
+                },
+            generationParameters = setOf(GenerationParameter.SERVICE_TIER),
+        )
+
+    override suspend fun chat(request: LlmRequest): LlmResponse {
+        val restricted = request.options.restrictTo(capabilitiesFor(request.model))
+        restricted.dropped.forEach { Log.w(TAG, "Not sending ${it.parameter}: ${it.reason}") }
+
+        val input =
+            buildInput(request.conversation)
+                ?: return LlmResponse.Failure(LlmError.InvalidRequest("The conversation has no new input to send"))
+
+        val response =
+            engine.generateResponse(
+                previousInteractionId = input.previousInteractionId,
+                input = input.input,
+                tools = request.tools,
+                apiKey = apiKey,
+                modelName = request.model,
+                serviceTier = restricted.options.serviceTier ?: ServiceTier.STANDARD,
+                systemInstruction = request.systemInstruction,
+            )
+        return when (response) {
+            is GeminiResponse.Error ->
+                LlmResponse.Failure(response.error ?: LlmError.MalformedResponse(response.errorMessage))
+            is GeminiResponse.Success -> response.toNeutral(request.model, request.tools, restricted.dropped)
+        }
+    }
+
+    override suspend fun testConnection(): ConnectionTestResult {
+        val start = TimeSource.Monotonic.markNow()
+        return when (val result = engine.discoverModels(apiKey)) {
+            is ModelDiscoveryResult.Failure -> ConnectionTestResult.Failure(result.error)
+            else -> ConnectionTestResult.Success(start.elapsedNow().inWholeMilliseconds)
+        }
+    }
+
+    override suspend fun listModels(): ModelDiscoveryResult = engine.discoverModels(apiKey)
+
+    private class GeminiInput(
+        val previousInteractionId: String?,
+        val input: LlmInput,
+    )
+
+    /**
+     * The anchor is the newest assistant turn, and only when Gemini produced it: a later turn from
+     * another provider isn't in the server's state, so then the whole history is sent as text.
+     */
+    private fun buildInput(conversation: List<ConversationItem>): GeminiInput? {
+        val last = conversation.lastOrNull() ?: return null
+        val earlier = conversation.dropLast(1)
+        val anchorId =
+            (earlier.lastOrNull { it is ConversationItem.AssistantTurn } as? ConversationItem.AssistantTurn)
+                ?.origin
+                ?.takeIf { it.providerType == LlmProviderName.GEMINI }
+                ?.raw
+                ?.get(GEMINI_INTERACTION_ID_KEY)
+                ?.let { it as? JsonPrimitive }
+                ?.contentOrNull
+        return when {
+            last is ConversationItem.UserMessage && anchorId != null ->
+                GeminiInput(anchorId, LlmInput.UserMessage(last.text))
+            last is ConversationItem.ToolResults && anchorId != null ->
+                GeminiInput(
+                    anchorId,
+                    LlmInput.ToolResponse(
+                        last.results.map { ToolOutput(it.functionId, it.callId, it.result, it.images) },
+                    ),
+                )
+            last is ConversationItem.AssistantTurn -> null
+            else -> GeminiInput(null, LlmInput.UserMessage(renderAsText(earlier, last)))
+        }
+    }
+
+    private fun renderAsText(
+        earlier: List<ConversationItem>,
+        last: ConversationItem,
+    ): String {
+        val history = earlier.mapNotNull { it.toTranscriptLine() }
+        val newest = last.toTranscriptLine().orEmpty()
+        if (history.isEmpty()) return (last as? ConversationItem.UserMessage)?.text ?: newest
+        val lastText = (last as? ConversationItem.UserMessage)?.text ?: newest
+        return "Conversation so far:\n${history.joinToString("\n")}\n\nNew message:\n$lastText"
+    }
+
+    private fun ConversationItem.toTranscriptLine(): String? =
+        when (this) {
+            is ConversationItem.UserMessage -> "User: $text"
+            is ConversationItem.AssistantTurn -> {
+                val text = parts.filterIsInstance<AssistantPart.Text>().joinToString(" ") { it.text }
+                val calls = toolCalls.joinToString { it.wireName }
+                listOfNotNull(
+                    text.takeIf { it.isNotBlank() }?.let { "Assistant: $it" },
+                    calls.takeIf { it.isNotBlank() }?.let { "Assistant called: $it" },
+                ).joinToString("\n").ifEmpty { null }
+            }
+            is ConversationItem.ToolResults -> results.joinToString("\n") { "Tool ${it.wireName} returned: ${it.result}" }
+        }
+
+    private fun GeminiResponse.Success.toNeutral(
+        model: String,
+        tools: List<AppFunctionMetadata>,
+        dropped: List<com.example.appfunctions.agent.llm.core.DroppedParameter>,
+    ): LlmResponse.Success {
+        val neutralParts =
+            parts.mapNotNull { part ->
+                when (part) {
+                    is LlmResponsePart.Text -> AssistantPart.Text(part.text)
+                    is LlmResponsePart.Thought -> AssistantPart.Reasoning(part.thought)
+                    is LlmResponsePart.ToolCall ->
+                        AssistantPart.ToolCall(
+                            callId = part.callId,
+                            wireName = engine.wireNameFor(part.functionId, tools),
+                            rawArguments = part.arguments.toJsonElement().toString(),
+                            packageName = part.packageName,
+                            functionId = part.functionId,
+                        )
+                    is LlmResponsePart.UnknownToolCall ->
+                        AssistantPart.ToolCall(callId = part.callId, wireName = part.name, rawArguments = "{}")
+                    is LlmResponsePart.InvalidToolCallArguments -> null
+                }
+            }
+        return LlmResponse.Success(
+            turn =
+                ConversationItem.AssistantTurn(
+                    parts = neutralParts,
+                    origin = ProviderOrigin(LlmProviderName.GEMINI, model, interactionOrigin(interactionId)),
+                ),
+            finishReason = if (neutralParts.any { it is AssistantPart.ToolCall }) FinishReason.TOOL_CALLS else FinishReason.STOP,
+            warnings = dropped,
+        )
+    }
+
+    private fun interactionOrigin(interactionId: String): JsonObject = buildJsonObject { put(GEMINI_INTERACTION_ID_KEY, interactionId) }
+
+    private companion object {
+        const val TAG = "GeminiChatProvider"
+    }
+}

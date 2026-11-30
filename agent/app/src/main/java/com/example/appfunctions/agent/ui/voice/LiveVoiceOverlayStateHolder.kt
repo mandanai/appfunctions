@@ -25,6 +25,7 @@ import com.example.appfunctions.agent.domain.appfunction.AppInfo
 import com.example.appfunctions.agent.domain.appfunction.GetInstalledAppsUseCase
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.live.CheckAudioPermissionUseCase
+import com.example.appfunctions.agent.domain.liveProviderFor
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -268,7 +269,10 @@ class LiveVoiceOverlayStateHolder
 
         private suspend fun createLiveThreadId(): String {
             val selectedProvider = settingsRepository.selectedProvider.first()
-            val liveModel = llmProviderFactory.getLiveProvider(selectedProvider).liveModel
+            val liveModel =
+                checkNotNull(llmProviderFactory.liveProviderFor(selectedProvider)) {
+                    "No provider supports live voice"
+                }.liveModel
             return manageThreadsUseCase.createThread(liveModel)
         }
 

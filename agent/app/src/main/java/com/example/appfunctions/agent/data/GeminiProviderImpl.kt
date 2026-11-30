@@ -17,8 +17,8 @@ package com.example.appfunctions.agent.data
 
 import android.util.Log
 import androidx.appfunctions.metadata.AppFunctionMetadata
+import com.example.appfunctions.agent.domain.AgentSystemInstruction
 import com.example.appfunctions.agent.domain.LlmInput
-import com.example.appfunctions.agent.domain.LlmProvider
 import com.example.appfunctions.agent.domain.LlmResponse
 import com.example.appfunctions.agent.domain.LlmResponsePart
 import com.example.appfunctions.agent.domain.ToolOutput
@@ -26,6 +26,10 @@ import com.example.appfunctions.agent.domain.appfunction.findToolByName
 import com.example.appfunctions.agent.domain.appfunction.resolveToolName
 import com.example.appfunctions.agent.domain.appfunction.selectDistinctTools
 import com.example.appfunctions.agent.domain.toArgumentsMap
+import com.example.appfunctions.agent.llm.core.LlmError
+import com.example.appfunctions.agent.llm.core.ModelDiscoveryResult
+import com.example.appfunctions.agent.llm.core.ModelInfo
+import com.example.appfunctions.agent.llm.mapping.llmErrorForStatus
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.header
@@ -34,7 +38,9 @@ import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -47,7 +53,6 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import java.time.LocalDate
 import java.util.Base64
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -58,12 +63,13 @@ class GeminiProviderImpl
     constructor(
         private val httpClient: HttpClient,
         private val toolConverter: GeminiToolConverter,
-    ) : LlmProvider {
-        override val defaultModelName: String = DEFAULT_MODEL_NAME
+    ) {
+        val defaultModelName: String = DEFAULT_MODEL_NAME
 
-        override suspend fun getAvailableModels(apiKey: String?): List<LlmModel> {
+        /** Lists the Gemini models that can run the agent's chat with function calling, in API order. */
+        suspend fun discoverModels(apiKey: String?): ModelDiscoveryResult {
             if (apiKey.isNullOrBlank()) {
-                return emptyList()
+                return ModelDiscoveryResult.Failure(LlmError.NotConfigured("Gemini API key is missing"))
             }
 
             val response: HttpResponse =
@@ -71,9 +77,11 @@ class GeminiProviderImpl
                     httpClient.get(GEMINI_MODELS_URL) {
                         header(HEADER_API_KEY, apiKey)
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Log.w(TAG, "Failed to fetch Gemini models: ${e.message}")
-                    return emptyList()
+                    return ModelDiscoveryResult.Failure(LlmError.Network("Network error: ${e.message}", e))
                 }
 
             val responseBodyText = response.bodyAsText()
@@ -82,43 +90,54 @@ class GeminiProviderImpl
                     TAG,
                     "Gemini models API error: ${response.status} - $responseBodyText",
                 )
-                return emptyList()
+                return ModelDiscoveryResult.Failure(
+                    llmErrorForStatus(
+                        response.status.value,
+                        "Gemini API error: ${response.status} - $responseBodyText",
+                        response.headers[HttpHeaders.RetryAfter],
+                    ),
+                )
             }
 
             return try {
                 val jsonResponse = Json.parseToJsonElement(responseBodyText).jsonObject
-                val modelsArray = jsonResponse[KEY_MODELS]?.jsonArray ?: return emptyList()
+                val modelsArray =
+                    jsonResponse[KEY_MODELS]?.jsonArray ?: return ModelDiscoveryResult.Success(emptyList())
 
-                modelsArray
-                    .mapNotNull { element ->
-                        val modelObj = element.jsonObject
-                        val rawName =
-                            modelObj[KEY_NAME]?.jsonPrimitive?.contentOrNull
-                                ?: return@mapNotNull null
-                        val modelId = rawName.removePrefix(MODEL_NAME_PREFIX)
-                        val supportedMethods =
-                            modelObj[KEY_SUPPORTED_GENERATION_METHODS]
-                                ?.jsonArray
-                                ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                ModelDiscoveryResult.Success(
+                    modelsArray
+                        .mapNotNull { element ->
+                            val modelObj = element.jsonObject
+                            val rawName =
+                                modelObj[KEY_NAME]?.jsonPrimitive?.contentOrNull
+                                    ?: return@mapNotNull null
+                            val modelId = rawName.removePrefix(MODEL_NAME_PREFIX)
+                            val supportedMethods =
+                                modelObj[KEY_SUPPORTED_GENERATION_METHODS]
+                                    ?.jsonArray
+                                    ?.mapNotNull { it.jsonPrimitive.contentOrNull }
 
-                        // Require "generateContent" to filter out non-generative models (e.g. embeddings).
-                        val supportsGenerateContent =
-                            supportedMethods == null ||
-                                VALUE_GENERATE_CONTENT in supportedMethods
+                            // Require "generateContent" to filter out non-generative models (e.g. embeddings).
+                            val supportsGenerateContent =
+                                supportedMethods == null ||
+                                    VALUE_GENERATE_CONTENT in supportedMethods
 
-                        if (modelId.startsWith(GEMINI_MODEL_PREFIX) &&
-                            supportsGenerateContent &&
-                            !isSpecializedModel(modelId)
-                        ) {
-                            LlmModel(LlmProviderName.GEMINI, modelId)
-                        } else {
-                            null
+                            if (modelId.startsWith(GEMINI_MODEL_PREFIX) &&
+                                supportsGenerateContent &&
+                                !isSpecializedModel(modelId)
+                            ) {
+                                ModelInfo(modelId)
+                            } else {
+                                null
+                            }
                         }
-                    }
-                    .distinct()
+                        .distinct(),
+                )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to parse Gemini models response", e)
-                emptyList()
+                ModelDiscoveryResult.Failure(LlmError.MalformedResponse("Failed to parse Gemini models response"))
             }
         }
 
@@ -129,13 +148,14 @@ class GeminiProviderImpl
         private fun isSpecializedModel(modelId: String): Boolean =
             SPECIALIZED_MODEL_NAME_PARTS.any { part -> "-$modelId-".contains("-$part-") }
 
-        override suspend fun generateResponse(
+        suspend fun generateResponse(
             previousInteractionId: String?,
             input: LlmInput,
             tools: List<AppFunctionMetadata>,
             apiKey: String,
             modelName: String,
-            serviceTier: ServiceTier,
+            serviceTier: ServiceTier = ServiceTier.STANDARD,
+            systemInstruction: String = AgentSystemInstruction.build(),
         ): LlmResponse {
             val convertedTools =
                 toolConverter
@@ -161,7 +181,7 @@ class GeminiProviderImpl
                         put(KEY_SERVICE_TIER, JsonPrimitive(tierValue))
                     }
 
-                    put(KEY_SYSTEM_INSTRUCTION, JsonPrimitive(getSystemInstruction()))
+                    put(KEY_SYSTEM_INSTRUCTION, JsonPrimitive(systemInstruction))
 
                     when (input) {
                         is LlmInput.ToolResponse -> {
@@ -209,15 +229,21 @@ class GeminiProviderImpl
                         header(HEADER_API_REVISION, VALUE_API_REVISION)
                         setBody(requestBody)
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
-                    return LlmResponse.Error("Network error: ${e.message}")
+                    return LlmResponse.Error("Network error: ${e.message}", LlmError.Network("Network error: ${e.message}", e))
                 }
 
             val responseBodyText = response.bodyAsText()
             Log.d(TAG, "Gemini Response Body: $responseBodyText")
 
             if (response.status.value !in 200..299) {
-                return LlmResponse.Error("Gemini API error: ${response.status} - $responseBodyText")
+                val message = "Gemini API error: ${response.status} - $responseBodyText"
+                return LlmResponse.Error(
+                    message,
+                    llmErrorForStatus(response.status.value, message, response.headers[HttpHeaders.RetryAfter]),
+                )
             }
 
             val jsonResponse = Json.parseToJsonElement(responseBodyText).jsonObject
@@ -309,6 +335,12 @@ class GeminiProviderImpl
             )
         }
 
+        /** The name the model sees for [functionId] among [tools]. */
+        fun wireNameFor(
+            functionId: String,
+            tools: List<AppFunctionMetadata>,
+        ): String = toolConverter.resolveToolName(functionId, tools)
+
         /**
          * Builds the result of a `function_result`: the result text, followed by the images the
          * function returned. An image the model doesn't take in function results is replaced by a
@@ -373,16 +405,6 @@ class GeminiProviderImpl
                 else -> this
             }
 
-        private fun getSystemInstruction(): String {
-            val currentDate = LocalDate.now().toString()
-            return """
-                You are an AI assistant running on Android. Today's date is $currentDate.
-                Always reply to the user using concise, friendly, natural human language. Never respond to the user with raw JSON or structured code blocks unless explicitly asked to write code.
-                When a user asks you to generate an image, call the generateImage tool. After generateImage completes, confirm to the user in a natural sentence (for example: "I have generated that image for you.").
-                When a user asks you to generate an image and use it in an app (for example, setting a chat wallpaper or attaching an image to a note), first call generateImage, then call the target app function passing the returned imageUri.
-                """.trimIndent()
-        }
-
         companion object {
             private const val GEMINI_INTERACTIONS_URL =
                 "https://generativelanguage.googleapis.com/v1beta/interactions"
@@ -437,9 +459,9 @@ class GeminiProviderImpl
             private const val KEY_DATA = "data"
 
             /** Image formats Gemini accepts in function results. */
-            private val SUPPORTED_IMAGE_MIME_TYPES = setOf("image/png", "image/jpeg", "image/webp")
+            internal val SUPPORTED_IMAGE_MIME_TYPES = setOf("image/png", "image/jpeg", "image/webp")
 
             /** Names of Gemini 1 and 2 models, which don't accept images in function results. */
-            private val PRE_GEMINI_3_MODEL_NAME = Regex("^gemini-[12][.-]")
+            internal val PRE_GEMINI_3_MODEL_NAME = Regex("^gemini-[12][.-]")
         }
     }

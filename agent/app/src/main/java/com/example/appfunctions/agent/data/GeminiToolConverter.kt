@@ -46,11 +46,11 @@ class GeminiToolConverter
         }
 
         override fun getToolName(tool: AppFunctionMetadata): String {
-            return getGeminiFunctionName(tool)
+            return getFunctionName(tool)
         }
 
         private fun convertToolToGeminiSchema(tool: AppFunctionMetadata): JsonObject {
-            val combinedName = getGeminiFunctionName(tool)
+            val combinedName = getFunctionName(tool)
             return buildJsonObject {
                 put(KEY_NAME, JsonPrimitive(combinedName))
                 put(KEY_DESCRIPTION, JsonPrimitive(tool.description))
@@ -101,33 +101,38 @@ class GeminiToolConverter
         }
 
         /**
-         * Returns the Gemini function name for [tool]: at most [MAX_NAME_LENGTH] characters that
+         * Returns the function name for [tool]: at most [maxLength] characters that
          * depend only on the function ID, so the name doesn't change with the other declared tools.
          *
          * App function IDs have the form `<service>#<function>`. All functions of a service share
          * one prefix, so that the model doesn't mix up their names: the trailing parts of the
-         * service name that fit in [MAX_SERVICE_PREFIX_LENGTH] characters, or its class name if
+         * service name that leave [RESERVED_FUNCTION_NAME_LENGTH] characters for the function name, or its class name if
          * that is longer. A function name too long to fit after the prefix is cut and followed by a
-         * hash of the ID. The class name is cut to its first [NAME_LENGTH_BEFORE_HASH] characters,
+         * hash of the ID. The class name is cut to its first characters that leave room for the separator and the hash,
          * so that it also fits before the hash. Other IDs keep as many trailing parts as fit.
          */
-        private fun getGeminiFunctionName(tool: AppFunctionMetadata): String {
+        fun getFunctionName(
+            tool: AppFunctionMetadata,
+            maxLength: Int = MAX_NAME_LENGTH,
+        ): String {
             val serviceName = tool.id.substringBeforeLast(FUNCTION_ID_SEPARATOR, missingDelimiterValue = "")
             if (serviceName.isEmpty()) {
                 val baseName = tool.id.toValidName()
-                return keepTrailingParts(baseName, MAX_NAME_LENGTH).ifEmpty { baseName.takeLast(MAX_NAME_LENGTH) }
+                return keepTrailingParts(baseName, maxLength).ifEmpty { baseName.takeLast(maxLength) }
             }
             val validServiceName = serviceName.toValidName()
             val prefix =
-                keepTrailingParts(validServiceName, MAX_SERVICE_PREFIX_LENGTH)
-                    .ifEmpty { validServiceName.substringAfterLast(TOOL_ID_SEPARATOR).take(NAME_LENGTH_BEFORE_HASH) }
+                keepTrailingParts(validServiceName, maxLength - TOOL_ID_SEPARATOR.length - RESERVED_FUNCTION_NAME_LENGTH)
+                    .ifEmpty {
+                        validServiceName.substringAfterLast(TOOL_ID_SEPARATOR).take(nameLengthBeforeHash(maxLength))
+                    }
             val functionName = tool.id.substringAfterLast(FUNCTION_ID_SEPARATOR).toValidName()
             val name = prefix + TOOL_ID_SEPARATOR + functionName
-            if (name.length <= MAX_NAME_LENGTH) {
+            if (name.length <= maxLength) {
                 return name
             }
             val hash = tool.id.hashCode().toUInt().toString(radix = 16).padStart(HASH_LENGTH, '0')
-            return name.take(NAME_LENGTH_BEFORE_HASH) + TOOL_ID_SEPARATOR + hash
+            return name.take(nameLengthBeforeHash(maxLength)) + TOOL_ID_SEPARATOR + hash
         }
 
         private fun String.toValidName(): String = replace(INVALID_NAME_CHARS, TOOL_ID_SEPARATOR)
@@ -332,9 +337,8 @@ class GeminiToolConverter
             // Service names of up to 96 characters are kept whole, leaving at least 31 characters for
             // the function name unless the class name alone is longer.
             private const val RESERVED_FUNCTION_NAME_LENGTH = 31
-            private const val MAX_SERVICE_PREFIX_LENGTH =
-                MAX_NAME_LENGTH - TOOL_ID_SEPARATOR.length - RESERVED_FUNCTION_NAME_LENGTH
             private const val HASH_LENGTH = 8
-            private const val NAME_LENGTH_BEFORE_HASH = MAX_NAME_LENGTH - TOOL_ID_SEPARATOR.length - HASH_LENGTH
+
+            private fun nameLengthBeforeHash(maxLength: Int): Int = maxLength - TOOL_ID_SEPARATOR.length - HASH_LENGTH
         }
     }

@@ -15,6 +15,8 @@
  */
 package com.example.appfunctions.agent.domain
 
+import com.example.appfunctions.agent.llm.core.LlmError
+
 /** Sealed class representing the response from an LLM. */
 sealed class LlmResponse {
     /**
@@ -31,6 +33,7 @@ sealed class LlmResponse {
     /** Represents an error response (API error, network failure, etc.). */
     data class Error(
         val errorMessage: String,
+        val error: LlmError? = null,
     ) : LlmResponse()
 }
 
@@ -57,5 +60,12 @@ sealed class LlmResponsePart {
     data class UnknownToolCall(
         val name: String,
         val callId: String,
+    ) : LlmResponsePart()
+
+    /** The model called a declared function with arguments that are not a JSON object. */
+    data class InvalidToolCallArguments(
+        val name: String,
+        val callId: String,
+        val reason: String,
     ) : LlmResponsePart()
 }

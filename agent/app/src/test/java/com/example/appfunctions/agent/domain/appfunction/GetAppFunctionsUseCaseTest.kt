@@ -50,7 +50,8 @@ class GetAppFunctionsUseCaseTest {
     fun setUp() {
         every { appFunctionManager.observeAppFunctions() } returns emptyFlow()
         every { settingsRepository.disconnectedApps } returns disconnectedAppsFlow
-        every { agentInternalTools.getInternalToolsMetadata() } returns emptyList()
+        every { agentInternalTools.getInternalToolsMetadata(any()) } returns emptyList()
+        coEvery { agentInternalTools.isImageGenerationAvailable() } returns true
         coEvery { getAppFunctionStatesUseCase(any()) } answers {
             firstArg<List<AppFunctionName>>().map { name ->
                 createState(name, isEnabled = true)
@@ -81,7 +82,7 @@ class GetAppFunctionsUseCaseTest {
             disconnectedAppsFlow.value = setOf("com.example.chat")
             coEvery { appFunctionManager.searchAppFunctions(any()) } returns
                 listOf(enabledTool, disabledTool, disconnectedTool)
-            every { agentInternalTools.getInternalToolsMetadata() } returns
+            every { agentInternalTools.getInternalToolsMetadata(any()) } returns
                 listOf(internalTool to createState(internalTool.name, isEnabled = true))
 
             val result = useCase().first()
@@ -90,6 +91,27 @@ class GetAppFunctionsUseCaseTest {
             assertEquals(listOf(disconnectedTool), result[chatPkg])
             assertEquals(listOf(internalTool), result[internalPkg])
             coVerify(exactly = 0) { getAppFunctionStatesUseCase(any()) }
+        }
+
+    @Test
+    fun `image generation is left out of the internal tools while no Gemini key is configured`() =
+        runTest {
+            coEvery { appFunctionManager.searchAppFunctions(any()) } returns emptyList()
+            coEvery { agentInternalTools.isImageGenerationAvailable() } returns false
+
+            useCase().first()
+
+            coVerify { agentInternalTools.getInternalToolsMetadata(false) }
+        }
+
+    @Test
+    fun `image generation is offered while a Gemini key is configured`() =
+        runTest {
+            coEvery { appFunctionManager.searchAppFunctions(any()) } returns emptyList()
+
+            useCase().first()
+
+            coVerify { agentInternalTools.getInternalToolsMetadata(true) }
         }
 
     @Test
@@ -102,7 +124,7 @@ class GetAppFunctionsUseCaseTest {
             val discoveryTool = createTool(internalPkg, AgentInternalTools.EXPAND_TOOL_DESCRIPTION)
 
             coEvery { appFunctionManager.searchAppFunctions(any()) } returns listOf(notesTool)
-            every { agentInternalTools.getInternalToolsMetadata() } returns
+            every { agentInternalTools.getInternalToolsMetadata(any()) } returns
                 listOf(internalTool to createState(internalTool.name, isEnabled = true))
             coEvery {
                 agentInternalTools.buildToolDiscoveryTools(mapOf(notesPkg to listOf(notesTool)))
@@ -136,7 +158,7 @@ class GetAppFunctionsUseCaseTest {
             val internalTool = createTool(internalPkg, "generateImage")
 
             coEvery { appFunctionManager.searchAppFunctions(any()) } returns listOf(notesTool)
-            every { agentInternalTools.getInternalToolsMetadata() } returns
+            every { agentInternalTools.getInternalToolsMetadata(any()) } returns
                 listOf(internalTool to createState(internalTool.name, isEnabled = true))
 
             val result =
@@ -160,7 +182,7 @@ class GetAppFunctionsUseCaseTest {
             disconnectedAppsFlow.value = setOf("com.example.chat")
             coEvery { appFunctionManager.searchAppFunctions(any()) } returns
                 listOf(enabledTool, disabledTool, disconnectedTool)
-            every { agentInternalTools.getInternalToolsMetadata() } returns
+            every { agentInternalTools.getInternalToolsMetadata(any()) } returns
                 listOf(internalTool to createState(internalTool.name, isEnabled = true))
             coEvery { getAppFunctionStatesUseCase(any()) } answers {
                 firstArg<List<AppFunctionName>>().map { name ->
@@ -210,7 +232,7 @@ class GetAppFunctionsUseCaseTest {
                     match { it.packageNames == setOf("com.example.calendar") },
                 )
             } returns listOf(calendarTool)
-            every { agentInternalTools.getInternalToolsMetadata() } returns
+            every { agentInternalTools.getInternalToolsMetadata(any()) } returns
                 listOf(internalTool to createState(internalTool.name, isEnabled = true))
 
             val result =
@@ -231,7 +253,7 @@ class GetAppFunctionsUseCaseTest {
         runTest {
             val internalPkg = createPackage(AgentInternalTools.INTERNAL_TOOL_PACKAGE)
             val internalTool = createTool(internalPkg, "getCurrentLocation")
-            every { agentInternalTools.getInternalToolsMetadata() } returns
+            every { agentInternalTools.getInternalToolsMetadata(any()) } returns
                 listOf(internalTool to createState(internalTool.name, isEnabled = true))
 
             val nullManagerUseCase =

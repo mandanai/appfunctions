@@ -15,6 +15,7 @@
  */
 package com.example.appfunctions.agent.data
 
+import com.example.appfunctions.agent.llm.configuration.OpenAiSettings
 import kotlinx.coroutines.flow.Flow
 
 /** Repository to manage user settings like API keys and provider selection. */
@@ -22,11 +23,11 @@ interface SettingsRepository {
     /** Flow of the Gemini API key. */
     val geminiApiKey: Flow<String?>
 
-    /** Returns the API key flow configured for [provider]. */
-    fun getApiKey(provider: LlmProviderName): Flow<String?> =
-        when (provider) {
-            LlmProviderName.GEMINI -> geminiApiKey
-        }
+    /** Flow of the OpenAI-compatible server settings as entered, before validation. */
+    val openAiSettings: Flow<OpenAiSettings>
+
+    /** Sets the OpenAI-compatible server settings. */
+    suspend fun setOpenAiSettings(settings: OpenAiSettings)
 
     /** Flow of the selected LLM provider. */
     val selectedProvider: Flow<LlmProviderName>

@@ -23,8 +23,15 @@ import com.example.appfunctions.agent.data.GeminiLiveVoice
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.ServiceTier
 import com.example.appfunctions.agent.data.SettingsRepository
+import com.example.appfunctions.agent.domain.LlmProviderFactory
+import com.example.appfunctions.agent.llm.configuration.OpenAiSettings
+import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
+import com.example.appfunctions.agent.llm.core.ConnectionTestResult
+import com.example.appfunctions.agent.security.BaseUrlValidator
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -40,8 +47,16 @@ class SettingsViewModel
     @Inject
     constructor(
         private val settingsRepository: SettingsRepository,
+        private val llmProviderFactory: LlmProviderFactory,
     ) : ViewModel() {
         val geminiApiKeyState = TextFieldState()
+        val openAiBaseUrlState = TextFieldState(OpenAiSettings.DEFAULT_BASE_URL)
+        val openAiApiKeyState = TextFieldState()
+        val openAiDefaultModelState = TextFieldState()
+
+        private val openAiConnectionTest = MutableStateFlow<ConnectionTestUiState>(ConnectionTestUiState.Idle)
+        private var connectionTestJob: Job? = null
+        private var openAiSettingsLoaded = false
 
         val uiState: StateFlow<SettingsUiState> =
             combine(
@@ -49,12 +64,14 @@ class SettingsViewModel
                 settingsRepository.serviceTier,
                 settingsRepository.progressiveToolDisclosure,
                 settingsRepository.geminiLiveVoice,
-            ) { provider, serviceTier, progressiveToolDisclosure, geminiLiveVoice ->
+                openAiConnectionTest,
+            ) { provider, serviceTier, progressiveToolDisclosure, geminiLiveVoice, connectionTest ->
                 SettingsUiState(
                     selectedProvider = provider,
                     serviceTier = serviceTier,
                     progressiveToolDisclosure = progressiveToolDisclosure,
                     geminiLiveVoice = geminiLiveVoice,
+                    openAiConnectionTest = connectionTest,
                 )
             }
                 .stateIn(
@@ -69,6 +86,50 @@ class SettingsViewModel
                 if (!geminiKey.isNullOrEmpty()) {
                     geminiApiKeyState.setTextAndPlaceCursorAtEnd(geminiKey)
                 }
+                settingsRepository.openAiSettings.firstOrNull()?.let { openAi ->
+                    openAiBaseUrlState.setTextAndPlaceCursorAtEnd(openAi.baseUrl)
+                    openAi.apiKey?.let(openAiApiKeyState::setTextAndPlaceCursorAtEnd)
+                    openAi.defaultModel?.let(openAiDefaultModelState::setTextAndPlaceCursorAtEnd)
+                    openAiSettingsLoaded = true
+                }
+            }
+        }
+
+        /** The problem with [baseUrl], or null if it can be used. */
+        fun baseUrlProblem(baseUrl: String): BaseUrlValidator.Problem? =
+            (BaseUrlValidator.validate(baseUrl) as? BaseUrlValidator.Result.Invalid)?.problem
+
+        fun testOpenAiConnection() {
+            connectionTestJob?.cancel()
+            connectionTestJob =
+                viewModelScope.launch {
+                    openAiConnectionTest.value = ConnectionTestUiState.Testing
+                    openAiConnectionTest.value = runOpenAiConnectionTest()
+                }
+        }
+
+        private suspend fun runOpenAiConnectionTest(): ConnectionTestUiState {
+            val valid =
+                when (val result = BaseUrlValidator.validate(openAiBaseUrlState.text.toString())) {
+                    is BaseUrlValidator.Result.Invalid ->
+                        return ConnectionTestUiState.Failure(FailureReason.InvalidUrl(result.problem))
+                    is BaseUrlValidator.Result.Valid -> result
+                }
+            val apiKey = openAiApiKeyState.text.toString().trim().takeIf { it.isNotEmpty() }
+            if (apiKey == null && valid.host == OpenAiSettings.OPENAI_HOST) {
+                return ConnectionTestUiState.Failure(FailureReason.MissingApiKey)
+            }
+            val provider =
+                llmProviderFactory.create(
+                    ProviderConfiguration.OpenAiCompatible(
+                        baseUrl = valid.normalizedUrl,
+                        apiKey = apiKey,
+                        defaultModel = openAiDefaultModelState.text.toString().trim().takeIf { it.isNotEmpty() },
+                    ),
+                )
+            return when (val result = provider.testConnection()) {
+                is ConnectionTestResult.Success -> ConnectionTestUiState.Success(result.latencyMillis)
+                is ConnectionTestResult.Failure -> ConnectionTestUiState.Failure(FailureReason.Error(result.error.message))
             }
         }
 
@@ -76,6 +137,15 @@ class SettingsViewModel
             viewModelScope.launch {
                 withContext(NonCancellable) {
                     settingsRepository.setGeminiApiKey(geminiApiKeyState.text.toString())
+                    if (openAiSettingsLoaded) {
+                        settingsRepository.setOpenAiSettings(
+                            OpenAiSettings(
+                                baseUrl = openAiBaseUrlState.text.toString().trim(),
+                                apiKey = openAiApiKeyState.text.toString().trim().takeIf { it.isNotEmpty() },
+                                defaultModel = openAiDefaultModelState.text.toString().trim().takeIf { it.isNotEmpty() },
+                            ),
+                        )
+                    }
                 }
             }
         }

@@ -18,6 +18,7 @@ package com.example.appfunctions.agent.ui.screens.agentdemo
 import com.example.appfunctions.agent.data.GeminiLiveVoice
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.ServiceTier
+import com.example.appfunctions.agent.security.BaseUrlValidator
 
 /** UI State for the Settings screen. */
 data class SettingsUiState(
@@ -25,4 +26,24 @@ data class SettingsUiState(
     val serviceTier: ServiceTier = ServiceTier.STANDARD,
     val progressiveToolDisclosure: Boolean = true,
     val geminiLiveVoice: GeminiLiveVoice = GeminiLiveVoice.DEFAULT,
+    val openAiConnectionTest: ConnectionTestUiState = ConnectionTestUiState.Idle,
 )
+
+/** Progress and outcome of testing the OpenAI-compatible server settings. */
+sealed interface ConnectionTestUiState {
+    data object Idle : ConnectionTestUiState
+
+    data object Testing : ConnectionTestUiState
+
+    data class Success(val latencyMillis: Long) : ConnectionTestUiState
+
+    data class Failure(val reason: FailureReason) : ConnectionTestUiState
+}
+
+sealed interface FailureReason {
+    data object MissingApiKey : FailureReason
+
+    data class InvalidUrl(val problem: BaseUrlValidator.Problem) : FailureReason
+
+    data class Error(val message: String) : FailureReason
+}

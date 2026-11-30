@@ -34,6 +34,7 @@ import com.example.appfunctions.agent.domain.appfunction.ResolveRemoteFileToLoca
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
 import com.example.appfunctions.agent.domain.pendingintent.LaunchPendingIntentUseCase
+import com.example.appfunctions.agent.llm.configuration.ProviderConfigurationRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
@@ -68,6 +69,7 @@ class LiveAgentOrchestrator
         private val manageThreadsUseCase: ManageThreadsUseCase,
         private val llmProviderFactory: LlmProviderFactory,
         private val settingsRepository: SettingsRepository,
+        private val providerConfigurations: ProviderConfigurationRepository,
         private val getAppFunctionsUseCase: GetAppFunctionsUseCase,
         private val resolveRemoteFileToLocalUriUseCase: ResolveRemoteFileToLocalUriUseCase,
         private val convertInputToAppFunctionDataUseCase: ConvertInputToAppFunctionDataUseCase,
@@ -130,15 +132,12 @@ class LiveAgentOrchestrator
                 }
             }.conflate()
 
-        private suspend fun getApiKey(provider: LlmProviderName): String? {
-            return when (provider) {
-                LlmProviderName.GEMINI -> settingsRepository.geminiApiKey.first()
-            }
-        }
+        private suspend fun getApiKey(provider: LlmProviderName): String? = providerConfigurations.configuration(provider).first()?.apiKey
 
         private suspend fun getVoiceName(provider: LlmProviderName): String {
             return when (provider) {
                 LlmProviderName.GEMINI -> settingsRepository.geminiLiveVoice.first().apiName
+                LlmProviderName.OPENAI_COMPATIBLE -> error("${provider.name} has no live voice")
             }
         }
 
@@ -164,6 +163,19 @@ class LiveAgentOrchestrator
                 }
 
                 val providerName = thread.llmModel.providerName
+                val liveProvider = llmProviderFactory.getLiveProvider(providerName)
+                if (liveProvider == null) {
+                    val errorMsg = "Live voice is not available for ${providerName.displayName}"
+                    terminatedWithError.set(true)
+                    sendMessageUseCase(
+                        threadId = threadId,
+                        role = MessageRole.ASSISTANT,
+                        textContent = errorMsg,
+                        processingStatus = MessageProcessingStatus.FAILED,
+                    )
+                    statusSink(LiveAgentStatus.Error(errorMsg))
+                    return
+                }
                 val apiKey = getApiKey(providerName)?.takeIf { it.isNotBlank() }
                 currentCoroutineContext().ensureActive()
                 if (apiKey == null) {
@@ -199,7 +211,6 @@ class LiveAgentOrchestrator
                 currentCoroutineContext().ensureActive()
 
                 val voiceName = getVoiceName(providerName)
-                val liveProvider = llmProviderFactory.getLiveProvider(providerName)
 
                 liveProvider.withSession(
                     apiKey = apiKey,

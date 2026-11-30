@@ -39,10 +39,13 @@ import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
 import com.example.appfunctions.agent.domain.live.CheckAudioPermissionUseCase
 import com.example.appfunctions.agent.domain.live.CheckVoiceServiceActiveUseCase
+import com.example.appfunctions.agent.domain.liveProviderFor
 import com.example.appfunctions.agent.domain.pendingintent.ConsumePendingIntentUseCase
 import com.example.appfunctions.agent.domain.pendingintent.LaunchPendingIntentUseCase
 import com.example.appfunctions.agent.domain.pendingintent.ObserveActivePendingIntentsUseCase
-import com.example.appfunctions.agent.domain.resolveDefaultModel
+import com.example.appfunctions.agent.llm.configuration.ProviderConfigurationRepository
+import com.example.appfunctions.agent.llm.core.ModelDiscoveryResult
+import com.example.appfunctions.agent.llm.core.resolveDefaultModel
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -70,6 +73,7 @@ class AgentDemoViewModel
         private val checkVoiceServiceActiveUseCase: CheckVoiceServiceActiveUseCase,
         private val settingsRepository: SettingsRepository,
         private val llmProviderFactory: LlmProviderFactory,
+        private val providerConfigurations: ProviderConfigurationRepository,
         private val observeActivePendingIntentsUseCase: ObserveActivePendingIntentsUseCase,
         private val launchPendingIntentUseCase: LaunchPendingIntentUseCase,
         private val consumePendingIntentUseCase: ConsumePendingIntentUseCase,
@@ -88,15 +92,15 @@ class AgentDemoViewModel
 
         init {
             viewModelScope.launch {
-                settingsRepository.geminiApiKey.collectLatest { geminiApiKey ->
+                providerConfigurations.allConfigurations().collectLatest { configurations ->
                     val choicesByProvider =
-                        LlmProviderName.entries.map { providerName ->
-                            val apiKey =
-                                when (providerName) {
-                                    LlmProviderName.GEMINI -> geminiApiKey
-                                }
-                            val provider = llmProviderFactory.getProvider(providerName)
-                            val models = provider.getAvailableModels(apiKey)
+                        configurations.map { (providerName, configuration) ->
+                            val provider = llmProviderFactory.create(configuration)
+                            val models =
+                                (provider.listModels() as? ModelDiscoveryResult.Success)
+                                    ?.models
+                                    .orEmpty()
+                                    .map { it.toLlmModel(providerName) }
                             ModelChoices(models, provider.resolveDefaultModel(models))
                         }
                     val choices =
@@ -196,7 +200,7 @@ class AgentDemoViewModel
                                 currentThread.llmModel ==
                                 llmProviderFactory
                                     .getLiveProvider(currentThread.llmModel.providerName)
-                                    .liveModel
+                                    ?.liveModel
                         _uiState.value =
                             AgentUiState.Loaded(
                                 currentThread = currentThread,
@@ -380,7 +384,9 @@ class AgentDemoViewModel
                     val previousThreadId =
                         (_uiState.value as? AgentUiState.Loaded)?.currentThread?.threadId
                     val selectedProvider = settingsRepository.selectedProvider.first()
-                    val liveModel = llmProviderFactory.getLiveProvider(selectedProvider).liveModel
+                    val liveModel =
+                        llmProviderFactory.liveProviderFor(selectedProvider)?.liveModel
+                            ?: return@launch
                     val liveThreadId = manageThreadsUseCase.createThread(liveModel)
                     savedStateHandle[KEY_PENDING_LAUNCH_THREAD_ID] = liveThreadId
                     savedStateHandle[KEY_PREVIOUS_THREAD_ID] = previousThreadId

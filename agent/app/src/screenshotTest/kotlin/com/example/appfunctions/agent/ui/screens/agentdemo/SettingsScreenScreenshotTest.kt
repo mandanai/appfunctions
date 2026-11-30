@@ -21,6 +21,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import com.android.tools.screenshot.PreviewTest
 import com.example.appfunctions.agent.data.GeminiLiveVoice
 import com.example.appfunctions.agent.data.ServiceTier
+import com.example.appfunctions.agent.security.BaseUrlValidator
 
 /** Screenshot test for [SettingsScreen]. */
 @PreviewTest
@@ -47,5 +48,65 @@ fun SettingsScreenScreenshotPreview() {
         onNavigateToConnectedApps = {
             // no-op
         },
+    )
+}
+
+@Composable
+private fun SettingsWithOpenAi(
+    baseUrl: String,
+    baseUrlProblem: BaseUrlValidator.Problem?,
+    connectionTest: ConnectionTestUiState,
+) {
+    SettingsScreenContent(
+        geminiApiKeyState = rememberTextFieldState("AIzaSy..."),
+        serviceTier = ServiceTier.STANDARD,
+        onServiceTierSelected = {
+            // no-op
+        },
+        progressiveToolDisclosure = true,
+        onProgressiveToolDisclosureChange = {
+            // no-op
+        },
+        onOpenLicenses = {
+            // no-op
+        },
+        onNavigateToConnectedApps = {
+            // no-op
+        },
+        openAi =
+            OpenAiFormState(
+                baseUrl = rememberTextFieldState(baseUrl),
+                apiKey = rememberTextFieldState("sk-secret"),
+                defaultModel = rememberTextFieldState("llama3.2"),
+                baseUrlProblem = baseUrlProblem,
+                connectionTest = connectionTest,
+                onTestConnection = {
+                    // no-op
+                },
+            ),
+    )
+}
+
+/** Screenshot test for the OpenAI-compatible section of [SettingsScreen] after a successful test. */
+@PreviewTest
+@Preview(showBackground = true)
+@Composable
+fun SettingsScreenOpenAiConnectedScreenshotPreview() {
+    SettingsWithOpenAi(
+        baseUrl = "http://10.0.2.2:11434/v1",
+        baseUrlProblem = null,
+        connectionTest = ConnectionTestUiState.Success(latencyMillis = 87),
+    )
+}
+
+/** Screenshot test for the OpenAI-compatible section of [SettingsScreen] with an invalid URL. */
+@PreviewTest
+@Preview(showBackground = true)
+@Composable
+fun SettingsScreenOpenAiInvalidUrlScreenshotPreview() {
+    SettingsWithOpenAi(
+        baseUrl = "http://example.com/v1",
+        baseUrlProblem = BaseUrlValidator.Problem.CLEARTEXT_NOT_ALLOWED,
+        connectionTest = ConnectionTestUiState.Failure(FailureReason.Error("Connection refused")),
     )
 }

@@ -70,11 +70,12 @@ class GetAppFunctionsUseCase
         operator fun invoke(
             params: GetAppFunctionsParams = GetAppFunctionsParams(),
         ): Flow<Map<AppFunctionPackageMetadata, List<AppFunctionMetadata>>> {
-            val internalFunctions = getInternalFunctions(params)
             return observeExternalFunctions(params)
                 .filterByConnection(params.isConnected)
                 .filterByEnabledState(params.isEnabled)
                 .map { externalFunctions ->
+                    val internalFunctions =
+                        getInternalFunctions(params, agentInternalTools.isImageGenerationAvailable())
                     val external =
                         externalFunctions
                             .sortedByDescending { it.id.startsWith(it.packageName) }
@@ -91,12 +92,15 @@ class GetAppFunctionsUseCase
                 }
         }
 
-        private fun getInternalFunctions(params: GetAppFunctionsParams): List<AppFunctionMetadata> {
+        private fun getInternalFunctions(
+            params: GetAppFunctionsParams,
+            includeImageGeneration: Boolean,
+        ): List<AppFunctionMetadata> {
             if (!params.includeInternalTools || params.isConnected == false) {
                 return emptyList()
             }
             return agentInternalTools
-                .getInternalToolsMetadata()
+                .getInternalToolsMetadata(includeImageGeneration)
                 .filter { (metadata, state) ->
                     val matchesPackage =
                         params.targetPackageNames == null ||

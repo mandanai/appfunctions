@@ -16,8 +16,15 @@
 package com.example.appfunctions.agent.data
 
 import com.example.appfunctions.agent.domain.LiveLlmProvider
-import com.example.appfunctions.agent.domain.LlmProvider
 import com.example.appfunctions.agent.domain.LlmProviderFactory
+import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
+import com.example.appfunctions.agent.llm.configuration.ProviderConfigurationRepository
+import com.example.appfunctions.agent.llm.core.LlmProvider
+import com.example.appfunctions.agent.llm.gemini.GeminiChatProvider
+import com.example.appfunctions.agent.llm.openai.OpenAiCompatibleProvider
+import com.example.appfunctions.agent.llm.openai.OpenAiToolConverter
+import io.ktor.client.HttpClient
+import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -26,18 +33,24 @@ import javax.inject.Singleton
 class LlmProviderFactoryImpl
     @Inject
     constructor(
-        private val geminiProvider: GeminiProviderImpl,
+        private val configurations: ProviderConfigurationRepository,
+        private val geminiEngine: GeminiProviderImpl,
         private val geminiLiveProvider: GeminiLiveProviderImpl,
+        private val httpClient: HttpClient,
+        private val openAiToolConverter: OpenAiToolConverter,
     ) : LlmProviderFactory {
-        override fun getProvider(name: LlmProviderName): LlmProvider {
-            return when (name) {
-                LlmProviderName.GEMINI -> geminiProvider
-            }
-        }
+        override suspend fun getProvider(name: LlmProviderName): LlmProvider? = configurations.configuration(name).first()?.let(::create)
 
-        override fun getLiveProvider(name: LlmProviderName): LiveLlmProvider {
-            return when (name) {
-                LlmProviderName.GEMINI -> geminiLiveProvider
+        override fun create(configuration: ProviderConfiguration): LlmProvider =
+            when (configuration) {
+                is ProviderConfiguration.Gemini -> GeminiChatProvider(configuration.apiKey, geminiEngine)
+                is ProviderConfiguration.OpenAiCompatible ->
+                    OpenAiCompatibleProvider(configuration, httpClient, openAiToolConverter)
             }
-        }
+
+        override fun getLiveProvider(name: LlmProviderName): LiveLlmProvider? =
+            when (name) {
+                LlmProviderName.GEMINI -> geminiLiveProvider
+                LlmProviderName.OPENAI_COMPATIBLE -> null
+            }
     }

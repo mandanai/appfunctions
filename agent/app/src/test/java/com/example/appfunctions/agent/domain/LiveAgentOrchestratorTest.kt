@@ -41,6 +41,7 @@ import com.example.appfunctions.agent.domain.appfunction.ResolveRemoteFileToLoca
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
 import com.example.appfunctions.agent.domain.pendingintent.LaunchPendingIntentUseCase
+import com.example.appfunctions.agent.llm.configuration.SettingsProviderConfigurationRepository
 import com.example.appfunctions.agent.ui.screens.agentdemo.FakeSettingsRepository
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -130,6 +131,7 @@ class LiveAgentOrchestratorTest {
             manageThreadsUseCase = manageThreadsUseCase,
             llmProviderFactory = llmProviderFactory,
             settingsRepository = settingsRepository,
+            providerConfigurations = SettingsProviderConfigurationRepository(settingsRepository),
             getAppFunctionsUseCase = getAppFunctionsUseCase,
             resolveRemoteFileToLocalUriUseCase = resolveRemoteFileToLocalUriUseCase,
             convertInputToAppFunctionDataUseCase = convertInputToAppFunctionDataUseCase,
@@ -138,6 +140,40 @@ class LiveAgentOrchestratorTest {
             sendMessageUseCase = sendMessageUseCase,
             audioSessionFactory = LiveAudioSessionFactory { config -> currentAudioFactory(config) },
         )
+
+    @Test
+    fun `runSession reports that a provider without live voice has none, not a missing key`() =
+        runTest {
+            val orchestrator = createOrchestrator()
+            every { manageThreadsUseCase.getThread("thread-1") } returns
+                flowOf(
+                    ThreadEntity(
+                        threadId = "thread-1",
+                        createdAt = 1L,
+                        llmModel = LlmModel(LlmProviderName.OPENAI_COMPATIBLE, "gpt-4o"),
+                    ),
+                )
+            every { llmProviderFactory.getLiveProvider(LlmProviderName.OPENAI_COMPATIBLE) } returns null
+
+            val statuses = mutableListOf<LiveAgentStatus>()
+            val job =
+                launch(UnconfinedTestDispatcher(testScheduler)) {
+                    orchestrator.runSession("thread-1").toList(statuses)
+                }
+            advanceUntilIdle()
+            job.join()
+
+            val message = "Live voice is not available for OpenAI-compatible"
+            assertEquals(listOf(LiveAgentStatus.Connecting, LiveAgentStatus.Error(message)), statuses)
+            coVerify {
+                sendMessageUseCase(
+                    threadId = "thread-1",
+                    role = MessageRole.ASSISTANT,
+                    textContent = message,
+                    processingStatus = MessageProcessingStatus.FAILED,
+                )
+            }
+        }
 
     @Test
     fun `runSession emits Error and persists FAILED message when API key is missing`() =

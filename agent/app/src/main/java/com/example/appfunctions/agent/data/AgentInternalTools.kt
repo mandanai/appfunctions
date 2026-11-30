@@ -187,12 +187,17 @@ class AgentInternalTools
                 saveBase64ImageToCache(responseText, prompt)
             }
 
+        /** Whether a Gemini API key is set; image generation always calls Gemini, whatever provider chats. */
+        suspend fun isImageGenerationAvailable(): Boolean = !geminiApiKey().isNullOrBlank()
+
+        private suspend fun geminiApiKey(): String? =
+            settingsDataStore.data
+                .first()[stringPreferencesKey("gemini_api_key")]
+                ?.takeIf { it.isNotBlank() }
+                ?: BuildConfig.GEMINI_API_KEY.takeIf { it.isNotBlank() }
+
         private suspend fun getOrFetchApiKey(): String {
-            val apiKey =
-                settingsDataStore.data
-                    .first()[stringPreferencesKey("gemini_api_key")]
-                    ?.takeIf { it.isNotBlank() }
-                    ?: BuildConfig.GEMINI_API_KEY.takeIf { it.isNotBlank() }
+            val apiKey = geminiApiKey()
             if (apiKey.isNullOrBlank()) {
                 throw IllegalStateException(
                     "Gemini API key is not configured. Please set gemini_api_key in settings.",
@@ -354,7 +359,7 @@ class AgentInternalTools
          * Generates a list of AppFunctionMetadata representing these internal tools so the LLM provider
          * can convert them to standard schemas.
          */
-        fun getInternalToolsMetadata(): List<Pair<AppFunctionMetadata, AppFunctionState>> {
+        fun getInternalToolsMetadata(includeImageGeneration: Boolean = true): List<Pair<AppFunctionMetadata, AppFunctionState>> {
             val latLngType =
                 AppFunctionObjectTypeMetadata(
                     properties =
@@ -458,7 +463,7 @@ class AgentInternalTools
                 getCurrentLocationTool to AppFunctionState(functionName = getCurrentLocationTool.name, isEnabled = true),
                 geocodeAddressTool to AppFunctionState(functionName = geocodeAddressTool.name, isEnabled = true),
                 generateImageTool to AppFunctionState(functionName = generateImageTool.name, isEnabled = true),
-            )
+            ).filter { includeImageGeneration || it.first !== generateImageTool }
         }
 
         /**

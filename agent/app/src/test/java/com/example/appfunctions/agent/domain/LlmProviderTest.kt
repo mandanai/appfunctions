@@ -17,6 +17,7 @@ package com.example.appfunctions.agent.domain
 
 import com.example.appfunctions.agent.data.LlmModel
 import com.example.appfunctions.agent.data.LlmProviderName
+import com.example.appfunctions.agent.llm.core.resolveDefaultModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test

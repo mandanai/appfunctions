@@ -24,6 +24,7 @@ import androidx.room.Room
 import com.example.appfunctions.agent.data.AndroidLiveAudioSession
 import com.example.appfunctions.agent.data.AppInteractionSessionRepository
 import com.example.appfunctions.agent.data.ChatRepository
+import com.example.appfunctions.agent.data.ConversationRepository
 import com.example.appfunctions.agent.data.DataStoreSettingsRepository
 import com.example.appfunctions.agent.data.FileDownloadHelper
 import com.example.appfunctions.agent.data.FileDownloadHelperImpl
@@ -34,11 +35,16 @@ import com.example.appfunctions.agent.data.PendingIntentRepository
 import com.example.appfunctions.agent.data.ResultImageReader
 import com.example.appfunctions.agent.data.ResultImageReaderImpl
 import com.example.appfunctions.agent.data.RoomChatRepository
+import com.example.appfunctions.agent.data.RoomConversationRepository
 import com.example.appfunctions.agent.data.SettingsRepository
 import com.example.appfunctions.agent.data.db.AppDatabase
+import com.example.appfunctions.agent.data.db.MIGRATION_4_5
 import com.example.appfunctions.agent.data.db.dao.ChatDao
+import com.example.appfunctions.agent.data.db.dao.ConversationDao
 import com.example.appfunctions.agent.domain.LiveAudioSessionFactory
 import com.example.appfunctions.agent.domain.LlmProviderFactory
+import com.example.appfunctions.agent.llm.configuration.ProviderConfigurationRepository
+import com.example.appfunctions.agent.llm.configuration.SettingsProviderConfigurationRepository
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -67,6 +73,14 @@ abstract class DataModule {
     @Binds
     @Singleton
     abstract fun bindChatRepository(impl: RoomChatRepository): ChatRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindConversationRepository(impl: RoomConversationRepository): ConversationRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindProviderConfigurationRepository(impl: SettingsProviderConfigurationRepository): ProviderConfigurationRepository
 
     @Binds
     @Singleton
@@ -107,6 +121,7 @@ abstract class DataModule {
                 AppDatabase::class.java,
                 "app_database",
             )
+                .addMigrations(MIGRATION_4_5)
                 .fallbackToDestructiveMigration()
                 .build()
         }
@@ -115,6 +130,12 @@ abstract class DataModule {
         @Singleton
         fun provideChatDao(db: AppDatabase): ChatDao {
             return db.chatDao()
+        }
+
+        @Provides
+        @Singleton
+        fun provideConversationDao(db: AppDatabase): ConversationDao {
+            return db.conversationDao()
         }
 
         @Provides
