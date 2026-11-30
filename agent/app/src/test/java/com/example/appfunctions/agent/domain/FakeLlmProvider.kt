@@ -16,6 +16,7 @@
 package com.example.appfunctions.agent.domain
 
 import com.example.appfunctions.agent.data.LlmProviderName
+import com.example.appfunctions.agent.domain.tools.ToolNamingPolicy
 import com.example.appfunctions.agent.llm.core.ConnectionTestResult
 import com.example.appfunctions.agent.llm.core.GenerationParameter
 import com.example.appfunctions.agent.llm.core.LlmError
@@ -42,6 +43,7 @@ val FULL_TEST_CAPABILITIES =
         modelDiscovery = SUPPORTED,
         outputLimit = Support.Supported(OutputLimit("max_tokens")),
         imagesInToolResults = Support.Supported(setOf("image/png")),
+        toolNaming = ToolNamingPolicy.GEMINI,
         generationParameters = GenerationParameter.entries.toSet(),
     )
 

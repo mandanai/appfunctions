@@ -15,6 +15,8 @@
  */
 package com.example.appfunctions.agent.llm.core
 
+import com.example.appfunctions.agent.domain.tools.ToolNamingPolicy
+
 /** A capability that a provider either offers, with [detail], or explicitly lacks, with a reason. */
 sealed interface Support<out T> {
     data class Supported<out T>(val detail: T) : Support<T>
@@ -62,6 +64,7 @@ data class ProviderCapabilities(
     val modelDiscovery: Support<Unit>,
     val outputLimit: Support<OutputLimit>,
     val imagesInToolResults: Support<Set<String>>,
+    val toolNaming: ToolNamingPolicy,
     val generationParameters: Set<GenerationParameter> = emptySet(),
     val contextWindowTokens: Int? = null,
 ) {

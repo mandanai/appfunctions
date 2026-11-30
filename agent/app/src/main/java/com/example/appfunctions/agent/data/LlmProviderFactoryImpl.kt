@@ -29,7 +29,7 @@ import com.example.appfunctions.agent.llm.gemini.GeminiChatProvider
 import com.example.appfunctions.agent.llm.gemini.GeminiProviderImpl
 import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveProviderImpl
 import com.example.appfunctions.agent.llm.openai.OpenAiCompatibleProvider
-import com.example.appfunctions.agent.llm.openai.OpenAiToolConverter
+import com.example.appfunctions.agent.llm.openai.OpenAiToolRenderer
 import io.ktor.client.HttpClient
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -43,7 +43,7 @@ class LlmProviderFactoryImpl
         private val geminiEngine: GeminiProviderImpl,
         private val geminiLiveProvider: GeminiLiveProviderImpl,
         @OpenAiHttpClient private val httpClient: HttpClient,
-        private val openAiToolConverter: OpenAiToolConverter,
+        private val openAiToolRenderer: OpenAiToolRenderer,
     ) : LlmProviderFactory {
         override suspend fun getProvider(profile: ProviderProfile): ProviderResult =
             when (val resolution = resolver.resolve(profile)) {
@@ -55,7 +55,7 @@ class LlmProviderFactoryImpl
             when (configuration) {
                 is ProviderConfiguration.Gemini -> GeminiChatProvider(configuration, geminiEngine)
                 is ProviderConfiguration.OpenAiCompatible ->
-                    OpenAiCompatibleProvider(configuration, httpClient, openAiToolConverter)
+                    OpenAiCompatibleProvider(configuration, httpClient, openAiToolRenderer)
             }
 
         override fun getLiveProvider(name: LlmProviderName): LiveLlmProvider? =

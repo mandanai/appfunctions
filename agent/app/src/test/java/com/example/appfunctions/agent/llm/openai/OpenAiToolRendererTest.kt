@@ -28,10 +28,12 @@ import androidx.appfunctions.metadata.AppFunctionParameterMetadata
 import androidx.appfunctions.metadata.AppFunctionReferenceTypeMetadata
 import androidx.appfunctions.metadata.AppFunctionResponseMetadata
 import androidx.appfunctions.metadata.AppFunctionStringTypeMetadata
-import com.example.appfunctions.agent.llm.gemini.GeminiToolConverter
+import com.example.appfunctions.agent.domain.tools.ToolNamingPolicy
+import com.example.appfunctions.agent.domain.tools.toolSetOf
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -40,8 +42,13 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class OpenAiToolConverterTest {
-    private val converter = OpenAiToolConverter(GeminiToolConverter())
+class OpenAiToolRendererTest {
+    private val renderer = OpenAiToolRenderer()
+
+    private fun convert(
+        tool: AppFunctionMetadata,
+        strict: Boolean = false,
+    ): JsonObject = renderer.render(toolSetOf(listOf(tool), ToolNamingPolicy.OPENAI_COMPATIBLE).registry.declarations.single(), strict)
 
     private fun param(
         name: String,
@@ -64,7 +71,7 @@ class OpenAiToolConverterTest {
         deprecation = null,
     )
 
-    private fun function(tool: AppFunctionMetadata): JsonObject = converter.convert(tool)["function"]!!.jsonObject
+    private fun function(tool: AppFunctionMetadata): JsonObject = convert(tool)["function"]!!.jsonObject
 
     private fun properties(function: JsonObject): JsonObject = function["parameters"]!!.jsonObject["properties"]!!.jsonObject
 
@@ -88,7 +95,7 @@ class OpenAiToolConverterTest {
 
     @Test
     fun `a tool is a function declaration with a valid name and its description`() {
-        val converted = converter.convert(tool(param("title", AppFunctionStringTypeMetadata(isNullable = false))))
+        val converted = convert(tool(param("title", AppFunctionStringTypeMetadata(isNullable = false))))
 
         assertEquals("function", converted["type"]!!.jsonPrimitive.content)
         val function = converted["function"]!!.jsonObject
@@ -162,5 +169,71 @@ class OpenAiToolConverterTest {
         assertEquals(setOf("enums", "format"), properties.keys)
         assertEquals(listOf("x"), properties["enums"]!!.jsonObject["enum"]!!.jsonArray.map { it.jsonPrimitive.content })
         assertEquals("string", properties["format"]!!.jsonObject["type"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `a nullable parameter is a type union with null, and its enum admits null`() {
+        val converted =
+            function(
+                tool(
+                    param("note", AppFunctionStringTypeMetadata(isNullable = true), required = false),
+                    param("mode", AppFunctionStringTypeMetadata(isNullable = true, enumValues = setOf("a", "b")), required = false),
+                ),
+            )
+
+        val properties = properties(converted)
+        assertEquals(listOf("string", "null"), properties["note"]!!.jsonObject["type"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf("a", "b", "null"), properties["mode"]!!.jsonObject["enum"]!!.jsonArray.map { it.jsonPrimitive.content })
+    }
+
+    @Test
+    fun `a strict tool closes every object, requires every property and makes optional ones nullable`() {
+        val address =
+            AppFunctionObjectTypeMetadata(
+                properties =
+                    mapOf(
+                        "street" to AppFunctionStringTypeMetadata(isNullable = false),
+                        "zip" to AppFunctionIntTypeMetadata(isNullable = false),
+                    ),
+                required = listOf("street"),
+                qualifiedName = null,
+                isNullable = false,
+            )
+        val rendered =
+            convert(
+                tool(
+                    param("title", AppFunctionStringTypeMetadata(isNullable = false)),
+                    param("subtitle", AppFunctionStringTypeMetadata(isNullable = false), required = false),
+                    param("home", address, required = false),
+                ),
+                strict = true,
+            )["function"]!!.jsonObject
+
+        assertEquals(true, rendered["strict"]!!.jsonPrimitive.boolean)
+        val parameters = rendered["parameters"]!!.jsonObject
+        assertEquals(listOf("title", "subtitle", "home"), parameters["required"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(false, parameters["additionalProperties"]!!.jsonPrimitive.boolean)
+        val properties = properties(rendered)
+        assertEquals("string", properties["title"]!!.jsonObject["type"]!!.jsonPrimitive.content)
+        assertEquals(listOf("string", "null"), properties["subtitle"]!!.jsonObject["type"]!!.jsonArray.map { it.jsonPrimitive.content })
+        val home = properties["home"]!!.jsonObject
+        assertEquals(listOf("object", "null"), home["type"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(false, home["additionalProperties"]!!.jsonPrimitive.boolean)
+        assertEquals(listOf("street", "zip"), home["required"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(
+            listOf("integer", "null"),
+            home["properties"]!!.jsonObject["zip"]!!.jsonObject["type"]!!.jsonArray.map {
+                it.jsonPrimitive.content
+            },
+        )
+    }
+
+    @Test
+    fun `a tool without parameters renders as an empty closed object when strict`() {
+        val rendered = convert(tool(), strict = true)["function"]!!.jsonObject["parameters"]!!.jsonObject
+
+        assertEquals(0, rendered["properties"]!!.jsonObject.size)
+        assertEquals(0, rendered["required"]!!.jsonArray.size)
+        assertEquals(false, rendered["additionalProperties"]!!.jsonPrimitive.boolean)
     }
 }

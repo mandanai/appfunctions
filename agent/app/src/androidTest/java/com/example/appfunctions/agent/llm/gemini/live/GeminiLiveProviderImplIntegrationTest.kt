@@ -18,7 +18,7 @@ package com.example.appfunctions.agent.llm.gemini.live
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.appfunctions.agent.data.LiveLlmProviderIntegrationTestBase
 import com.example.appfunctions.agent.domain.LiveLlmProvider
-import com.example.appfunctions.agent.llm.gemini.GeminiToolConverter
+import com.example.appfunctions.agent.llm.gemini.GeminiToolRenderer
 import io.ktor.client.HttpClient
 import org.junit.runner.RunWith
 
@@ -32,7 +32,7 @@ class GeminiLiveProviderImplIntegrationTest : LiveLlmProviderIntegrationTestBase
     override fun createProvider(httpClient: HttpClient): LiveLlmProvider {
         return GeminiLiveProviderImpl(
             httpClient = httpClient,
-            toolConverter = GeminiLiveToolConverter(GeminiToolConverter()),
+            toolRenderer = GeminiLiveToolRenderer(GeminiToolRenderer()),
         )
     }
 }

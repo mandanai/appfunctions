@@ -62,3 +62,17 @@ internal fun candidate(
     packageName: String = "com.example.app",
     kind: ToolKind = ToolKind.APP_FUNCTION,
 ): ToolCandidate = mapped(metadata(id, packageName), kind)
+
+internal fun buildToolSetUseCase() = BuildToolSetUseCase(AppFunctionSchemaMapper())
+
+internal fun toolSetOf(
+    tools: List<AppFunctionMetadata>,
+    policy: ToolNamingPolicy = ToolNamingPolicy.GEMINI,
+): ToolSet = buildToolSetUseCase().build(tools, policy)
+
+internal fun aliasOf(
+    tool: AppFunctionMetadata,
+    policy: ToolNamingPolicy = ToolNamingPolicy.GEMINI,
+): String = toolSetOf(listOf(tool), policy).registry.aliasFor(tool.toToolRef()) ?: error("${tool.id} was not declared")
+
+internal val ToolSet.sources: List<AppFunctionMetadata> get() = registry.declarations.map { it.source }

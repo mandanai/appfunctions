@@ -16,6 +16,7 @@
 package com.example.appfunctions.agent.llm.mapping
 
 import com.example.appfunctions.agent.data.ServiceTier
+import com.example.appfunctions.agent.domain.tools.ToolNamingPolicy
 import com.example.appfunctions.agent.llm.core.GenerationOptions
 import com.example.appfunctions.agent.llm.core.GenerationParameter
 import com.example.appfunctions.agent.llm.core.OutputLimit
@@ -38,6 +39,7 @@ class GenerationOptionsFilterTest {
             modelDiscovery = SUPPORTED,
             outputLimit = Support.Unsupported("no limit"),
             imagesInToolResults = Support.Unsupported("no"),
+            toolNaming = ToolNamingPolicy.GEMINI,
         )
 
     private val everything =

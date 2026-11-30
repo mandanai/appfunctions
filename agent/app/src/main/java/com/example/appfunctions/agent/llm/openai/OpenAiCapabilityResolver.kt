@@ -15,6 +15,7 @@
  */
 package com.example.appfunctions.agent.llm.openai
 
+import com.example.appfunctions.agent.domain.tools.ToolNamingPolicy
 import com.example.appfunctions.agent.llm.core.GenerationParameter
 import com.example.appfunctions.agent.llm.core.OutputLimit
 import com.example.appfunctions.agent.llm.core.ProviderCapabilities
@@ -62,6 +63,7 @@ internal class OpenAiCapabilityResolver(
             outputLimit =
                 Support.Supported(OutputLimit(tokenLimitWireName ?: if (isOpenAiHost) "max_completion_tokens" else "max_tokens")),
             imagesInToolResults = Support.Unsupported("Chat Completions tool messages accept text only"),
+            toolNaming = ToolNamingPolicy.OPENAI_COMPATIBLE,
             generationParameters = parameters,
             contextWindowTokens = contextWindowTokens,
         )

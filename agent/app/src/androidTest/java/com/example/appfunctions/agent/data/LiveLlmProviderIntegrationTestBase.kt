@@ -28,6 +28,10 @@ import com.example.appfunctions.agent.domain.LiveLlmEvent
 import com.example.appfunctions.agent.domain.LiveLlmProvider
 import com.example.appfunctions.agent.domain.LiveLlmSession
 import com.example.appfunctions.agent.domain.ToolOutput
+import com.example.appfunctions.agent.domain.tools.AppFunctionSchemaMapper
+import com.example.appfunctions.agent.domain.tools.BuildToolSetUseCase
+import com.example.appfunctions.agent.domain.tools.ToolNamingPolicy
+import com.example.appfunctions.agent.domain.tools.ToolSet
 import com.example.appfunctions.agent.domain.withSession
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
@@ -121,7 +125,7 @@ abstract class LiveLlmProviderIntegrationTestBase {
 
             provider.withSession(
                 apiKey = apiKey,
-                tools = listOf(weatherTool),
+                toolSet = toolSetOf(listOf(weatherTool)),
                 voiceName = voiceName,
             ) {
                 sessionEstablished = true
@@ -134,7 +138,7 @@ abstract class LiveLlmProviderIntegrationTestBase {
     fun connect_invalidApiKey_throwsException() =
         runBlocking {
             try {
-                val session = provider.connect(apiKey = "INVALID_KEY", tools = emptyList())
+                val session = provider.connect(apiKey = "INVALID_KEY", toolSet = ToolSet.NONE)
                 session.close()
                 fail("Expected exception when connecting with an invalid API key")
             } catch (_: IllegalStateException) {
@@ -149,7 +153,7 @@ abstract class LiveLlmProviderIntegrationTestBase {
 
             provider.withSession(
                 apiKey = apiKey,
-                tools = emptyList(),
+                toolSet = ToolSet.NONE,
                 voiceName = voiceName,
             ) { session ->
                 withTimeout(LIVE_TURN_TIMEOUT_MS) {
@@ -198,7 +202,7 @@ abstract class LiveLlmProviderIntegrationTestBase {
 
             provider.withSession(
                 apiKey = apiKey,
-                tools = listOf(weatherTool),
+                toolSet = toolSetOf(listOf(weatherTool)),
                 voiceName = voiceName,
             ) { session ->
                 withTimeout(LIVE_TURN_TIMEOUT_MS) {
@@ -238,6 +242,7 @@ abstract class LiveLlmProviderIntegrationTestBase {
                                         functionId = toolCall.functionId,
                                         callId = toolCall.callId,
                                         result = """{"weather":"Sunny and 72 degrees in Mountain View"}""",
+                                        packageName = toolCall.packageName,
                                     ),
                                 ),
                             )
@@ -406,6 +411,9 @@ abstract class LiveLlmProviderIntegrationTestBase {
         }
         return resampled.array()
     }
+
+    private fun toolSetOf(tools: List<AppFunctionMetadata>): ToolSet =
+        BuildToolSetUseCase(AppFunctionSchemaMapper()).build(tools, ToolNamingPolicy.GEMINI)
 
     private fun createWeatherTool(): AppFunctionMetadata {
         val stringType = AppFunctionStringTypeMetadata(isNullable = false)

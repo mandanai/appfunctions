@@ -19,12 +19,16 @@ package com.example.appfunctions.agent.domain
  * Represents the result of a tool execution to be sent back to the LLM.
  *
  * @property images Images the tool returned, for the model to see together with [result].
+ * @property packageName The package of the function that ran, when known.
+ * @property wireName The name the model called the function by, when known.
  */
 data class ToolOutput(
     val functionId: String,
     val callId: String,
     val result: String,
     val images: List<ToolOutputImage> = emptyList(),
+    val packageName: String? = null,
+    val wireName: String? = null,
 )
 
 /**

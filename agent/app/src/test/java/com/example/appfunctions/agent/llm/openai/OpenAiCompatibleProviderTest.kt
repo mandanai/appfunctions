@@ -22,6 +22,10 @@ import androidx.appfunctions.metadata.AppFunctionMetadata
 import androidx.appfunctions.metadata.AppFunctionPackageMetadata
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.domain.ToolOutputImage
+import com.example.appfunctions.agent.domain.tools.ToolNamingPolicy
+import com.example.appfunctions.agent.domain.tools.ToolRef
+import com.example.appfunctions.agent.domain.tools.aliasOf
+import com.example.appfunctions.agent.domain.tools.toolSetOf
 import com.example.appfunctions.agent.llm.configuration.AuthHeader
 import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
@@ -45,7 +49,6 @@ import com.example.appfunctions.agent.llm.core.ModelInfo
 import com.example.appfunctions.agent.llm.core.ReasoningEffort
 import com.example.appfunctions.agent.llm.core.ToolResult
 import com.example.appfunctions.agent.llm.core.resolveDefaultModel
-import com.example.appfunctions.agent.llm.gemini.GeminiToolConverter
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
@@ -77,6 +80,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -85,8 +89,6 @@ import org.junit.Test
 import java.io.IOException
 
 class OpenAiCompatibleProviderTest {
-    private val toolConverter = OpenAiToolConverter(GeminiToolConverter())
-
     @Before
     fun setUp() {
         mockkStatic(Log::class)
@@ -126,7 +128,7 @@ class OpenAiCompatibleProviderTest {
         return OpenAiCompatibleProvider(
             ProviderConfiguration.OpenAiCompatible(profile, baseUrl, apiKey?.let(::Secret)),
             client,
-            toolConverter,
+            OpenAiToolRenderer(),
         )
     }
 
@@ -166,7 +168,7 @@ class OpenAiCompatibleProviderTest {
         conversation: List<ConversationItem> = listOf(ConversationItem.UserMessage("hi")),
         tools: List<AppFunctionMetadata> = emptyList(),
         options: GenerationOptions = GenerationOptions(),
-    ) = LlmRequest(model, "system prompt", conversation, tools, options)
+    ) = LlmRequest(model, "system prompt", conversation, toolSetOf(tools, ToolNamingPolicy.OPENAI_COMPATIBLE), options)
 
     private fun body(index: Int = captured.lastIndex): JsonObject =
         Json.parseToJsonElement((captured[index].body as TextContent).text).jsonObject
@@ -399,8 +401,8 @@ class OpenAiCompatibleProviderTest {
         runTest {
             val create = tool("com.example.notes.NoteFunctions#createNote")
             val delete = tool("com.example.notes.NoteFunctions#deleteNote")
-            val createName = toolConverter.getToolName(create)
-            val deleteName = toolConverter.getToolName(delete)
+            val createName = aliasOf(create, ToolNamingPolicy.OPENAI_COMPATIBLE)
+            val deleteName = aliasOf(delete, ToolNamingPolicy.OPENAI_COMPATIBLE)
             val message =
                 """{"role":"assistant","content":null,"tool_calls":[
                     {"id":"call_a","type":"function","function":{"name":"$createName","arguments":"{\"title\":\"x\"}"}},
@@ -419,6 +421,46 @@ class OpenAiCompatibleProviderTest {
             assertNull(calls[2].functionId)
             assertEquals("mystery", calls[2].wireName)
             assertEquals(7, response.usage?.totalTokens)
+        }
+
+    @Test
+    fun `two apps exposing the same function id are declared under distinct names and resolve to their own package`() =
+        runTest {
+            val notes = tool("com.example.shared.Svc#send", packageName = "com.example.notes")
+            val chat = tool("com.example.shared.Svc#send", packageName = "com.example.chat")
+            val toolSet = toolSetOf(listOf(notes, chat), ToolNamingPolicy.OPENAI_COMPATIBLE)
+            val notesName = toolSet.registry.aliasFor(ToolRef("com.example.notes", notes.id))!!
+            val chatName = toolSet.registry.aliasFor(ToolRef("com.example.chat", chat.id))!!
+            val message =
+                """{"role":"assistant","content":null,"tool_calls":[
+                    {"id":"call_a","type":"function","function":{"name":"$notesName","arguments":"{}"}},
+                    {"id":"call_b","type":"function","function":{"name":"$chatName","arguments":"{}"}}]}"""
+            val provider = provider { json(completion(message, "tool_calls")) }
+
+            val response = provider.chat(request().copy(toolSet = toolSet)) as LlmResponse.Success
+
+            assertNotEquals(notesName, chatName)
+            val declared = body()["tools"]!!.jsonArray.map { it.jsonObject["function"]!!.jsonObject["name"]!!.jsonPrimitive.content }
+            assertEquals(setOf(notesName, chatName), declared.toSet())
+            assertEquals(
+                listOf("com.example.notes", "com.example.chat"),
+                response.turn.toolCalls.map { it.packageName },
+            )
+        }
+
+    @Test
+    fun `a name that is not a declared alias never resolves to a function`() =
+        runTest {
+            val create = tool("com.example.notes.NoteFunctions#createNote")
+            val message =
+                """{"role":"assistant","content":null,"tool_calls":[
+                    {"id":"call_a","type":"function","function":{"name":"com.example.notes/com.example.notes.NoteFunctions#createNote","arguments":"{}"}},
+                    {"id":"call_b","type":"function","function":{"name":"COM_EXAMPLE_NOTES_NOTEFUNCTIONS_CREATENOTE","arguments":"{}"}}]}"""
+            val provider = provider { json(completion(message, "tool_calls")) }
+
+            val response = provider.chat(request(tools = listOf(create))) as LlmResponse.Success
+
+            assertTrue(response.turn.toolCalls.all { it.functionId == null && it.packageName == null })
         }
 
     @Test
@@ -788,7 +830,7 @@ class OpenAiCompatibleProviderTest {
     fun `stream assembles tool call fragments by index and reports usage`() =
         runTest {
             val create = tool("com.example.notes.NoteFunctions#createNote")
-            val name = toolConverter.getToolName(create)
+            val name = aliasOf(create, ToolNamingPolicy.OPENAI_COMPATIBLE)
             val provider =
                 provider {
                     sseResponse(

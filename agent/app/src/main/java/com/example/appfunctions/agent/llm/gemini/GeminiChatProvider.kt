@@ -16,11 +16,14 @@
 package com.example.appfunctions.agent.llm.gemini
 
 import android.util.Log
-import androidx.appfunctions.metadata.AppFunctionMetadata
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.ServiceTier
 import com.example.appfunctions.agent.domain.LlmResponsePart
 import com.example.appfunctions.agent.domain.ToolOutput
+import com.example.appfunctions.agent.domain.tools.ToolNamingPolicy
+import com.example.appfunctions.agent.domain.tools.ToolRef
+import com.example.appfunctions.agent.domain.tools.ToolRegistry
+import com.example.appfunctions.agent.domain.tools.ToolSet
 import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
 import com.example.appfunctions.agent.llm.configuration.ToolCallingMode
 import com.example.appfunctions.agent.llm.core.AssistantPart
@@ -88,6 +91,7 @@ class GeminiChatProvider(
                 } else {
                     Support.Supported(GeminiProviderImpl.SUPPORTED_IMAGE_MIME_TYPES)
                 },
+            toolNaming = ToolNamingPolicy.GEMINI,
             generationParameters = setOf(GenerationParameter.SERVICE_TIER),
             contextWindowTokens = profile.contextWindowHint,
         )
@@ -105,7 +109,7 @@ class GeminiChatProvider(
             engine.generateResponse(
                 previousInteractionId = input.previousInteractionId,
                 input = input.input,
-                tools = if (capabilitiesFor(request.model).toolCalling.isSupported) request.tools else emptyList(),
+                toolSet = if (capabilitiesFor(request.model).toolCalling.isSupported) request.toolSet else ToolSet.NONE,
                 apiKey = apiKey,
                 modelName = request.model,
                 serviceTier = restricted.options.serviceTier ?: ServiceTier.STANDARD,
@@ -115,7 +119,7 @@ class GeminiChatProvider(
         return when (response) {
             is GeminiInteractionResult.Error ->
                 LlmResponse.Failure(response.error ?: LlmError.MalformedResponse(response.errorMessage))
-            is GeminiInteractionResult.Success -> response.toNeutral(request.model, request.tools, restricted.dropped)
+            is GeminiInteractionResult.Success -> response.toNeutral(request.model, request.toolSet.registry, restricted.dropped)
         }
     }
 
@@ -157,7 +161,7 @@ class GeminiChatProvider(
                 AnchoredInput(
                     anchorId,
                     GeminiInput.ToolResponse(
-                        last.results.map { ToolOutput(it.functionId, it.callId, it.result, it.images) },
+                        last.results.map { ToolOutput(it.functionId, it.callId, it.result, it.images, wireName = it.wireName) },
                     ),
                 )
             last is ConversationItem.AssistantTurn -> null
@@ -192,7 +196,7 @@ class GeminiChatProvider(
 
     private fun GeminiInteractionResult.Success.toNeutral(
         model: String,
-        tools: List<AppFunctionMetadata>,
+        registry: ToolRegistry,
         dropped: List<com.example.appfunctions.agent.llm.core.DroppedParameter>,
     ): LlmResponse.Success {
         val neutralParts =
@@ -203,7 +207,7 @@ class GeminiChatProvider(
                     is LlmResponsePart.ToolCall ->
                         AssistantPart.ToolCall(
                             callId = part.callId,
-                            wireName = engine.wireNameFor(part.functionId, tools),
+                            wireName = registry.aliasFor(ToolRef(part.packageName, part.functionId)) ?: part.functionId,
                             rawArguments = part.arguments.toJsonElement().toString(),
                             packageName = part.packageName,
                             functionId = part.functionId,

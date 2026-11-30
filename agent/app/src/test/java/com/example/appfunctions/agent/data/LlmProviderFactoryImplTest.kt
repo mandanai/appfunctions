@@ -22,9 +22,8 @@ import com.example.appfunctions.agent.llm.configuration.ProviderResolution
 import com.example.appfunctions.agent.llm.configuration.ProviderResolver
 import com.example.appfunctions.agent.llm.configuration.Secret
 import com.example.appfunctions.agent.llm.gemini.GeminiChatProvider
-import com.example.appfunctions.agent.llm.gemini.GeminiToolConverter
 import com.example.appfunctions.agent.llm.openai.OpenAiCompatibleProvider
-import com.example.appfunctions.agent.llm.openai.OpenAiToolConverter
+import com.example.appfunctions.agent.llm.openai.OpenAiToolRenderer
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respondOk
@@ -44,7 +43,7 @@ class LlmProviderFactoryImplTest {
             geminiEngine = mockk(relaxed = true),
             geminiLiveProvider = mockk(relaxed = true),
             httpClient = HttpClient(MockEngine { respondOk() }),
-            openAiToolConverter = OpenAiToolConverter(GeminiToolConverter()),
+            openAiToolRenderer = OpenAiToolRenderer(),
         )
 
     private val gemini = ProviderProfile.defaultGemini()

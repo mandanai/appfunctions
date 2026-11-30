@@ -22,6 +22,9 @@ import androidx.appfunctions.metadata.AppFunctionMetadata
 import androidx.appfunctions.metadata.AppFunctionPackageMetadata
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.ServiceTier
+import com.example.appfunctions.agent.domain.tools.ToolSet
+import com.example.appfunctions.agent.domain.tools.aliasOf
+import com.example.appfunctions.agent.domain.tools.toolSetOf
 import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.configuration.ProviderTimeouts
@@ -78,7 +81,6 @@ import org.junit.Before
 import org.junit.Test
 
 class GeminiChatProviderTest {
-    private val toolConverter = GeminiToolConverter()
     private val captured = mutableListOf<HttpRequestData>()
 
     @Before
@@ -98,7 +100,7 @@ class GeminiChatProviderTest {
             ) {
                 install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
             },
-            toolConverter,
+            GeminiToolRenderer(),
         )
 
     private fun MockRequestHandleScope.json(
@@ -136,7 +138,7 @@ class GeminiChatProviderTest {
         options: GenerationOptions = GenerationOptions(),
         tools: List<AppFunctionMetadata> = emptyList(),
         model: String = "gemini-3-flash",
-    ) = LlmRequest(model, "system prompt", conversation, tools, options)
+    ) = LlmRequest(model, "system prompt", conversation, toolSetOf(tools), options)
 
     private fun body(index: Int = captured.lastIndex): JsonObject =
         Json.parseToJsonElement((captured[index].body as TextContent).text).jsonObject
@@ -249,7 +251,7 @@ class GeminiChatProviderTest {
             direct.generateResponse(
                 previousInteractionId = "i1",
                 input = GeminiInput.UserMessage("new"),
-                tools = emptyList(),
+                toolSet = ToolSet.NONE,
                 apiKey = "key",
                 modelName = "gemini-3-flash",
                 systemInstruction = "system prompt",
@@ -263,7 +265,7 @@ class GeminiChatProviderTest {
     fun `tool results answer the calls of the last Gemini interaction`() =
         runTest {
             val create = tool("com.example.notes.NoteFunctions#createNote")
-            val call = AssistantPart.ToolCall("c1", toolConverter.getToolName(create), "{}", "com.example.notes", create.id)
+            val call = AssistantPart.ToolCall("c1", aliasOf(create), "{}", "com.example.notes", create.id)
             val results = ConversationItem.ToolResults(listOf(ToolResult("c1", call.wireName, create.id, "done")))
 
             provider().chat(request(listOf(UserMessage("hi"), gemini("i1", call), results), tools = listOf(create)))
@@ -345,7 +347,7 @@ class GeminiChatProviderTest {
     fun `a response becomes a neutral turn anchored on its interaction`() =
         runTest {
             val create = tool("com.example.notes.NoteFunctions#createNote")
-            val name = toolConverter.getToolName(create)
+            val name = aliasOf(create)
             val response =
                 provider {
                     json(
@@ -384,7 +386,7 @@ class GeminiChatProviderTest {
     fun `a call with non-object arguments is kept so it can be answered`() =
         runTest {
             val create = tool("com.example.notes.NoteFunctions#createNote")
-            val name = toolConverter.getToolName(create)
+            val name = aliasOf(create)
             val response =
                 provider {
                     json("""{"id":"i2","steps":[{"type":"function_call","id":"c7","name":"$name","arguments":"oops"}]}""")

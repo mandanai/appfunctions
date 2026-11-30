@@ -17,7 +17,9 @@ package com.example.appfunctions.agent.llm.openai
 
 import android.util.Log
 import com.example.appfunctions.agent.data.LlmProviderName
-import com.example.appfunctions.agent.domain.appfunction.selectDistinctTools
+import com.example.appfunctions.agent.domain.tools.ToolRef
+import com.example.appfunctions.agent.domain.tools.ToolRegistry
+import com.example.appfunctions.agent.domain.tools.ToolSet
 import com.example.appfunctions.agent.llm.configuration.AuthHeader
 import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
@@ -88,7 +90,7 @@ import kotlin.time.TimeSource
 class OpenAiCompatibleProvider(
     private val configuration: ProviderConfiguration.OpenAiCompatible,
     private val httpClient: HttpClient,
-    private val toolConverter: OpenAiToolConverter,
+    private val toolRenderer: OpenAiToolRenderer,
     private val retryPolicy: RetryPolicy = RetryPolicy(),
     private val random: Random = Random.Default,
     private val sleep: suspend (Duration) -> Unit = { delay(it.toMillis()) },
@@ -113,7 +115,7 @@ class OpenAiCompatibleProvider(
 
     private class BuiltRequest(
         val body: String,
-        val tools: List<androidx.appfunctions.metadata.AppFunctionMetadata>,
+        val registry: ToolRegistry,
         val dropped: List<DroppedParameter>,
     )
 
@@ -161,7 +163,7 @@ class OpenAiCompatibleProvider(
             }
         errorInSuccessBody(body, reply.status)?.let { return LlmResponse.Failure(it) }
         legacyCompletionsError(body)?.let { return LlmResponse.Failure(it) }
-        return parseChatCompletion(body, request.model, profile.id, built.tools, toolConverter, built.dropped)
+        return parseChatCompletion(body, request.model, profile.id, built.registry, built.dropped)
     }
 
     private sealed interface StreamEnd {
@@ -214,8 +216,7 @@ class OpenAiCompatibleProvider(
                                                 accumulator.assembledMessage(),
                                                 request.model,
                                                 profile.id,
-                                                built.tools,
-                                                toolConverter,
+                                                built.registry,
                                             ),
                                         finishReason = accumulator.finishReason.toFinishReason(),
                                         usage = accumulator.usage,
@@ -321,17 +322,9 @@ class OpenAiCompatibleProvider(
         restricted.dropped.forEach { Log.w(TAG, "Not sending ${it.parameter}: ${it.reason}") }
 
         val toolsAllowed = capabilities.toolCalling is Support.Supported
-        val tools = if (toolsAllowed) toolConverter.selectDistinctTools(request.tools) else emptyList()
-        val convertedTools =
-            tools.mapNotNull { tool ->
-                try {
-                    toolConverter.convert(tool)
-                } catch (e: IllegalArgumentException) {
-                    Log.e(TAG, "Failed to convert tool ${tool.id}: ${e.message}", e)
-                    null
-                }
-            }
-        val declaredTools = tools.filter { tool -> convertedTools.any { it.toolName() == toolConverter.getToolName(tool) } }
+        val toolSet = if (toolsAllowed) request.toolSet else ToolSet.NONE
+        val registry = toolSet.registry
+        val convertedTools = registry.declarations.map { toolRenderer.render(it, strict = it.ref in toolSet.strictEligible) }
 
         val messages =
             renderMessages(
@@ -339,7 +332,8 @@ class OpenAiCompatibleProvider(
                 TranscriptSanitizer.answerDanglingToolCalls(request.conversation),
                 profile.id,
             ) { call ->
-                call.functionId?.let { id -> declaredTools.find { it.id == id }?.let(toolConverter::getToolName) } ?: call.wireName
+                val ref = call.packageName?.let { pkg -> call.functionId?.let { id -> ToolRef(pkg, id) } }
+                ref?.let(registry::aliasFor) ?: capabilities.toolNaming.sanitize(call.wireName)
             }
         val options = restricted.options
         val limitName = (capabilities.outputLimit as? Support.Supported<OutputLimit>)?.detail?.wireName
@@ -365,14 +359,12 @@ class OpenAiCompatibleProvider(
             }
         val body = JsonObject(standardBody + extensionFields(standardBody))
         Log.d(TAG, "Chat request: model=${request.model} messages=${messages.size} tools=${convertedTools.size} stream=$stream")
-        return BuiltRequest(JSON.encodeToString(JsonElement.serializer(), body), declaredTools, restricted.dropped)
+        return BuiltRequest(JSON.encodeToString(JsonElement.serializer(), body), registry, restricted.dropped)
     }
 
     /** The profile's extra body fields, minus any the request already sets or the app reserves. */
     private fun extensionFields(standardBody: JsonObject): Map<String, JsonElement> =
         profile.extraBody.orEmpty().filterKeys { it !in standardBody && it !in ProviderProfileValidator.RESERVED_BODY_KEYS }
-
-    private fun JsonObject.toolName(): String? = ((this["function"] as? JsonObject)?.get("name") as? JsonPrimitive)?.contentOrNull
 
     private fun HttpRequestBuilder.applyCommon(
         body: String,

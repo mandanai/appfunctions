@@ -15,9 +15,9 @@
  */
 package com.example.appfunctions.agent.llm.gemini.live
 
-import androidx.appfunctions.metadata.AppFunctionMetadata
-import com.example.appfunctions.agent.domain.appfunction.ToolConverter
-import com.example.appfunctions.agent.llm.gemini.GeminiToolConverter
+import com.example.appfunctions.agent.domain.tools.ToolDeclaration
+import com.example.appfunctions.agent.domain.tools.ToolDeclarationRenderer
+import com.example.appfunctions.agent.llm.gemini.GeminiToolRenderer
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -25,23 +25,19 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Implementation of [ToolConverter] for Gemini Live (`BidiGenerateContent`) `FunctionDeclaration`
- * schemas, normalizing OpenAPI schema fields produced by [GeminiToolConverter].
+ * Renders Gemini Live (`BidiGenerateContent`) `FunctionDeclaration` schemas, normalizing the
+ * OpenAPI schema fields [GeminiToolRenderer] produces.
  */
 @Singleton
-class GeminiLiveToolConverter
+class GeminiLiveToolRenderer
     @Inject
     constructor(
-        private val geminiToolConverter: GeminiToolConverter,
-    ) : ToolConverter<JsonObject> {
-        override fun convert(tool: AppFunctionMetadata): JsonObject {
-            val baseSchema = geminiToolConverter.convert(tool)
-            return normalizeForLiveApi(baseSchema)
-        }
-
-        override fun getToolName(tool: AppFunctionMetadata): String {
-            return geminiToolConverter.getToolName(tool)
-        }
+        private val geminiToolRenderer: GeminiToolRenderer,
+    ) : ToolDeclarationRenderer<JsonObject> {
+        override fun render(
+            declaration: ToolDeclaration,
+            strict: Boolean,
+        ): JsonObject = normalizeForLiveApi(geminiToolRenderer.render(declaration, strict))
 
         private fun normalizeForLiveApi(obj: JsonObject): JsonObject {
             val typeValue = (obj[KEY_TYPE] as? JsonPrimitive)?.content

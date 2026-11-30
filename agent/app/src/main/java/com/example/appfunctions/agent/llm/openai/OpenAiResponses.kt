@@ -15,9 +15,8 @@
  */
 package com.example.appfunctions.agent.llm.openai
 
-import androidx.appfunctions.metadata.AppFunctionMetadata
 import com.example.appfunctions.agent.data.LlmProviderName
-import com.example.appfunctions.agent.domain.appfunction.findToolByName
+import com.example.appfunctions.agent.domain.tools.ToolRegistry
 import com.example.appfunctions.agent.llm.core.AssistantPart
 import com.example.appfunctions.agent.llm.core.ConversationItem
 import com.example.appfunctions.agent.llm.core.DroppedParameter
@@ -109,8 +108,7 @@ internal fun parseAssistantMessage(
     rawMessage: JsonObject,
     model: String,
     profileId: String,
-    tools: List<AppFunctionMetadata>,
-    toolConverter: OpenAiToolConverter,
+    registry: ToolRegistry,
 ): ConversationItem.AssistantTurn {
     val message = normalizeAssistantMessage(rawMessage)
     val parts = mutableListOf<AssistantPart>()
@@ -127,14 +125,14 @@ internal fun parseAssistantMessage(
                 null, JsonNull -> ""
                 else -> raw.toString()
             }
-        val tool = toolConverter.findToolByName(name, tools)
+        val tool = registry.resolve(name)
         parts +=
             AssistantPart.ToolCall(
                 callId = call.string("id").orEmpty(),
                 wireName = name,
                 rawArguments = arguments,
-                packageName = tool?.packageName,
-                functionId = tool?.id,
+                packageName = tool?.ref?.packageName,
+                functionId = tool?.ref?.functionId,
             )
     }
     return ConversationItem.AssistantTurn(
@@ -147,8 +145,7 @@ internal fun parseChatCompletion(
     body: JsonObject,
     model: String,
     profileId: String,
-    tools: List<AppFunctionMetadata>,
-    toolConverter: OpenAiToolConverter,
+    registry: ToolRegistry,
     dropped: List<DroppedParameter>,
 ): LlmResponse {
     val choice =
@@ -158,7 +155,7 @@ internal fun parseChatCompletion(
         choice["message"] as? JsonObject
             ?: return LlmResponse.Failure(LlmError.MalformedResponse("The response choice has no message"))
     return LlmResponse.Success(
-        turn = parseAssistantMessage(message, model, profileId, tools, toolConverter),
+        turn = parseAssistantMessage(message, model, profileId, registry),
         finishReason = choice.string("finish_reason").toFinishReason(),
         usage = body.toTokenUsage(),
         warnings = dropped,

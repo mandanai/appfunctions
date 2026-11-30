@@ -20,9 +20,8 @@ import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.configuration.Secret
 import com.example.appfunctions.agent.llm.core.LlmProvider
-import com.example.appfunctions.agent.llm.gemini.GeminiToolConverter
 import com.example.appfunctions.agent.llm.openai.OpenAiCompatibleProvider
-import com.example.appfunctions.agent.llm.openai.OpenAiToolConverter
+import com.example.appfunctions.agent.llm.openai.OpenAiToolRenderer
 import io.ktor.client.HttpClient
 import org.junit.runner.RunWith
 
@@ -50,6 +49,6 @@ class OpenAiCompatibleProviderIntegrationTest : LlmProviderIntegrationTestBase()
                 apiKey = Secret(apiKey),
             ),
             httpClient,
-            OpenAiToolConverter(GeminiToolConverter()),
+            OpenAiToolRenderer(),
         )
 }

@@ -18,7 +18,6 @@ package com.example.appfunctions.agent.domain
 import android.Manifest
 import android.util.Log
 import androidx.annotation.RequiresPermission
-import androidx.appfunctions.metadata.AppFunctionMetadata
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.SettingsRepository
 import com.example.appfunctions.agent.data.db.entities.MessageAttachment
@@ -35,6 +34,10 @@ import com.example.appfunctions.agent.domain.appfunction.ResolveRemoteFileToLoca
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
 import com.example.appfunctions.agent.domain.pendingintent.LaunchPendingIntentUseCase
+import com.example.appfunctions.agent.domain.tools.BuildToolSetUseCase
+import com.example.appfunctions.agent.domain.tools.ToolNamingPolicy
+import com.example.appfunctions.agent.domain.tools.ToolRef
+import com.example.appfunctions.agent.domain.tools.ToolSet
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.configuration.ProviderResolution
 import com.example.appfunctions.agent.llm.configuration.ProviderResolver
@@ -75,6 +78,7 @@ class LiveAgentOrchestrator
         private val settingsRepository: SettingsRepository,
         private val providerResolver: ProviderResolver,
         private val getAppFunctionsUseCase: GetAppFunctionsUseCase,
+        private val buildToolSetUseCase: BuildToolSetUseCase,
         private val resolveRemoteFileToLocalUriUseCase: ResolveRemoteFileToLocalUriUseCase,
         private val convertInputToAppFunctionDataUseCase: ConvertInputToAppFunctionDataUseCase,
         private val executeAppFunctionUseCase: ExecuteAppFunctionUseCase,
@@ -219,13 +223,14 @@ class LiveAgentOrchestrator
                             includeInternalTools = true,
                         ),
                     ).first().values.flatten()
+                val toolSet = buildToolSetUseCase.build(tools, ToolNamingPolicy.GEMINI)
                 currentCoroutineContext().ensureActive()
 
                 val voiceName = getVoiceName(providerName)
 
                 liveProvider.withSession(
                     apiKey = apiKey,
-                    tools = tools,
+                    toolSet = toolSet,
                     voiceName = voiceName,
                 ) { session ->
                     currentCoroutineContext().ensureActive()
@@ -255,7 +260,7 @@ class LiveAgentOrchestrator
                                         statusSink = statusSink,
                                         session = session,
                                         threadId = threadId,
-                                        tools = tools,
+                                        toolSet = toolSet,
                                         audioSession = audioSession,
                                         userTranscriptBuilder = userTranscriptBuilder,
                                         modelTranscriptBuilder = modelTranscriptBuilder,
@@ -317,7 +322,7 @@ class LiveAgentOrchestrator
             statusSink: suspend (LiveAgentStatus) -> Unit,
             session: LiveLlmSession,
             threadId: String,
-            tools: List<AppFunctionMetadata>,
+            toolSet: ToolSet,
             audioSession: LiveAudioSession,
             userTranscriptBuilder: StringBuilder,
             modelTranscriptBuilder: StringBuilder,
@@ -357,8 +362,11 @@ class LiveAgentOrchestrator
                                     statusSink = statusSink,
                                     threadId = threadId,
                                     toolCalls = event.calls,
-                                    tools = tools,
-                                )
+                                    toolSet = toolSet,
+                                ).map { output ->
+                                    val call = event.calls.firstOrNull { it.callId == output.callId }
+                                    output.copy(packageName = output.packageName ?: call?.packageName)
+                                }
                             session.sendToolResponses(toolOutputs)
                         } finally {
                             audioSession.resumeRecording()
@@ -391,7 +399,7 @@ class LiveAgentOrchestrator
             statusSink: suspend (LiveAgentStatus) -> Unit,
             threadId: String,
             toolCalls: List<LlmResponsePart.ToolCall>,
-            tools: List<AppFunctionMetadata>,
+            toolSet: ToolSet,
         ): List<ToolOutput> {
             val outputs = mutableListOf<ToolOutput>()
             val capturedAttachments = mutableListOf<MessageAttachment>()
@@ -401,9 +409,7 @@ class LiveAgentOrchestrator
                         LiveAgentStatus.InvokingTool(toolCall.functionId, toolCall.packageName),
                     )
                     val matchingTool =
-                        tools.find {
-                            it.packageName == toolCall.packageName && it.id == toolCall.functionId
-                        }
+                        toolSet.registry.declarationFor(ToolRef(toolCall.packageName, toolCall.functionId))?.source
                     if (matchingTool == null) {
                         outputs.add(
                             ToolOutput(

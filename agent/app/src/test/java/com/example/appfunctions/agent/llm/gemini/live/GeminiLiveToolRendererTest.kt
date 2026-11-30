@@ -15,32 +15,32 @@
  */
 package com.example.appfunctions.agent.llm.gemini.live
 
-import androidx.appfunctions.metadata.AppFunctionMetadata
-import com.example.appfunctions.agent.llm.gemini.GeminiToolConverter
+import com.example.appfunctions.agent.domain.tools.ToolDeclaration
+import com.example.appfunctions.agent.domain.tools.candidate
+import com.example.appfunctions.agent.llm.gemini.GeminiToolRenderer
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.verify
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
 
-class GeminiLiveToolConverterTest {
-    private lateinit var geminiToolConverter: GeminiToolConverter
-    private lateinit var converter: GeminiLiveToolConverter
-    private lateinit var tool: AppFunctionMetadata
+class GeminiLiveToolRendererTest {
+    private lateinit var geminiToolRenderer: GeminiToolRenderer
+    private lateinit var renderer: GeminiLiveToolRenderer
+    private lateinit var declaration: ToolDeclaration
 
     @Before
     fun setUp() {
-        geminiToolConverter = mockk()
-        converter = GeminiLiveToolConverter(geminiToolConverter)
-        tool = mockk()
+        geminiToolRenderer = mockk()
+        renderer = GeminiLiveToolRenderer(geminiToolRenderer)
+        declaration = ToolDeclaration("com_example_fn", candidate("fn"))
     }
 
     @Test
     fun convert_stringEnum_replacesEnumsKeyWithEnum() {
-        every { geminiToolConverter.convert(tool) } returns
+        every { geminiToolRenderer.render(declaration, any()) } returns
             Json.parseToJsonElement(
                 """
                 {
@@ -76,12 +76,12 @@ class GeminiLiveToolConverterTest {
                 """.trimIndent(),
             ).jsonObject
 
-        assertEquals(expected, converter.convert(tool))
+        assertEquals(expected, renderer.render(declaration))
     }
 
     @Test
     fun convert_nonStringEnum_omitsEnumsKey() {
-        every { geminiToolConverter.convert(tool) } returns
+        every { geminiToolRenderer.render(declaration, any()) } returns
             Json.parseToJsonElement(
                 """
                 {
@@ -116,12 +116,12 @@ class GeminiLiveToolConverterTest {
                 """.trimIndent(),
             ).jsonObject
 
-        assertEquals(expected, converter.convert(tool))
+        assertEquals(expected, renderer.render(declaration))
     }
 
     @Test
     fun convert_fileReferenceFormat_stripsFileReferenceRecursivelyAndKeepsOtherFormats() {
-        every { geminiToolConverter.convert(tool) } returns
+        every { geminiToolRenderer.render(declaration, any()) } returns
             Json.parseToJsonElement(
                 """
                 {
@@ -181,14 +181,6 @@ class GeminiLiveToolConverterTest {
                 """.trimIndent(),
             ).jsonObject
 
-        assertEquals(expected, converter.convert(tool))
-    }
-
-    @Test
-    fun getToolName_delegatesToGeminiToolConverter() {
-        every { geminiToolConverter.getToolName(tool) } returns "delegated_tool_name"
-
-        assertEquals("delegated_tool_name", converter.getToolName(tool))
-        verify(exactly = 1) { geminiToolConverter.getToolName(tool) }
+        assertEquals(expected, renderer.render(declaration))
     }
 }

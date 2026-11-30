@@ -36,6 +36,6 @@ class GeminiProviderImplIntegrationTest : LlmProviderIntegrationTestBase() {
     ): LlmProvider =
         GeminiChatProvider(
             ProviderConfiguration.Gemini(ProviderProfile.defaultGemini(), Secret(apiKey)),
-            GeminiProviderImpl(httpClient, GeminiToolConverter()),
+            GeminiProviderImpl(httpClient, GeminiToolRenderer()),
         )
 }

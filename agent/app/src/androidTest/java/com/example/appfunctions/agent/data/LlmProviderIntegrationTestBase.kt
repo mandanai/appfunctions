@@ -22,6 +22,8 @@ import androidx.appfunctions.metadata.AppFunctionParcelableTypeMetadata
 import androidx.appfunctions.metadata.AppFunctionResponseMetadata
 import androidx.appfunctions.metadata.AppFunctionStringTypeMetadata
 import androidx.test.platform.app.InstrumentationRegistry
+import com.example.appfunctions.agent.domain.tools.AppFunctionSchemaMapper
+import com.example.appfunctions.agent.domain.tools.BuildToolSetUseCase
 import com.example.appfunctions.agent.llm.core.AssistantPart
 import com.example.appfunctions.agent.llm.core.ConversationItem
 import com.example.appfunctions.agent.llm.core.LlmProvider
@@ -99,7 +101,7 @@ abstract class LlmProviderIntegrationTestBase {
                 model = modelName,
                 systemInstruction = "You are a helpful assistant.",
                 conversation = conversation,
-                tools = tools,
+                toolSet = BuildToolSetUseCase(AppFunctionSchemaMapper()).build(tools, provider.capabilitiesFor(modelName).toolNaming),
             ),
         )
 

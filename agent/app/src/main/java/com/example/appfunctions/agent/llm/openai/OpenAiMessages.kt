@@ -28,8 +28,6 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-private val INVALID_NAME_CHARS = Regex("[^a-zA-Z0-9_-]")
-
 /** Response-only fields that strict servers reject when an assistant message is sent back. */
 private val RESPONSE_ONLY_KEYS = setOf("refusal", "annotations", "audio", "index")
 
@@ -91,7 +89,7 @@ private fun renderAssistant(
                                 put(
                                     "function",
                                     buildJsonObject {
-                                        put("name", sanitizeToolName(toolName(call)))
+                                        put("name", toolName(call))
                                         put("arguments", call.rawArguments.ifBlank { "{}" })
                                     },
                                 )
@@ -105,8 +103,6 @@ private fun renderAssistant(
 }
 
 private fun JsonElement.isEmptyValue(): Boolean = this is JsonNull || (this is JsonArray && isEmpty()) || (this is JsonObject && isEmpty())
-
-internal fun sanitizeToolName(name: String): String = name.replace(INVALID_NAME_CHARS, "_").takeLast(OpenAiToolConverter.MAX_NAME_LENGTH)
 
 private fun toolMessage(result: ToolResult): JsonObject =
     buildJsonObject {

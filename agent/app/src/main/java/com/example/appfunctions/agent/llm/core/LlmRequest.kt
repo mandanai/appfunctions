@@ -15,8 +15,8 @@
  */
 package com.example.appfunctions.agent.llm.core
 
-import androidx.appfunctions.metadata.AppFunctionMetadata
 import com.example.appfunctions.agent.data.ServiceTier
+import com.example.appfunctions.agent.domain.tools.ToolSet
 
 /**
  * Generation settings the caller explicitly chose. A null field is never sent, and a set field is
@@ -35,6 +35,6 @@ data class LlmRequest(
     val model: String,
     val systemInstruction: String,
     val conversation: List<ConversationItem>,
-    val tools: List<AppFunctionMetadata> = emptyList(),
+    val toolSet: ToolSet = ToolSet.NONE,
     val options: GenerationOptions = GenerationOptions(),
 )

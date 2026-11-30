@@ -27,6 +27,8 @@ import com.example.appfunctions.agent.data.ServiceTier
 import com.example.appfunctions.agent.domain.LlmResponsePart
 import com.example.appfunctions.agent.domain.ToolOutput
 import com.example.appfunctions.agent.domain.ToolOutputImage
+import com.example.appfunctions.agent.domain.tools.ToolSet
+import com.example.appfunctions.agent.domain.tools.toolSetOf
 import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.configuration.Secret
@@ -64,7 +66,7 @@ import org.junit.Test
 import java.util.Base64
 
 class GeminiProviderImplTest {
-    private val toolConverter = GeminiToolConverter()
+    private val toolRenderer = GeminiToolRenderer()
 
     /** The Gemini models the API listed on 2026-11-23, in API order. All of them list generateContent. */
     private val apiModelIdsOn20261123 =
@@ -175,12 +177,12 @@ class GeminiProviderImplTest {
         val capturedRequestBodies = mutableListOf<String>()
         val httpClient =
             createCapturingHttpClient(HttpStatusCode.OK, responseJson, capturedRequestBodies)
-        val provider = GeminiProviderImpl(httpClient, toolConverter)
+        val provider = GeminiProviderImpl(httpClient, toolRenderer)
 
         provider.generateResponse(
             previousInteractionId = "interaction_1",
             input = input,
-            tools = tools,
+            toolSet = toolSetOf(tools),
             apiKey = "test_key",
             modelName = modelName,
         )
@@ -257,7 +259,7 @@ class GeminiProviderImplTest {
 
     /** Returns a [GeminiProviderImpl] whose models request lists [apiModelIds]. */
     private fun providerListing(apiModelIds: List<String>): GeminiProviderImpl =
-        GeminiProviderImpl(createMockHttpClient(HttpStatusCode.OK, modelsListResponse(apiModelIds)), toolConverter)
+        GeminiProviderImpl(createMockHttpClient(HttpStatusCode.OK, modelsListResponse(apiModelIds)), toolRenderer)
 
     /** Returns the names of the models [GeminiProviderImpl.getAvailableModels] returns when the API lists [apiModelIds]. */
     private suspend fun availableModelNames(apiModelIds: List<String>): List<String> =
@@ -267,13 +269,13 @@ class GeminiProviderImplTest {
     fun generateResponse_apiError_returnsError() =
         runBlocking {
             val httpClient = createMockHttpClient(HttpStatusCode.BadRequest, "Bad Request")
-            val provider = GeminiProviderImpl(httpClient, toolConverter)
+            val provider = GeminiProviderImpl(httpClient, toolRenderer)
 
             val response =
                 provider.generateResponse(
                     previousInteractionId = null,
                     input = GeminiInput.UserMessage("Hi"),
-                    tools = emptyList(),
+                    toolSet = ToolSet.NONE,
                     apiKey = "test_key",
                     modelName = "test_model",
                 )
@@ -288,13 +290,13 @@ class GeminiProviderImplTest {
         runBlocking {
             val mockEngine = MockEngine { _ -> throw Exception("Network connection failed") }
             val httpClient = HttpClient(mockEngine)
-            val provider = GeminiProviderImpl(httpClient, toolConverter)
+            val provider = GeminiProviderImpl(httpClient, toolRenderer)
 
             val response =
                 provider.generateResponse(
                     previousInteractionId = null,
                     input = GeminiInput.UserMessage("Hi"),
-                    tools = emptyList(),
+                    toolSet = ToolSet.NONE,
                     apiKey = "test_key",
                     modelName = "test_model",
                 )
@@ -320,13 +322,13 @@ class GeminiProviderImplTest {
                     .toString()
 
             val httpClient = createMockHttpClient(HttpStatusCode.OK, responseJson)
-            val provider = GeminiProviderImpl(httpClient, toolConverter)
+            val provider = GeminiProviderImpl(httpClient, toolRenderer)
 
             val response =
                 provider.generateResponse(
                     previousInteractionId = null,
                     input = GeminiInput.UserMessage("Hi"),
-                    tools = emptyList(),
+                    toolSet = ToolSet.NONE,
                     apiKey = "test_key",
                     modelName = "test_model",
                 )
@@ -358,13 +360,13 @@ class GeminiProviderImplTest {
                     .toString()
 
             val httpClient = createMockHttpClient(HttpStatusCode.OK, responseJson)
-            val provider = GeminiProviderImpl(httpClient, toolConverter)
+            val provider = GeminiProviderImpl(httpClient, toolRenderer)
 
             val response =
                 provider.generateResponse(
                     previousInteractionId = null,
                     input = GeminiInput.UserMessage("Hi"),
-                    tools = emptyList(),
+                    toolSet = ToolSet.NONE,
                     apiKey = "test_key",
                     modelName = "test_model",
                 )
@@ -418,13 +420,13 @@ class GeminiProviderImplTest {
             val capturedRequestBodies = mutableListOf<String>()
             val httpClient =
                 createCapturingHttpClient(HttpStatusCode.OK, responseJson, capturedRequestBodies)
-            val provider = GeminiProviderImpl(httpClient, toolConverter)
+            val provider = GeminiProviderImpl(httpClient, toolRenderer)
 
             val response =
                 provider.generateResponse(
                     previousInteractionId = null,
                     input = GeminiInput.UserMessage("Which fields does a note have?"),
-                    tools = tools,
+                    toolSet = toolSetOf(tools),
                     apiKey = "test_key",
                     modelName = "test_model",
                 )
@@ -437,10 +439,11 @@ class GeminiProviderImplTest {
                                 functionId = "$notesService#getNoteFieldDescriptions",
                                 callId = "call_456",
                                 result = """{"fields":["title","body"]}""",
+                                wireName = "com_example_app_feature_notes_ExampleNotesAppFunctionService_getNoteFieldDescriptions",
                             ),
                         ),
                     ),
-                tools = tools,
+                toolSet = toolSetOf(tools),
                 apiKey = "test_key",
                 modelName = "test_model",
             )
@@ -496,12 +499,12 @@ class GeminiProviderImplTest {
             val capturedRequestBodies = mutableListOf<String>()
             val httpClient =
                 createCapturingHttpClient(HttpStatusCode.OK, responseJson, capturedRequestBodies)
-            val provider = GeminiProviderImpl(httpClient, toolConverter)
+            val provider = GeminiProviderImpl(httpClient, toolRenderer)
 
             provider.generateResponse(
                 previousInteractionId = null,
                 input = GeminiInput.UserMessage("Hi"),
-                tools = emptyList(),
+                toolSet = ToolSet.NONE,
                 apiKey = "test_key",
                 modelName = "test_model",
             )
@@ -544,13 +547,13 @@ class GeminiProviderImplTest {
                     .toString()
 
             val httpClient = createMockHttpClient(HttpStatusCode.OK, responseJson)
-            val provider = GeminiProviderImpl(httpClient, toolConverter)
+            val provider = GeminiProviderImpl(httpClient, toolRenderer)
 
             val response =
                 provider.generateResponse(
                     previousInteractionId = null,
                     input = GeminiInput.UserMessage("Hi"),
-                    tools = emptyList(),
+                    toolSet = ToolSet.NONE,
                     apiKey = "test_key",
                     modelName = "test_model",
                 )
@@ -604,7 +607,7 @@ class GeminiProviderImplTest {
                     .toString()
 
             val httpClient = createMockHttpClient(HttpStatusCode.OK, responseJson)
-            val provider = GeminiProviderImpl(httpClient, toolConverter)
+            val provider = GeminiProviderImpl(httpClient, toolRenderer)
 
             val tool =
                 AppFunctionMetadata(
@@ -627,7 +630,7 @@ class GeminiProviderImplTest {
                 provider.generateResponse(
                     previousInteractionId = null,
                     input = GeminiInput.UserMessage("Hi"),
-                    tools = listOf(tool),
+                    toolSet = toolSetOf(listOf(tool)),
                     apiKey = "test_key",
                     modelName = "test_model",
                 )
@@ -680,13 +683,13 @@ class GeminiProviderImplTest {
                     .toString()
 
             val httpClient = createMockHttpClient(HttpStatusCode.OK, responseJson)
-            val provider = GeminiProviderImpl(httpClient, toolConverter)
+            val provider = GeminiProviderImpl(httpClient, toolRenderer)
 
             val response =
                 provider.generateResponse(
                     previousInteractionId = null,
                     input = GeminiInput.UserMessage("Hi"),
-                    tools = emptyList(),
+                    toolSet = ToolSet.NONE,
                     apiKey = "test_key",
                     modelName = "test_model",
                 )
@@ -711,12 +714,12 @@ class GeminiProviderImplTest {
             val capturedRequestBodies = mutableListOf<String>()
             val httpClient =
                 createCapturingHttpClient(HttpStatusCode.OK, responseJson, capturedRequestBodies)
-            val provider = GeminiProviderImpl(httpClient, toolConverter)
+            val provider = GeminiProviderImpl(httpClient, toolRenderer)
 
             provider.generateResponse(
                 previousInteractionId = null,
                 input = GeminiInput.UserMessage("Hi"),
-                tools = emptyList(),
+                toolSet = ToolSet.NONE,
                 apiKey = "test_key",
                 modelName = "test_model",
                 serviceTier = ServiceTier.PRIORITY,
@@ -733,12 +736,12 @@ class GeminiProviderImplTest {
             val capturedRequestBodies = mutableListOf<String>()
             val httpClient =
                 createCapturingHttpClient(HttpStatusCode.OK, responseJson, capturedRequestBodies)
-            val provider = GeminiProviderImpl(httpClient, toolConverter)
+            val provider = GeminiProviderImpl(httpClient, toolRenderer)
 
             provider.generateResponse(
                 previousInteractionId = null,
                 input = GeminiInput.UserMessage("Hi"),
-                tools = emptyList(),
+                toolSet = ToolSet.NONE,
                 apiKey = "test_key",
                 modelName = "test_model",
                 serviceTier = ServiceTier.STANDARD,
@@ -780,13 +783,13 @@ class GeminiProviderImplTest {
                     .toString()
 
             val httpClient = createMockHttpClient(HttpStatusCode.OK, responseJson)
-            val provider = GeminiProviderImpl(httpClient, toolConverter)
+            val provider = GeminiProviderImpl(httpClient, toolRenderer)
 
             val response =
                 provider.generateResponse(
                     previousInteractionId = null,
                     input = GeminiInput.UserMessage("Hi"),
-                    tools = emptyList(),
+                    toolSet = ToolSet.NONE,
                     apiKey = "test_key",
                     modelName = "test_model",
                     serviceTier = ServiceTier.PRIORITY,
@@ -1066,7 +1069,7 @@ class GeminiProviderImplTest {
                     .toString()
 
             val httpClient = createMockHttpClient(HttpStatusCode.OK, responseJson)
-            val provider = GeminiProviderImpl(httpClient, toolConverter)
+            val provider = GeminiProviderImpl(httpClient, toolRenderer)
 
             val models = provider.getAvailableModels("test_key")
 
@@ -1077,7 +1080,7 @@ class GeminiProviderImplTest {
     fun getAvailableModels_blankApiKey_returnsEmptyList() =
         runBlocking {
             val httpClient = createMockHttpClient(HttpStatusCode.OK, "{}")
-            val provider = GeminiProviderImpl(httpClient, toolConverter)
+            val provider = GeminiProviderImpl(httpClient, toolRenderer)
 
             val models = provider.getAvailableModels("")
 
@@ -1088,7 +1091,7 @@ class GeminiProviderImplTest {
     fun getAvailableModels_apiError_returnsEmptyList() =
         runBlocking {
             val httpClient = createMockHttpClient(HttpStatusCode.InternalServerError, "Error")
-            val provider = GeminiProviderImpl(httpClient, toolConverter)
+            val provider = GeminiProviderImpl(httpClient, toolRenderer)
 
             val models = provider.getAvailableModels("test_key")
 

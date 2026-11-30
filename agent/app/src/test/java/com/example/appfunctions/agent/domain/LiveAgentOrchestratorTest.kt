@@ -40,6 +40,7 @@ import com.example.appfunctions.agent.domain.appfunction.ResolveRemoteFileToLoca
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
 import com.example.appfunctions.agent.domain.pendingintent.LaunchPendingIntentUseCase
+import com.example.appfunctions.agent.domain.tools.buildToolSetUseCase
 import com.example.appfunctions.agent.llm.configuration.BuiltInGeminiKey
 import com.example.appfunctions.agent.llm.configuration.CredentialRef
 import com.example.appfunctions.agent.llm.configuration.DefaultProviderResolver
@@ -143,6 +144,7 @@ class LiveAgentOrchestratorTest {
             settingsRepository = settingsRepository,
             providerResolver = DefaultProviderResolver(FakeProviderProfileRepository(), credentials, BuiltInGeminiKey(null)),
             getAppFunctionsUseCase = getAppFunctionsUseCase,
+            buildToolSetUseCase = buildToolSetUseCase(),
             resolveRemoteFileToLocalUriUseCase = resolveRemoteFileToLocalUriUseCase,
             convertInputToAppFunctionDataUseCase = convertInputToAppFunctionDataUseCase,
             executeAppFunctionUseCase = executeAppFunctionUseCase,

@@ -26,8 +26,10 @@ import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.domain.LiveAudioConfig
 import com.example.appfunctions.agent.domain.LiveLlmEvent
 import com.example.appfunctions.agent.domain.ToolOutput
+import com.example.appfunctions.agent.domain.tools.ToolSet
+import com.example.appfunctions.agent.domain.tools.toolSetOf
 import com.example.appfunctions.agent.domain.withSession
-import com.example.appfunctions.agent.llm.gemini.GeminiToolConverter
+import com.example.appfunctions.agent.llm.gemini.GeminiToolRenderer
 import io.ktor.websocket.CloseReason
 import io.ktor.websocket.DefaultWebSocketSession
 import io.ktor.websocket.Frame
@@ -60,7 +62,7 @@ import java.util.Base64
 import kotlin.coroutines.CoroutineContext
 
 class GeminiLiveProviderImplTest {
-    private lateinit var toolConverter: GeminiLiveToolConverter
+    private lateinit var toolRenderer: GeminiLiveToolRenderer
 
     @Before
     fun setUp() {
@@ -70,7 +72,7 @@ class GeminiLiveProviderImplTest {
         every { Log.w(any<String>(), any<String>(), any()) } returns 0
         every { Log.e(any(), any(), any()) } returns 0
 
-        toolConverter = GeminiLiveToolConverter(GeminiToolConverter())
+        toolRenderer = GeminiLiveToolRenderer(GeminiToolRenderer())
     }
 
     @Test
@@ -95,7 +97,7 @@ class GeminiLiveProviderImplTest {
 
             provider.withSession(
                 apiKey = "secret-key",
-                tools = listOf(tool),
+                toolSet = toolSetOf(listOf(tool)),
                 voiceName = GeminiLiveVoice.AOEDE.apiName,
             ) { session ->
                 assertEquals(
@@ -177,7 +179,7 @@ class GeminiLiveProviderImplTest {
                 }
 
             try {
-                provider.connect(apiKey = "key-123", tools = emptyList())
+                provider.connect(apiKey = "key-123", toolSet = ToolSet.NONE)
                 fail("Expected IllegalStateException")
             } catch (e: IllegalStateException) {
                 assertTrue(e.message!!.contains("setupComplete"))
@@ -197,7 +199,7 @@ class GeminiLiveProviderImplTest {
                 }
 
             try {
-                provider.connect(apiKey = "key-123", tools = emptyList())
+                provider.connect(apiKey = "key-123", toolSet = ToolSet.NONE)
                 fail("Expected IllegalStateException")
             } catch (e: IllegalStateException) {
                 assertTrue(e.message!!.startsWith("Unexpected setup response:"))
@@ -217,7 +219,7 @@ class GeminiLiveProviderImplTest {
             val provider = createProvider { wsSession }
 
             try {
-                provider.connect(apiKey = "key-123", tools = emptyList())
+                provider.connect(apiKey = "key-123", toolSet = ToolSet.NONE)
                 fail("Expected CancellationException")
             } catch (e: CancellationException) {
                 assertEquals("Handshake cancelled", e.message)
@@ -239,7 +241,7 @@ class GeminiLiveProviderImplTest {
             val provider = createProvider { wsSession }
 
             try {
-                provider.connect(apiKey = "key-123", tools = emptyList())
+                provider.connect(apiKey = "key-123", toolSet = ToolSet.NONE)
                 fail("Expected IllegalStateException")
             } catch (e: IllegalStateException) {
                 assertTrue(e.message!!.contains("code=1011"))
@@ -264,7 +266,7 @@ class GeminiLiveProviderImplTest {
                     )
                 }
 
-            providerNormal.withSession(apiKey = "key-123", tools = emptyList()) {}
+            providerNormal.withSession(apiKey = "key-123", toolSet = ToolSet.NONE) {}
 
             assertEquals(
                 listOf(CloseReason(CloseReason.Codes.NORMAL, "Session ended by client")),
@@ -286,7 +288,7 @@ class GeminiLiveProviderImplTest {
                 }
 
             try {
-                providerFailing.withSession(apiKey = "key-123", tools = emptyList()) {
+                providerFailing.withSession(apiKey = "key-123", toolSet = ToolSet.NONE) {
                     throw IllegalStateException("Caller failed")
                 }
                 fail("Expected IllegalStateException")
@@ -321,7 +323,7 @@ class GeminiLiveProviderImplTest {
                 }
 
             val receivedEvents = mutableListOf<LiveLlmEvent>()
-            provider.withSession(apiKey = "key-123", tools = emptyList()) { session ->
+            provider.withSession(apiKey = "key-123", toolSet = ToolSet.NONE) { session ->
                 receivedEvents.addAll(session.events.toList())
             }
 
@@ -345,7 +347,7 @@ class GeminiLiveProviderImplTest {
                     )
                 }
 
-            provider.withSession(apiKey = "key-123", tools = emptyList()) { session ->
+            provider.withSession(apiKey = "key-123", toolSet = ToolSet.NONE) { session ->
                 session.sendAudio(pcmBytes = byteArrayOf(1, 2, 3), sampleRateHz = 16_000)
             }
 
@@ -513,7 +515,7 @@ class GeminiLiveProviderImplTest {
                 }
 
             val receivedEvents = mutableListOf<LiveLlmEvent>()
-            provider.withSession(apiKey = "key-123", tools = listOf(tool)) { session ->
+            provider.withSession(apiKey = "key-123", toolSet = toolSetOf(listOf(tool))) { session ->
                 receivedEvents.addAll(session.events.toList())
                 session.sendToolResponses(
                     listOf(
@@ -521,6 +523,7 @@ class GeminiLiveProviderImplTest {
                             functionId = tool.id,
                             callId = "call-1",
                             result = """{"noteId":"n-1"}""",
+                            packageName = tool.packageName,
                         ),
                     ),
                 )
@@ -634,7 +637,7 @@ class GeminiLiveProviderImplTest {
                 }
 
             val receivedEvents = mutableListOf<LiveLlmEvent>()
-            provider.withSession(apiKey = "key-123", tools = listOf(createNoteTool, fieldsTool)) { session ->
+            provider.withSession(apiKey = "key-123", toolSet = toolSetOf(listOf(createNoteTool, fieldsTool))) { session ->
                 receivedEvents.addAll(session.events.toList())
                 session.sendToolResponses(
                     listOf(
@@ -642,6 +645,7 @@ class GeminiLiveProviderImplTest {
                             functionId = createNoteTool.id,
                             callId = "call-1",
                             result = """{"noteId":"n-1"}""",
+                            packageName = createNoteTool.packageName,
                         ),
                     ),
                 )
@@ -699,7 +703,7 @@ class GeminiLiveProviderImplTest {
                 }
 
             val receivedEvents = mutableListOf<LiveLlmEvent>()
-            provider.withSession(apiKey = "key-123", tools = emptyList()) { session ->
+            provider.withSession(apiKey = "key-123", toolSet = ToolSet.NONE) { session ->
                 receivedEvents.addAll(session.events.toList())
             }
 
@@ -725,7 +729,7 @@ class GeminiLiveProviderImplTest {
                 }
 
             val closeEvents = mutableListOf<LiveLlmEvent>()
-            providerClose.withSession(apiKey = "bad-key", tools = emptyList()) { session ->
+            providerClose.withSession(apiKey = "bad-key", toolSet = ToolSet.NONE) { session ->
                 closeEvents.addAll(session.events.toList())
             }
 
@@ -751,7 +755,7 @@ class GeminiLiveProviderImplTest {
 
             val providerError = createProvider { wsSession }
             val transportEvents = mutableListOf<LiveLlmEvent>()
-            providerError.withSession(apiKey = "key-123", tools = emptyList()) { session ->
+            providerError.withSession(apiKey = "key-123", toolSet = ToolSet.NONE) { session ->
                 transportEvents.addAll(session.events.toList())
             }
 
@@ -787,7 +791,7 @@ class GeminiLiveProviderImplTest {
             }
 
         val receivedEvents = mutableListOf<LiveLlmEvent>()
-        provider.withSession(apiKey = "key-123", tools = tools) { session ->
+        provider.withSession(apiKey = "key-123", toolSet = toolSetOf(tools)) { session ->
             receivedEvents.addAll(session.events.toList())
         }
         return receivedEvents
@@ -795,7 +799,7 @@ class GeminiLiveProviderImplTest {
 
     private fun createProvider(connector: suspend (String) -> WebSocketSession): GeminiLiveProviderImpl =
         GeminiLiveProviderImpl(
-            toolConverter = toolConverter,
+            toolRenderer = toolRenderer,
             webSocketConnector = connector,
         )
 

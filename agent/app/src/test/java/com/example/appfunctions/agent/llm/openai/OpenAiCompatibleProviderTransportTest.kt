@@ -21,6 +21,8 @@ import androidx.appfunctions.metadata.AppFunctionComponentsMetadata
 import androidx.appfunctions.metadata.AppFunctionMetadata
 import androidx.appfunctions.metadata.AppFunctionPackageMetadata
 import com.example.appfunctions.agent.data.LlmProviderName
+import com.example.appfunctions.agent.domain.tools.ToolNamingPolicy
+import com.example.appfunctions.agent.domain.tools.toolSetOf
 import com.example.appfunctions.agent.llm.configuration.AuthHeader
 import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
@@ -36,7 +38,6 @@ import com.example.appfunctions.agent.llm.core.LlmRequest
 import com.example.appfunctions.agent.llm.core.LlmResponse
 import com.example.appfunctions.agent.llm.core.LlmStreamEvent
 import com.example.appfunctions.agent.llm.core.NetworkFailureKind
-import com.example.appfunctions.agent.llm.gemini.GeminiToolConverter
 import com.example.appfunctions.agent.llm.transport.RetryPolicy
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -81,7 +82,6 @@ import kotlin.random.Random
 
 /** The wire behaviour of [OpenAiCompatibleProvider]: authentication, headers, redirects, failures and retries. */
 class OpenAiCompatibleProviderTransportTest {
-    private val toolConverter = OpenAiToolConverter(GeminiToolConverter())
     private val captured = mutableListOf<HttpRequestData>()
     private val waits = mutableListOf<Duration>()
 
@@ -123,7 +123,7 @@ class OpenAiCompatibleProviderTransportTest {
         return OpenAiCompatibleProvider(
             ProviderConfiguration.OpenAiCompatible(profile, baseUrl, apiKey?.let(::Secret)),
             client,
-            toolConverter,
+            OpenAiToolRenderer(),
             retryPolicy = policy,
             random = Random(7),
             sleep = { waits += it },
@@ -149,7 +149,13 @@ class OpenAiCompatibleProviderTransportTest {
     private val ok = completion("""{"role":"assistant","content":"Hello"}""")
 
     private fun request(tools: List<AppFunctionMetadata> = emptyList()) =
-        LlmRequest("gpt-4o", "system", listOf(ConversationItem.UserMessage("hi")), tools, GenerationOptions())
+        LlmRequest(
+            "gpt-4o",
+            "system",
+            listOf(ConversationItem.UserMessage("hi")),
+            toolSetOf(tools, ToolNamingPolicy.OPENAI_COMPATIBLE),
+            GenerationOptions(),
+        )
 
     private fun body(index: Int = captured.lastIndex): JsonObject =
         Json.parseToJsonElement((captured[index].body as TextContent).text).jsonObject

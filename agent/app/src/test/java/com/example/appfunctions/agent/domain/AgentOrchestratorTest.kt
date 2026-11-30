@@ -58,6 +58,8 @@ import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
 import com.example.appfunctions.agent.domain.chat.UpdateMessageParams
 import com.example.appfunctions.agent.domain.chat.UpdateMessageUseCase
 import com.example.appfunctions.agent.domain.pendingintent.SavePendingIntentUseCase
+import com.example.appfunctions.agent.domain.tools.buildToolSetUseCase
+import com.example.appfunctions.agent.domain.tools.sources
 import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.configuration.ProviderResolver
@@ -144,6 +146,7 @@ class AgentOrchestratorTest {
                 providerResolver = providerResolver,
                 settingsRepository = settingsRepository,
                 getAppFunctionsUseCase = getAppFunctionsUseCase,
+                buildToolSetUseCase = buildToolSetUseCase(),
                 resolveRemoteFileToLocalUriUseCase = resolveRemoteFileToLocalUriUseCase,
                 convertInputToAppFunctionDataUseCase = convertInputToAppFunctionDataUseCase,
                 executeAppFunctionUseCase = executeAppFunctionUseCase,
@@ -289,7 +292,7 @@ class AgentOrchestratorTest {
                         it.anchorId() == null && it.lastInput() ==
                             LlmInput.UserMessage(
                                 "run geo code address for n1c4ag",
-                            ) && it.tools == listOf(tool1)
+                            ) && it.toolSet.sources == listOf(tool1)
                     },
                 )
             }
@@ -332,7 +335,7 @@ class AgentOrchestratorTest {
                         it.anchorId() == null && it.lastInput() ==
                             LlmInput.UserMessage(
                                 "run geo code address for n1c4ag",
-                            ) && it.tools == listOf(tool1, tool2)
+                            ) && it.toolSet.sources == listOf(tool1, tool2)
                     },
                 )
             }
@@ -462,7 +465,7 @@ class AgentOrchestratorTest {
                                         result = expectedErrorOutput,
                                     ),
                                 ),
-                            ) && it.tools == listOf(tool1)
+                            ) && it.toolSet.sources == listOf(tool1)
                     },
                 )
             }
@@ -1028,7 +1031,7 @@ class AgentOrchestratorTest {
                 getAppFunctionsUseCase(match { it.progressiveToolDisclosure })
             }
             coVerify {
-                llmProvider.chat(match { it.anchorId() == null && it.tools == listOf(createNoteTool) })
+                llmProvider.chat(match { it.anchorId() == null && it.toolSet.sources == listOf(createNoteTool) })
             }
         }
 
@@ -1052,7 +1055,7 @@ class AgentOrchestratorTest {
                 getAppFunctionsUseCase(match { it.progressiveToolDisclosure })
             }
             coVerify {
-                llmProvider.chat(match { it.anchorId() == null && it.tools == listOf(createNoteTool) })
+                llmProvider.chat(match { it.anchorId() == null && it.toolSet.sources == listOf(createNoteTool) })
             }
         }
 
@@ -1369,7 +1372,7 @@ class AgentOrchestratorTest {
 
             agentOrchestrator.observeAndProcessMessages(threadId)
 
-            assertEquals(emptyList<AppFunctionMetadata>(), fake.requests.single().tools)
+            assertEquals(emptyList<AppFunctionMetadata>(), fake.requests.single().toolSet.sources)
             verify(exactly = 0) { getAppFunctionsUseCase(any()) }
         }
 
@@ -1605,7 +1608,7 @@ class AgentOrchestratorTest {
         coEvery { llmProvider.chat(any()) } answers {
             val request = firstArg<LlmRequest>()
             capturedInputs.add(request.lastInput())
-            capturedTools.add(request.tools)
+            capturedTools.add(request.toolSet.sources)
             statusesAtCall.add(agentOrchestrator.status.value)
             queue.removeFirst()
         }

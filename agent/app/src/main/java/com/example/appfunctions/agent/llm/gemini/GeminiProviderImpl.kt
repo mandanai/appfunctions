@@ -16,15 +16,12 @@
 package com.example.appfunctions.agent.llm.gemini
 
 import android.util.Log
-import androidx.appfunctions.metadata.AppFunctionMetadata
 import com.example.appfunctions.agent.data.ServiceTier
 import com.example.appfunctions.agent.domain.AgentSystemInstruction
 import com.example.appfunctions.agent.domain.LlmResponsePart
 import com.example.appfunctions.agent.domain.ToolOutput
-import com.example.appfunctions.agent.domain.appfunction.findToolByName
-import com.example.appfunctions.agent.domain.appfunction.resolveToolName
-import com.example.appfunctions.agent.domain.appfunction.selectDistinctTools
 import com.example.appfunctions.agent.domain.toArgumentsMap
+import com.example.appfunctions.agent.domain.tools.ToolSet
 import com.example.appfunctions.agent.llm.configuration.ProviderTimeouts
 import com.example.appfunctions.agent.llm.core.LlmError
 import com.example.appfunctions.agent.llm.core.ModelDiscoveryResult
@@ -65,7 +62,7 @@ class GeminiProviderImpl
     @Inject
     constructor(
         private val httpClient: HttpClient,
-        private val toolConverter: GeminiToolConverter,
+        private val toolRenderer: GeminiToolRenderer,
     ) {
         val defaultModelName: String = DEFAULT_MODEL_NAME
 
@@ -166,7 +163,7 @@ class GeminiProviderImpl
         internal suspend fun generateResponse(
             previousInteractionId: String?,
             input: GeminiInput,
-            tools: List<AppFunctionMetadata>,
+            toolSet: ToolSet,
             apiKey: String,
             modelName: String,
             serviceTier: ServiceTier = ServiceTier.STANDARD,
@@ -174,20 +171,12 @@ class GeminiProviderImpl
             timeouts: ProviderTimeouts = ProviderTimeouts(),
         ): GeminiInteractionResult {
             val convertedTools =
-                toolConverter
-                    .selectDistinctTools(tools)
-                    .mapNotNull { tool ->
-                        try {
-                            buildJsonObject {
-                                put(KEY_TYPE, JsonPrimitive(VALUE_FUNCTION))
-                                val functionSchema = toolConverter.convert(tool)
-                                functionSchema.forEach { (key, value) -> put(key, value) }
-                            }
-                        } catch (e: IllegalArgumentException) {
-                            Log.e(TAG, "Failed to convert tool ${tool.id}: ${e.message}", e)
-                            null
-                        }
+                toolSet.registry.declarations.map { declaration ->
+                    buildJsonObject {
+                        put(KEY_TYPE, JsonPrimitive(VALUE_FUNCTION))
+                        toolRenderer.render(declaration).forEach { (key, value) -> put(key, value) }
                     }
+                }
 
             val requestBody =
                 buildJsonObject {
@@ -204,8 +193,7 @@ class GeminiProviderImpl
                             val inputElement =
                                 buildJsonArray {
                                     input.outputs.forEach { output ->
-                                        val mappedName =
-                                            toolConverter.resolveToolName(output.functionId, tools)
+                                        val mappedName = output.wireName ?: output.functionId
 
                                         add(
                                             buildJsonObject {
@@ -264,7 +252,7 @@ class GeminiProviderImpl
             }
 
             return try {
-                parseInteraction(responseBodyText, tools, serviceTier)
+                parseInteraction(responseBodyText, toolSet, serviceTier)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: IllegalArgumentException) {
@@ -278,7 +266,7 @@ class GeminiProviderImpl
 
         private fun parseInteraction(
             responseBodyText: String,
-            tools: List<AppFunctionMetadata>,
+            toolSet: ToolSet,
             serviceTier: ServiceTier,
         ): GeminiInteractionResult {
             val jsonResponse = Json.parseToJsonElement(responseBodyText).jsonObject
@@ -337,7 +325,7 @@ class GeminiProviderImpl
                                 ?: return GeminiInteractionResult.Error(
                                     "Function call missing call_id in response",
                                 )
-                        val matchingTool = toolConverter.findToolByName(name, tools)
+                        val matchingTool = toolSet.registry.resolve(name)
                         if (matchingTool == null) {
                             // Let the caller answer with a recoverable error instead of failing the
                             // whole turn (e.g. the model called a function it saw earlier in the
@@ -358,8 +346,8 @@ class GeminiProviderImpl
                             continue
                         }
 
-                        val packageName = matchingTool.packageName
-                        val functionId = matchingTool.id
+                        val packageName = matchingTool.ref.packageName
+                        val functionId = matchingTool.ref.functionId
 
                         val argumentsMap = (rawArguments as? JsonObject).toArgumentsMap()
                         parts.add(
@@ -381,12 +369,6 @@ class GeminiProviderImpl
                 parts = parts,
             )
         }
-
-        /** The name the model sees for [functionId] among [tools]. */
-        fun wireNameFor(
-            functionId: String,
-            tools: List<AppFunctionMetadata>,
-        ): String = toolConverter.resolveToolName(functionId, tools)
 
         /**
          * Builds the result of a `function_result`: the result text, followed by the images the

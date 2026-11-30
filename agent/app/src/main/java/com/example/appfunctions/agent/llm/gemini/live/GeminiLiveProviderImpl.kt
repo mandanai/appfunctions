@@ -17,7 +17,6 @@ package com.example.appfunctions.agent.llm.gemini.live
 
 import android.util.Log
 import androidx.annotation.VisibleForTesting
-import androidx.appfunctions.metadata.AppFunctionMetadata
 import com.example.appfunctions.agent.data.LlmModel
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.domain.LiveAudioConfig
@@ -26,10 +25,9 @@ import com.example.appfunctions.agent.domain.LiveLlmProvider
 import com.example.appfunctions.agent.domain.LiveLlmSession
 import com.example.appfunctions.agent.domain.LlmResponsePart
 import com.example.appfunctions.agent.domain.ToolOutput
-import com.example.appfunctions.agent.domain.appfunction.findToolByName
-import com.example.appfunctions.agent.domain.appfunction.resolveToolName
-import com.example.appfunctions.agent.domain.appfunction.selectDistinctTools
 import com.example.appfunctions.agent.domain.toArgumentsMap
+import com.example.appfunctions.agent.domain.tools.ToolRef
+import com.example.appfunctions.agent.domain.tools.ToolSet
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.websocket.webSocketSession
 import io.ktor.websocket.CloseReason
@@ -74,7 +72,7 @@ import javax.inject.Singleton
 class GeminiLiveProviderImpl
     @VisibleForTesting
     internal constructor(
-        private val toolConverter: GeminiLiveToolConverter,
+        private val toolRenderer: GeminiLiveToolRenderer,
         private val webSocketConnector: suspend (wsUrl: String) -> WebSocketSession,
     ) : LiveLlmProvider {
         override val liveModel: LlmModel = LlmModel(LlmProviderName.GEMINI, LIVE_MODEL_ID)
@@ -82,15 +80,15 @@ class GeminiLiveProviderImpl
         @Inject
         constructor(
             httpClient: HttpClient,
-            toolConverter: GeminiLiveToolConverter,
+            toolRenderer: GeminiLiveToolRenderer,
         ) : this(
-            toolConverter = toolConverter,
+            toolRenderer = toolRenderer,
             webSocketConnector = { wsUrl -> httpClient.webSocketSession(urlString = wsUrl) },
         )
 
         override suspend fun connect(
             apiKey: String,
-            tools: List<AppFunctionMetadata>,
+            toolSet: ToolSet,
             voiceName: String?,
         ): LiveLlmSession {
             val resolvedVoiceName =
@@ -98,7 +96,7 @@ class GeminiLiveProviderImpl
             val wsUrl = "$GEMINI_LIVE_WS_URL?key=$apiKey"
             val webSocketSession = webSocketConnector(wsUrl)
             try {
-                val setupMessage = buildSetupMessage(tools = tools, voiceName = resolvedVoiceName)
+                val setupMessage = buildSetupMessage(toolSet = toolSet, voiceName = resolvedVoiceName)
                 Log.d(
                     TAG,
                     "Sending Gemini Live setup for model $LIVE_MODEL_NAME (voice=$resolvedVoiceName)",
@@ -123,7 +121,7 @@ class GeminiLiveProviderImpl
                     throw IllegalStateException("Unexpected setup response: $firstFrameText")
                 }
 
-                return createSession(webSocketSession = webSocketSession, tools = tools)
+                return createSession(webSocketSession = webSocketSession, toolSet = toolSet)
             } catch (t: Throwable) {
                 withContext(NonCancellable) {
                     closeWebSocketQuietly(webSocketSession)
@@ -134,7 +132,7 @@ class GeminiLiveProviderImpl
 
         private fun createSession(
             webSocketSession: WebSocketSession,
-            tools: List<AppFunctionMetadata>,
+            toolSet: ToolSet,
         ): LiveLlmSession =
             object : LiveLlmSession {
                 override val audioConfig: LiveAudioConfig =
@@ -176,7 +174,7 @@ class GeminiLiveProviderImpl
                                     continue
                                 }
 
-                            for (event in parseServerMessage(serverJson, tools)) {
+                            for (event in parseServerMessage(serverJson, toolSet)) {
                                 emit(event)
                             }
                         }
@@ -195,7 +193,7 @@ class GeminiLiveProviderImpl
                 }
 
                 override suspend fun sendToolResponses(outputs: List<ToolOutput>) {
-                    val toolResponseMessage = buildToolResponseMessage(outputs, tools)
+                    val toolResponseMessage = buildToolResponseMessage(outputs, toolSet)
                     Log.d(TAG, "Sending Gemini Live toolResponse: $toolResponseMessage")
                     webSocketSession.send(Frame.Text(toolResponseMessage.toString()))
                 }
@@ -265,7 +263,7 @@ class GeminiLiveProviderImpl
 
         private fun parseServerMessage(
             serverJson: JsonObject,
-            tools: List<AppFunctionMetadata>,
+            toolSet: ToolSet,
         ): List<LiveLlmEvent> {
             val events = mutableListOf<LiveLlmEvent>()
             if (KEY_SERVER_CONTENT in serverJson) {
@@ -285,7 +283,7 @@ class GeminiLiveProviderImpl
             if (KEY_TOOL_CALL in serverJson) {
                 val toolCallObj = serverJson[KEY_TOOL_CALL]?.jsonObject
                 if (toolCallObj != null) {
-                    events.addAll(parseToolCall(toolCallObj, tools))
+                    events.addAll(parseToolCall(toolCallObj, toolSet))
                 } else {
                     events.add(
                         LiveLlmEvent.Error(
@@ -414,7 +412,7 @@ class GeminiLiveProviderImpl
 
         private fun parseToolCall(
             toolCallObj: JsonObject,
-            tools: List<AppFunctionMetadata>,
+            toolSet: ToolSet,
         ): List<LiveLlmEvent> {
             val functionCalls =
                 toolCallObj[KEY_FUNCTION_CALLS]?.jsonArray
@@ -459,7 +457,7 @@ class GeminiLiveProviderImpl
                     )
                     continue
                 }
-                val matchingTool = toolConverter.findToolByName(name, tools)
+                val matchingTool = toolSet.registry.resolve(name)
                 if (matchingTool == null) {
                     events.add(
                         LiveLlmEvent.Error(
@@ -472,8 +470,8 @@ class GeminiLiveProviderImpl
                 val argumentsMap = callObj[KEY_ARGS]?.jsonObject.toArgumentsMap()
                 validCalls.add(
                     LlmResponsePart.ToolCall(
-                        packageName = matchingTool.packageName,
-                        functionId = matchingTool.id,
+                        packageName = matchingTool.ref.packageName,
+                        functionId = matchingTool.ref.functionId,
                         arguments = argumentsMap,
                         callId = callId,
                     ),
@@ -487,20 +485,10 @@ class GeminiLiveProviderImpl
         }
 
         private fun buildSetupMessage(
-            tools: List<AppFunctionMetadata>,
+            toolSet: ToolSet,
             voiceName: String,
         ): JsonObject {
-            val functionDeclarations =
-                toolConverter
-                    .selectDistinctTools(tools)
-                    .mapNotNull { tool ->
-                        try {
-                            toolConverter.convert(tool)
-                        } catch (e: IllegalArgumentException) {
-                            Log.e(TAG, "Failed to convert tool ${tool.id}: ${e.message}", e)
-                            null
-                        }
-                    }
+            val functionDeclarations = toolSet.registry.declarations.map { toolRenderer.render(it) }
 
             return buildJsonObject {
                 put(
@@ -592,7 +580,7 @@ class GeminiLiveProviderImpl
 
         private fun buildToolResponseMessage(
             toolOutputs: List<ToolOutput>,
-            tools: List<AppFunctionMetadata>,
+            toolSet: ToolSet,
         ): JsonObject {
             return buildJsonObject {
                 put(
@@ -603,7 +591,9 @@ class GeminiLiveProviderImpl
                             buildJsonArray {
                                 for (output in toolOutputs) {
                                     val mappedName =
-                                        toolConverter.resolveToolName(output.functionId, tools)
+                                        output.wireName
+                                            ?: output.packageName?.let { toolSet.registry.aliasFor(ToolRef(it, output.functionId)) }
+                                            ?: output.functionId
                                     val parsedResult =
                                         try {
                                             Json.parseToJsonElement(output.result)

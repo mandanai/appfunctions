@@ -59,6 +59,8 @@ class ToolRegistry private constructor(
         return ToolRegistry(policy, declarations + added, rejected + newlyRejected, excluded)
     }
 
+    fun withRejected(more: Collection<RejectedTool>): ToolRegistry = ToolRegistry(policy, declarations, rejected + more, excluded)
+
     fun withExcluded(more: Collection<ExcludedTool>): ToolRegistry = ToolRegistry(policy, declarations, rejected, excluded + more)
 
     companion object {
@@ -68,8 +70,8 @@ class ToolRegistry private constructor(
 
         /**
          * Names every candidate. A readable name two tools would share goes to neither of them, except
-         * to an internal or discovery tool, which keeps it. Both get the hashed form, so the result
-         * doesn't depend on the order [candidates] arrive in.
+         * to an internal or discovery tool, which keeps it. Both get the hashed form, so the names
+         * don't depend on the order [candidates] arrive in; the declarations keep that order.
          */
         fun build(
             candidates: Collection<ToolCandidate>,
@@ -77,7 +79,8 @@ class ToolRegistry private constructor(
             rejected: List<RejectedTool> = emptyList(),
             excluded: List<ExcludedTool> = emptyList(),
         ): ToolRegistry {
-            val sorted = candidates.sortedBy { it.ref }.distinctBy { it.ref }
+            val ordered = candidates.distinctBy { it.ref }
+            val sorted = ordered.sortedBy { it.ref }
             val bases = sorted.associate { it.ref to ToolAliasGenerator.baseAlias(it.ref, policy) }
             val plain = LinkedHashMap<ToolRef, String>()
             val needsHash = mutableListOf<ToolCandidate>()
@@ -105,7 +108,7 @@ class ToolRegistry private constructor(
                 hashed[candidate.ref] = alias
             }
             val declarations =
-                sorted.mapNotNull { candidate ->
+                ordered.mapNotNull { candidate ->
                     (plain[candidate.ref] ?: hashed[candidate.ref])?.let { ToolDeclaration(it, candidate) }
                 }
             return ToolRegistry(policy, declarations, rejected + newlyRejected, excluded)
