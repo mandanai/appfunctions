@@ -40,7 +40,12 @@ class FakeProviderProfileRepository(
         stored.value = if (all.any { it.id == profile.id }) all.map { if (it.id == profile.id) profile else it } else all + profile
     }
 
-    override suspend fun duplicate(id: String): ProviderProfile? = null
+    override suspend fun duplicate(id: String): ProviderProfile? {
+        val source = get(id) ?: return null
+        val copy = source.copy(id = "copy-of-$id", displayName = "${source.displayName} (copy)", credentialRef = null)
+        upsert(copy)
+        return copy
+    }
 
     override suspend fun delete(id: String): Boolean {
         val target = get(id)?.takeUnless { it.isBuiltIn } ?: return false

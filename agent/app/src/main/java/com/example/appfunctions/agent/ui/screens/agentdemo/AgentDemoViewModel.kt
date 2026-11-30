@@ -19,7 +19,6 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.appfunctions.agent.MainActivity
-import com.example.appfunctions.agent.data.LlmModel
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.db.entities.MessageProcessingStatus
 import com.example.appfunctions.agent.data.db.entities.MessageRole
@@ -93,21 +92,31 @@ class AgentDemoViewModel
 
         init {
             viewModelScope.launch {
-                providerResolver.readyConfigurations().collectLatest { configurations ->
-                    val choicesByProvider =
-                        configurations.distinctBy { it.providerType }.map { configuration ->
+                combine(providerResolver.readyConfigurations(), profiles.activeProfile) { configurations, active ->
+                    configurations to active
+                }.collectLatest { (configurations, active) ->
+                    val choicesByProfile =
+                        configurations.map { configuration ->
                             val provider = llmProviderFactory.create(configuration)
                             val models =
                                 (provider.listModels() as? ModelDiscoveryResult.Success)
                                     ?.models
                                     .orEmpty()
                                     .map { it.toLlmModel(configuration.providerType) }
-                            ModelChoices(models, provider.resolveDefaultModel(models))
+                            val profile = configuration.profile
+                            profile.id to
+                                ModelChoices(
+                                    availableModels = models.map { ModelChoice(profile, it) },
+                                    defaultModel = provider.resolveDefaultModel(models)?.let { ModelChoice(profile, it) },
+                                )
                         }
                     val choices =
                         ModelChoices(
-                            availableModels = choicesByProvider.flatMap { it.availableModels },
-                            defaultModel = choicesByProvider.firstNotNullOfOrNull { it.defaultModel },
+                            availableModels = choicesByProfile.flatMap { it.second.availableModels },
+                            defaultModel =
+                                choicesByProfile
+                                    .sortedByDescending { it.first == active.id }
+                                    .firstNotNullOfOrNull { it.second.defaultModel },
                         )
                     modelChoices.value = choices
                     val defaultModel = choices.defaultModel
@@ -277,17 +286,15 @@ class AgentDemoViewModel
                         viewModelScope.launch {
                             val currentThread = currentState.currentThread
                             if (currentThread != null && !currentState.isCurrentThreadLive) {
-                                providerResolver.profileFor(event.model.providerName)?.let { profile ->
-                                    manageThreadsUseCase.rebindThread(currentThread.threadId, profile, event.model)
-                                }
+                                manageThreadsUseCase.rebindThread(currentThread.threadId, event.choice.profile, event.choice.model)
                             } else {
-                                createAndSelectThread(event.model)
+                                createAndSelectThread(event.choice)
                             }
                         }
                     }
                 }
                 is AgentUiEvent.OnCreateThread -> {
-                    viewModelScope.launch { createAndSelectThread(event.model) }
+                    viewModelScope.launch { createAndSelectThread(event.choice) }
                 }
                 is AgentUiEvent.OnThreadSelected -> {
                     savedStateHandle[MainActivity.ARG_THREAD_ID] = event.threadId
@@ -387,7 +394,11 @@ class AgentDemoViewModel
                     val liveModel =
                         llmProviderFactory.liveProviderFor(selectedProvider)?.liveModel
                             ?: return@launch
-                    val liveThreadId = createThreadFor(liveModel) ?: return@launch
+                    val liveProfile =
+                        providerResolver.readyProfileFor(liveModel.providerName)
+                            ?: providerResolver.profileFor(liveModel.providerName)
+                            ?: return@launch
+                    val liveThreadId = manageThreadsUseCase.createThread(liveProfile, liveModel)
                     savedStateHandle[KEY_PENDING_LAUNCH_THREAD_ID] = liveThreadId
                     savedStateHandle[KEY_PREVIOUS_THREAD_ID] = previousThreadId
                     savedStateHandle[MainActivity.ARG_THREAD_ID] = liveThreadId
@@ -408,15 +419,9 @@ class AgentDemoViewModel
             savedStateHandle.remove<String?>(KEY_PREVIOUS_THREAD_ID)
         }
 
-        private suspend fun createAndSelectThread(llmModel: LlmModel) {
-            val threadId = createThreadFor(llmModel) ?: return
+        private suspend fun createAndSelectThread(choice: ModelChoice) {
+            val threadId = manageThreadsUseCase.createThread(choice.profile, choice.model)
             savedStateHandle[MainActivity.ARG_THREAD_ID] = threadId
-        }
-
-        /** Creates a thread bound to the profile [llmModel]'s provider falls back to; null if it has none. */
-        private suspend fun createThreadFor(llmModel: LlmModel): String? {
-            val profile = providerResolver.profileFor(llmModel.providerName) ?: return null
-            return manageThreadsUseCase.createThread(profile, llmModel)
         }
 
         private companion object {
@@ -446,6 +451,6 @@ private data class ThreadConfig(
 
 /** The models the picker offers, and the default model among them for new threads. */
 private data class ModelChoices(
-    val availableModels: List<LlmModel> = emptyList(),
-    val defaultModel: LlmModel? = null,
+    val availableModels: List<ModelChoice> = emptyList(),
+    val defaultModel: ModelChoice? = null,
 )

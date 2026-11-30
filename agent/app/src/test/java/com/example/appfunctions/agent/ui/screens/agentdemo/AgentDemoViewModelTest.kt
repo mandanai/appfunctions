@@ -149,9 +149,11 @@ class AgentDemoViewModelTest {
         } returns emptyFlow()
 
         every { manageThreadsUseCase.getThreads() } returns threadsFlow
-        every { profiles.activeProfile } returns selectedProviderFlow.map { ProviderProfile.defaultGemini().copy(providerType = it) }
+        every { profiles.activeProfile } returns
+            selectedProviderFlow.map { if (it == LlmProviderName.GEMINI) geminiProfile else openAiProfile }
         every { providerResolver.readyConfigurations() } returns configurationsFlow
         coEvery { providerResolver.profileFor(LlmProviderName.GEMINI) } returns geminiProfile
+        coEvery { providerResolver.readyProfileFor(any()) } returns geminiProfile
         coEvery { providerResolver.profileFor(LlmProviderName.OPENAI_COMPATIBLE) } returns openAiProfile
         every { llmProviderFactory.create(any()) } returns llmProvider
         coEvery { llmProvider.listModels() } returns modelListing(testModelFlash, testModelPro)
@@ -219,7 +221,7 @@ class AgentDemoViewModelTest {
 
             viewModel = createViewModel()
 
-            viewModel.onEvent(AgentUiEvent.OnModelSelected(testModelPro))
+            viewModel.onEvent(AgentUiEvent.OnModelSelected(ModelChoice(geminiProfile, testModelPro)))
 
             coVerify {
                 manageThreadsUseCase.rebindThread("thread-1", geminiProfile, testModelPro)
@@ -372,7 +374,7 @@ class AgentDemoViewModelTest {
 
             assertEquals(
                 dynamicModels,
-                (viewModel.uiState.value as AgentUiState.Loaded).availableModels,
+                (viewModel.uiState.value as AgentUiState.Loaded).availableModels.map { it.model },
             )
         }
 
@@ -531,7 +533,7 @@ class AgentDemoViewModelTest {
                 sendMessageUseCase(any(), any(), any(), any(), any(), any(), any())
             }
 
-            viewModel.onEvent(AgentUiEvent.OnModelSelected(testModelPro))
+            viewModel.onEvent(AgentUiEvent.OnModelSelected(ModelChoice(geminiProfile, testModelPro)))
             coVerify(exactly = 0) { manageThreadsUseCase.rebindThread(any(), any(), any()) }
             coVerify(exactly = 1) { manageThreadsUseCase.createThread(geminiProfile, testModelPro) }
             val afterModelSelected = viewModel.uiState.value as AgentUiState.Loaded
@@ -586,8 +588,8 @@ class AgentDemoViewModelTest {
 
             val loadedState = viewModel.uiState.value as AgentUiState.Loaded
             assertEquals(existingThread, loadedState.currentThread)
-            assertEquals(testModelPro, loadedState.defaultModel)
-            assertEquals(testModelPro, loadedState.newThreadModel)
+            assertEquals(ModelChoice(geminiProfile, testModelPro), loadedState.defaultModel)
+            assertEquals(ModelChoice(geminiProfile, testModelPro), loadedState.newThreadModel)
         }
 
     private val openAiModel = LlmModel(LlmProviderName.OPENAI_COMPATIBLE, "gpt-4o")
@@ -611,7 +613,7 @@ class AgentDemoViewModelTest {
 
             assertEquals(
                 listOf(testModelFlash, testModelPro, openAiModel),
-                (viewModel.uiState.value as AgentUiState.Loaded).availableModels,
+                (viewModel.uiState.value as AgentUiState.Loaded).availableModels.map { it.model },
             )
         }
 
@@ -626,7 +628,7 @@ class AgentDemoViewModelTest {
 
             assertEquals(
                 listOf(testModelFlash, testModelPro),
-                (viewModel.uiState.value as AgentUiState.Loaded).availableModels,
+                (viewModel.uiState.value as AgentUiState.Loaded).availableModels.map { it.model },
             )
         }
 
@@ -653,6 +655,66 @@ class AgentDemoViewModelTest {
             viewModel = createViewModel()
 
             assertEquals(emptyList<LlmModel>(), (viewModel.uiState.value as AgentUiState.Loaded).availableModels)
+        }
+
+    private val workProfile = geminiProfile.copy(id = "work", displayName = "Work Gemini")
+
+    @Test
+    fun `the same model offered by two profiles stays two separate choices`() =
+        runTest {
+            configurationsFlow.value = listOf(geminiConfiguration("key"), ProviderConfiguration.Gemini(workProfile, Secret("work-key")))
+            threadsFlow.value = listOf(ThreadEntity("thread-1", 1L, testModelFlash, null, geminiProfile))
+
+            viewModel = createViewModel()
+
+            val choices = (viewModel.uiState.value as AgentUiState.Loaded).availableModels
+            assertEquals(
+                listOf(geminiProfile, geminiProfile, workProfile, workProfile),
+                choices.map { it.profile },
+            )
+            assertEquals(listOf(testModelFlash, testModelPro, testModelFlash, testModelPro), choices.map { it.model })
+        }
+
+    @Test
+    fun `picking a model of another profile rebinds the thread to that profile`() =
+        runTest {
+            configurationsFlow.value = listOf(geminiConfiguration("key"), ProviderConfiguration.Gemini(workProfile, Secret("work-key")))
+            threadsFlow.value = listOf(ThreadEntity("thread-1", 1L, testModelFlash, null, geminiProfile))
+            savedStateHandle[MainActivity.ARG_THREAD_ID] = "thread-1"
+            coEvery { manageThreadsUseCase.rebindThread(any(), any(), any()) } returns Unit
+            viewModel = createViewModel()
+
+            viewModel.onEvent(AgentUiEvent.OnModelSelected(ModelChoice(workProfile, testModelPro)))
+
+            coVerify(exactly = 1) { manageThreadsUseCase.rebindThread("thread-1", workProfile, testModelPro) }
+        }
+
+    @Test
+    fun `new threads default to the active profile's model`() =
+        runTest {
+            openAiProviderListing(openAiModel)
+            configurationsFlow.value = listOf(geminiConfiguration("key"), openAiConfiguration("sk"))
+            selectedProviderFlow.value = LlmProviderName.OPENAI_COMPATIBLE
+            threadsFlow.value = emptyList()
+            coEvery { manageThreadsUseCase.createThread(any(), any()) } returns "new-thread"
+
+            viewModel = createViewModel()
+
+            coVerify { manageThreadsUseCase.createThread(openAiProfile, openAiModel) }
+            assertEquals(ModelChoice(openAiProfile, openAiModel), (viewModel.uiState.value as AgentUiState.Loaded).defaultModel)
+        }
+
+    @Test
+    fun `a new Live thread is bound to a Gemini profile that is ready to use`() =
+        runTest {
+            coEvery { providerResolver.readyProfileFor(LlmProviderName.GEMINI) } returns workProfile
+            threadsFlow.value = listOf(ThreadEntity("thread-1", 1L, testModelFlash, null, geminiProfile))
+            coEvery { manageThreadsUseCase.createThread(workProfile, testModelLive) } returns "thread-live"
+            viewModel = createViewModel()
+
+            viewModel.onEvent(AgentUiEvent.OnStartLiveSession())
+
+            coVerify(exactly = 1) { manageThreadsUseCase.createThread(workProfile, testModelLive) }
         }
 
     @Test

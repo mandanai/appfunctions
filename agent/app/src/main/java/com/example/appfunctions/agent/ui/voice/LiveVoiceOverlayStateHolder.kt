@@ -278,7 +278,12 @@ class LiveVoiceOverlayStateHolder
                 checkNotNull(llmProviderFactory.liveProviderFor(selectedProvider)) {
                     "No provider supports live voice"
                 }.liveModel
-            val profile = checkNotNull(providerResolver.profileFor(liveModel.providerName)) { "No profile for the live provider" }
+            val profile =
+                checkNotNull(
+                    providerResolver.readyProfileFor(liveModel.providerName) ?: providerResolver.profileFor(liveModel.providerName),
+                ) {
+                    "No profile for the live provider"
+                }
             return manageThreadsUseCase.createThread(profile, liveModel)
         }
 

@@ -127,6 +127,12 @@ data class ProviderProfile(
     }
 }
 
+/**
+ * Where this profile's credential is stored: its own reference when set, otherwise its id, which is
+ * where every credential is written, so a key added after the profile was copied onto a thread is found.
+ */
+val ProviderProfile.effectiveCredentialRef: CredentialRef get() = credentialRef ?: CredentialRef(id)
+
 /** Serializer settings shared by every place a profile is persisted, so old rows survive new fields. */
 val ProviderProfileJson: Json =
     Json {

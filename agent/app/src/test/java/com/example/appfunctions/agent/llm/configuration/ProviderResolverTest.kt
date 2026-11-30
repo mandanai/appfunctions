@@ -256,6 +256,35 @@ class ProviderResolverTest {
         }
 
     @Test
+    fun credentialFor_findsTheStoredKeyBySnapshotRefOrProfileIdAndTheBakedKeyForTheBuiltIn() =
+        runTest {
+            val resolver = resolver(builtIn = "baked")
+            assertEquals("baked", resolver.credentialFor(ProviderProfile.defaultGemini())?.reveal())
+            assertNull(resolver.credentialFor(openAi()))
+
+            credentials.put(CredentialRef("local"), Secret("stored"))
+            assertEquals("stored", resolver.credentialFor(openAi())?.reveal())
+            assertEquals("stored", resolver.credentialFor(openAi(withRef = true))?.reveal())
+        }
+
+    @Test
+    fun readyProfileFor_prefersTheActiveProfileButSkipsOnesThatCannotBeUsed() =
+        runTest {
+            val work = ProviderProfile.defaultGemini().copy(id = "work", displayName = "Work Gemini", credentialRef = CredentialRef("work"))
+            val profiles = FakeProviderProfileRepository(listOf(work), activeId = "work")
+            val resolver = resolver(profiles)
+
+            // Neither Gemini profile has a key yet.
+            assertNull(resolver.readyProfileFor(LlmProviderName.GEMINI))
+
+            credentials.put(geminiRef, Secret("built-in-key"))
+            assertEquals(ProviderProfile.DEFAULT_GEMINI_ID, resolver.readyProfileFor(LlmProviderName.GEMINI)?.id)
+
+            credentials.put(CredentialRef("work"), Secret("work-key"))
+            assertEquals("work", resolver.readyProfileFor(LlmProviderName.GEMINI)?.id)
+        }
+
+    @Test
     fun configurationToString_neverShowsTheSecret() {
         val gemini = ProviderConfiguration.Gemini(ProviderProfile.defaultGemini(), Secret("sk-super-secret"))
         val openAi = ProviderConfiguration.OpenAiCompatible(openAi(), "http://localhost:11434/v1", Secret("sk-super-secret"))

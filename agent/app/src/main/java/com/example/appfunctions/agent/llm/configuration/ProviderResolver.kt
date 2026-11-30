@@ -104,6 +104,15 @@ interface ProviderResolver {
 
     /** A Gemini credential for features that always call Gemini, such as image generation. */
     suspend fun geminiCredentialForTools(): Secret?
+
+    /** The credential [profile] would use right now, from the credential store or the key baked into the build. */
+    suspend fun credentialFor(profile: ProviderProfile): Secret?
+
+    /**
+     * The profile a new thread of [providerName] should be bound to when it must work immediately, such
+     * as a Live thread: the active profile if it has that type and is usable, else the first usable one.
+     */
+    suspend fun readyProfileFor(providerName: LlmProviderName): ProviderProfile?
 }
 
 @Singleton
@@ -143,6 +152,14 @@ class DefaultProviderResolver
             return profiles.profiles.first().firstOrNull { it.providerType == providerName }
         }
 
+        override suspend fun credentialFor(profile: ProviderProfile): Secret? = secretFor(profile)
+
+        override suspend fun readyProfileFor(providerName: LlmProviderName): ProviderProfile? {
+            val active = profiles.activeProfile.first()
+            val candidates = listOf(active) + profiles.profiles.first()
+            return candidates.firstOrNull { it.providerType == providerName && resolve(it) is ProviderResolution.Ready }
+        }
+
         override suspend fun geminiCredentialForTools(): Secret? {
             val active = profiles.activeProfile.first()
             val geminiProfiles = profiles.profiles.first().filter { it.providerType == LlmProviderName.GEMINI }
@@ -158,7 +175,7 @@ class DefaultProviderResolver
         private suspend fun secretFor(profile: ProviderProfile): Secret? {
             val baked = builtInGeminiKey.secret.takeIf { profile.isBuiltIn }
             if (baked != null && builtInGeminiKey.overridesStored) return baked
-            return credentials.get(profile.credentialRef ?: CredentialRef(profile.id)) ?: baked
+            return credentials.get(profile.effectiveCredentialRef) ?: baked
         }
 
         private fun configurationFor(

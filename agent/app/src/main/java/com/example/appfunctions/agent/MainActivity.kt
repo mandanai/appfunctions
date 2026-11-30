@@ -65,6 +65,8 @@ import com.example.appfunctions.agent.ui.screens.debugging.DebuggingScreen
 import com.example.appfunctions.agent.ui.screens.main.AppStatus
 import com.example.appfunctions.agent.ui.screens.main.MainViewModel
 import com.example.appfunctions.agent.ui.screens.main.StatusWarningDialog
+import com.example.appfunctions.agent.ui.screens.providers.ProviderEditorScreen
+import com.example.appfunctions.agent.ui.screens.providers.ProviderEditorViewModel
 import com.example.appfunctions.agent.ui.theme.AppFunctionsAgentTheme
 import dagger.hilt.android.AndroidEntryPoint
 
@@ -111,6 +113,22 @@ class MainActivity : ComponentActivity() {
         const val DEEPLINK_URI_PATTERN =
             "$DEEPLINK_SCHEME://$DEEPLINK_HOST_CHAT?$ARG_THREAD_ID={$ARG_THREAD_ID}"
         const val EXTRA_INSTRUMENTATION_ERROR = "EXTRA_INSTRUMENTATION_ERROR"
+        const val ROUTE_PROVIDER_EDITOR =
+            "settings/provider?${ProviderEditorViewModel.ARG_PROFILE_ID}={${ProviderEditorViewModel.ARG_PROFILE_ID}}" +
+                "&${ProviderEditorViewModel.ARG_NEW_TYPE}={${ProviderEditorViewModel.ARG_NEW_TYPE}}"
+
+        /** The route that opens the profile editor on an existing [profileId], or on a new profile of [newType]. */
+        fun providerEditorRoute(
+            profileId: String? = null,
+            newType: String? = null,
+        ): String {
+            val arguments =
+                listOfNotNull(
+                    profileId?.let { "${ProviderEditorViewModel.ARG_PROFILE_ID}=${Uri.encode(it)}" },
+                    newType?.let { "${ProviderEditorViewModel.ARG_NEW_TYPE}=${Uri.encode(it)}" },
+                )
+            return "settings/provider?${arguments.joinToString("&")}"
+        }
 
         /**
          * Creates an [Intent] that brings [MainActivity] to the foreground on the chat screen,
@@ -253,6 +271,33 @@ fun MainScreen(
             composable("settings") {
                 SettingsScreen(
                     onNavigateToConnectedApps = { navController.navigate("connected_apps") },
+                    onEditProvider = { profileId -> navController.navigate(MainActivity.providerEditorRoute(profileId = profileId)) },
+                    onAddProvider = { type -> navController.navigate(MainActivity.providerEditorRoute(newType = type.name)) },
+                )
+            }
+            composable(
+                route = MainActivity.ROUTE_PROVIDER_EDITOR,
+                arguments =
+                    listOf(
+                        navArgument(ProviderEditorViewModel.ARG_PROFILE_ID) {
+                            type = NavType.StringType
+                            nullable = true
+                            defaultValue = null
+                        },
+                        navArgument(ProviderEditorViewModel.ARG_NEW_TYPE) {
+                            type = NavType.StringType
+                            nullable = true
+                            defaultValue = null
+                        },
+                    ),
+            ) {
+                ProviderEditorScreen(
+                    onClose = { navController.popBackStack() },
+                    onOpenProfile = { profileId ->
+                        navController.navigate(MainActivity.providerEditorRoute(profileId = profileId)) {
+                            popUpTo(MainActivity.ROUTE_PROVIDER_EDITOR) { inclusive = true }
+                        }
+                    },
                 )
             }
             composable("connected_apps") {
