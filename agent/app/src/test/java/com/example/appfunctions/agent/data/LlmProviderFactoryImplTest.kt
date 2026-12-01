@@ -22,8 +22,11 @@ import com.example.appfunctions.agent.llm.configuration.ProviderResolution
 import com.example.appfunctions.agent.llm.configuration.ProviderResolver
 import com.example.appfunctions.agent.llm.configuration.Secret
 import com.example.appfunctions.agent.llm.gemini.GeminiChatProvider
+import com.example.appfunctions.agent.llm.gemini.GeminiProviderBuilder
 import com.example.appfunctions.agent.llm.openai.OpenAiCompatibleProvider
+import com.example.appfunctions.agent.llm.openai.OpenAiCompatibleProviderBuilder
 import com.example.appfunctions.agent.llm.openai.OpenAiToolRenderer
+import com.example.appfunctions.agent.llm.registry.ProviderRegistry
 import com.example.appfunctions.agent.llm.security.RedactingLlmProvider
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -41,10 +44,14 @@ class LlmProviderFactoryImplTest {
     private val factory =
         LlmProviderFactoryImpl(
             resolver = resolver,
-            geminiEngine = mockk(relaxed = true),
-            geminiLiveProvider = mockk(relaxed = true),
-            httpClient = HttpClient(MockEngine { respondOk() }),
-            openAiToolRenderer = OpenAiToolRenderer(),
+            registry =
+                ProviderRegistry(
+                    mapOf(
+                        LlmProviderName.GEMINI to GeminiProviderBuilder(mockk(relaxed = true), mockk(relaxed = true)),
+                        LlmProviderName.OPENAI_COMPATIBLE to
+                            OpenAiCompatibleProviderBuilder(HttpClient(MockEngine { respondOk() }), OpenAiToolRenderer()),
+                    ),
+                ),
         )
 
     private val gemini = ProviderProfile.defaultGemini()
