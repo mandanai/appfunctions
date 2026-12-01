@@ -29,6 +29,7 @@ fun ChatNotice.toUiText(): UiText {
         ChatNoticeKind.MODEL_ROUND_LIMIT -> UiText(R.string.chat_notice_round_limit, listOf(first))
         ChatNoticeKind.TURN_TIME_LIMIT -> UiText(R.string.chat_notice_time_limit, listOf(first))
         ChatNoticeKind.ALL_CALLS_REFUSED -> UiText(R.string.chat_notice_calls_refused, listOf(first))
+        ChatNoticeKind.OUTPUT_TRUNCATED -> UiText(R.string.chat_notice_output_truncated)
         ChatNoticeKind.PROVIDER_NOT_CONFIGURED -> UiText(R.string.chat_notice_provider_not_configured, listOf(first))
         ChatNoticeKind.PROVIDER_UNAVAILABLE -> UiText(R.string.chat_notice_provider_unavailable, listOf(first))
         ChatNoticeKind.LLM_ERROR -> toLlmError()?.toUiText() ?: UiText(R.string.chat_notice_unknown_error)

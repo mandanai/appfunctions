@@ -23,6 +23,7 @@ import kotlinx.serialization.json.put
 /** Machine-readable reasons a call did not succeed. */
 object ToolFailureReason {
     const val UNKNOWN_FUNCTION = "unknown_function"
+    const val TRUNCATED_OUTPUT = "truncated_output"
     const val INVALID_ARGUMENTS = "invalid_arguments"
     const val EXECUTION_ERROR = "execution_error"
     const val SKIPPED_AFTER_ERROR = "skipped_after_error"

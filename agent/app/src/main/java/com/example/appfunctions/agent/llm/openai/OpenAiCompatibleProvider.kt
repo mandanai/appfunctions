@@ -166,6 +166,14 @@ class OpenAiCompatibleProvider(
                 is Attempt.Failed -> return LlmResponse.Failure(attempt.error)
                 is Attempt.Replied -> attempt.reply
             }
+        return parseReply(reply, request, built)
+    }
+
+    private fun parseReply(
+        reply: Reply,
+        request: LlmRequest,
+        built: BuiltRequest,
+    ): LlmResponse {
         if (!reply.isSuccess) return LlmResponse.Failure(reply.toError())
         val body =
             when (val parsed = parseJsonObject(reply)) {
@@ -208,6 +216,16 @@ class OpenAiCompatibleProvider(
                                 Log.d(TAG, "Chat stream attempt ${info.number}: ${reply.status}")
                                 return@execute decideForReply(reply, StreamEnd.Failed(reply.toError()))
                             }
+                            if (response.isPlainReply()) {
+                                return@execute when (val parsed = parseReply(response.readReply(), request, built)) {
+                                    is LlmResponse.Failure -> RetryDecision.Done(StreamEnd.Failed(parsed.error))
+                                    is LlmResponse.Success -> {
+                                        emittedAny = true
+                                        emit(LlmStreamEvent.Completed(parsed))
+                                        RetryDecision.Done(StreamEnd.Completed)
+                                    }
+                                }
+                            }
                             val accumulator = StreamAccumulator()
                             var done = false
                             response.bodyAsChannel().lines().sseEvents().collect { data ->
@@ -216,11 +234,20 @@ class OpenAiCompatibleProvider(
                                     done = true
                                     return@collect
                                 }
-                                val chunk = parseChunk(data) ?: return@collect
-                                accumulator.accept(chunk).forEach {
-                                    emittedAny = true
-                                    emit(it)
+                                when (val parsed = parseChunk(data)) {
+                                    ChunkParse.Blank -> Unit
+                                    is ChunkParse.Failure -> throw StreamFailure(parsed.error)
+                                    is ChunkParse.Chunk ->
+                                        accumulator.accept(parsed.json).forEach {
+                                            emittedAny = true
+                                            emit(it)
+                                        }
                                 }
+                            }
+                            if (!done && accumulator.finishReason == null) {
+                                return@execute RetryDecision.Done(
+                                    StreamEnd.Failed(LlmError.MalformedResponse("The stream ended before the response was complete")),
+                                )
                             }
                             emittedAny = true
                             emit(
@@ -243,6 +270,16 @@ class OpenAiCompatibleProvider(
                         }
                     } catch (e: CancellationException) {
                         throw e
+                    } catch (e: StreamFailure) {
+                        RetryDecision.Done(StreamEnd.Failed(e.error))
+                    } catch (e: MalformedStreamException) {
+                        RetryDecision.Done(StreamEnd.Failed(LlmError.MalformedResponse(e.message.orEmpty())))
+                    } catch (e: ResponseTooLargeException) {
+                        RetryDecision.Done(
+                            StreamEnd.Failed(
+                                LlmError.MalformedResponse("The response is larger than ${MAX_BODY_BYTES / BYTES_PER_MIB} MiB"),
+                            ),
+                        )
                     } catch (e: Exception) {
                         val error = classifyNetworkFailure(e)
                         Log.d(TAG, "Chat stream attempt ${info.number}: ${error.kind}")
@@ -351,7 +388,11 @@ class OpenAiCompatibleProvider(
         val convertedTools = registry.declarations.map { toolRenderer.render(it, strict = it.ref in toolSet.strictEligible) }
 
         val answered = TranscriptSanitizer.answerDanglingToolCalls(request.conversation)
-        val fixedChars = request.systemInstruction.length + convertedTools.sumOf { it.toString().length }
+        val fixedChars =
+            ContextBudget.weightedLength(request.systemInstruction) +
+                convertedTools.sumOf {
+                    ContextBudget.weightedLength(it.toString())
+                }
         val fit =
             request.maxContextChars?.let {
                 ContextBudget.fit(
@@ -623,13 +664,38 @@ class OpenAiCompatibleProvider(
         return LlmError.Unsupported("a legacy Completions response; point the base URL at a Chat Completions endpoint")
     }
 
-    private fun parseChunk(data: String): JsonObject? =
-        try {
-            (JSON.parseToJsonElement(data) as? JsonObject)?.takeUnless { it["error"] != null && it["choices"] == null }
-        } catch (e: SerializationException) {
-            Log.w(TAG, "Skipping an unparseable stream chunk")
-            null
-        }
+    private class StreamFailure(val error: LlmError) : Exception()
+
+    private sealed interface ChunkParse {
+        class Chunk(val json: JsonObject) : ChunkParse
+
+        data object Blank : ChunkParse
+
+        class Failure(val error: LlmError) : ChunkParse
+    }
+
+    /** A chunk that can't be read is a failure, not something to skip: it may have carried part of a tool call's arguments. */
+    private fun parseChunk(data: String): ChunkParse {
+        if (data.isBlank()) return ChunkParse.Blank
+        val element =
+            try {
+                JSON.parseToJsonElement(data)
+            } catch (e: SerializationException) {
+                return ChunkParse.Failure(LlmError.MalformedResponse("The stream contained an event that is not valid JSON"))
+            }
+        val chunk =
+            element as? JsonObject ?: return ChunkParse.Failure(
+                LlmError.MalformedResponse("The stream contained an event that is not a JSON object"),
+            )
+        errorInSuccessBody(chunk, HTTP_OK)?.let { return ChunkParse.Failure(it) }
+        return ChunkParse.Chunk(chunk)
+    }
+
+    /** A server that ignored `stream: true` answers with the whole completion (or an error page) instead of events. */
+    private fun HttpResponse.isPlainReply(): Boolean {
+        val type = headers[HttpHeaders.ContentType]?.lowercase() ?: return false
+        return "event-stream" !in type && ("json" in type || "html" in type)
+    }
 
     private fun Reply.toError(): LlmError {
         val hint = if (status == HTTP_NOT_FOUND) " (check the base URL and the model name)" else ""
@@ -649,6 +715,7 @@ class OpenAiCompatibleProvider(
         const val DONE_SENTINEL = "[DONE]"
         const val STREAM_REQUEST_TIMEOUT_FACTOR = 2
         const val DISCOVERY_TIMEOUT_MS = 30_000L
+        const val HTTP_OK = 200
         const val HTTP_NOT_FOUND = 404
         const val HTTP_METHOD_NOT_ALLOWED = 405
         const val HTTP_REQUEST_TIMEOUT = 408

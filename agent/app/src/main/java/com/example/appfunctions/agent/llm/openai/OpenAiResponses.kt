@@ -65,8 +65,9 @@ internal fun JsonObject.toTokenUsage(): TokenUsage? {
 
 /**
  * Fills what servers leave out or send in another shape: `content` as an array of text parts becomes a
- * string, and tool calls with a missing, blank or repeated id get a unique one. The result is what is
- * kept as the provider's own message, so a verbatim replay agrees with the tool results saved for it.
+ * string, tool calls without a function name are dropped, and the rest with a missing, blank or repeated
+ * id get a unique one. The result is what is kept as the provider's own message, so a verbatim replay
+ * agrees with the calls and tool results saved for it.
  */
 internal fun normalizeAssistantMessage(message: JsonObject): JsonObject {
     val content = message["content"]
@@ -85,24 +86,27 @@ internal fun normalizeAssistantMessage(message: JsonObject): JsonObject {
         normalized["content"] = if (text.isEmpty()) JsonNull else JsonPrimitive(text)
     }
     if (calls != null) {
-        val used = mutableSetOf<String>()
-        normalized["tool_calls"] =
-            JsonArray(
-                calls.mapIndexed { index, element ->
-                    val call = element as? JsonObject ?: return@mapIndexed element
-                    val given = call.string("id")?.takeIf { it.isNotBlank() }
-                    val id =
-                        given?.takeIf {
-                            used.add(
-                                it,
-                            )
-                        } ?: generateSequence(index) { it + calls.size }.map { "call_$it" }.first { used.add(it) }
-                    JsonObject(call + ("id" to JsonPrimitive(id)))
-                },
-            )
+        val named = calls.filterIsInstance<JsonObject>().filter { hasFunctionName(it) }
+        if (named.isEmpty()) {
+            normalized.remove("tool_calls")
+        } else {
+            val used = mutableSetOf<String>()
+            normalized["tool_calls"] =
+                JsonArray(
+                    named.mapIndexed { index, call ->
+                        val given = call.string("id")?.takeIf { it.isNotBlank() }
+                        val id =
+                            given?.takeIf { used.add(it) }
+                                ?: generateSequence(index) { it + named.size }.map { "call_$it" }.first { used.add(it) }
+                        JsonObject(call + ("id" to JsonPrimitive(id)))
+                    },
+                )
+        }
     }
     return JsonObject(normalized)
 }
+
+private fun hasFunctionName(call: JsonObject): Boolean = ((call["function"] as? JsonObject)?.string("name"))?.isNotBlank() == true
 
 /** Turns an assistant message (as the server sent it, or as assembled from a stream) into the neutral turn. */
 internal fun parseAssistantMessage(
@@ -163,24 +167,27 @@ internal fun parseChatCompletion(
     )
 }
 
+/** A stream that can't be turned into a reliable message; the response is discarded rather than guessed at. */
+internal class MalformedStreamException(message: String) : Exception(message)
+
 /** Collects the chunks of one streamed completion into the message a non-streamed call would return. */
 internal class StreamAccumulator {
     private val text = StringBuilder()
     private val reasoning = StringBuilder()
     private var reasoningKey = REASONING_KEYS.first()
-    private val calls = sortedMapOf<Int, PendingCall>()
+    private val calls = mutableListOf<PendingCall>()
     var finishReason: String? = null
         private set
     var usage: TokenUsage? = null
         private set
 
-    private class PendingCall {
+    private class PendingCall(val index: Int, val wireIndex: Int?) {
         var id: String? = null
         var name: String? = null
         val arguments = StringBuilder()
     }
 
-    /** The events a chunk carries, in order. */
+    /** The events a chunk carries, in order. Throws [MalformedStreamException] when a tool call fragment can't be placed. */
     fun accept(chunk: JsonObject): List<LlmStreamEvent> {
         chunk.toTokenUsage()?.let { usage = it }
         val choice = (chunk["choices"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return emptyList()
@@ -199,17 +206,18 @@ internal class StreamAccumulator {
                 }
             }
             (delta["tool_calls"] as? JsonArray)?.forEach { element ->
-                val fragment = element.jsonObject
-                val index = (fragment["index"] as? JsonPrimitive)?.intOrNull ?: calls.size
-                val call = calls.getOrPut(index) { PendingCall() }
+                val fragment = element as? JsonObject ?: throw MalformedStreamException("A tool call fragment is not an object")
                 val function = fragment["function"] as? JsonObject
-                fragment.string("id")?.let { call.id = it }
-                function?.string("name")?.let { call.name = it }
+                val id = fragment.string("id")?.takeIf { it.isNotEmpty() }
+                val name = function?.string("name")?.takeIf { it.isNotEmpty() }
+                val call = resolveCall((fragment["index"] as? JsonPrimitive)?.intOrNull, id, name != null)
+                id?.let { call.id = it }
+                name?.let { call.name = it }
                 val argumentsFragment = function?.string("arguments").orEmpty()
                 call.arguments.append(argumentsFragment)
                 add(
                     LlmStreamEvent.ToolCallDelta(
-                        index = index,
+                        index = call.index,
                         callId = call.id,
                         name = call.name,
                         argumentsFragment = argumentsFragment,
@@ -217,6 +225,33 @@ internal class StreamAccumulator {
                 )
             }
         }
+    }
+
+    /**
+     * Places a fragment on a call. An id finds its call wherever it is; without one the wire index (or,
+     * lacking that, the latest call) does. Some local servers put parallel calls on the same index, so a
+     * new id with a name starts another call, but a bare arguments fragment under a different id is
+     * ambiguous and fails.
+     */
+    private fun resolveCall(
+        wireIndex: Int?,
+        id: String?,
+        hasName: Boolean,
+    ): PendingCall {
+        if (id != null) calls.firstOrNull { it.id == id }?.let { return it }
+        if (wireIndex == null) return calls.lastOrNull()?.takeIf { id == null } ?: newCall(null)
+        val existing = calls.lastOrNull { it.wireIndex == wireIndex } ?: return newCall(wireIndex)
+        val existingId = existing.id
+        return when {
+            id == null || existingId == null || id == existingId -> existing
+            hasName -> newCall(wireIndex)
+            else -> throw MalformedStreamException("A tool call fragment carries an id that belongs to no call at its index")
+        }
+    }
+
+    private fun newCall(wireIndex: Int?): PendingCall {
+        val index = wireIndex?.takeIf { wanted -> calls.none { it.index == wanted } } ?: ((calls.maxOfOrNull { it.index } ?: -1) + 1)
+        return PendingCall(index, wireIndex).also { calls += it }
     }
 
     fun assembledMessage(): JsonObject =
@@ -228,7 +263,7 @@ internal class StreamAccumulator {
                 put(
                     "tool_calls",
                     buildJsonArray {
-                        calls.values.forEach { call ->
+                        calls.forEach { call ->
                             add(
                                 buildJsonObject {
                                     put("id", call.id.orEmpty())

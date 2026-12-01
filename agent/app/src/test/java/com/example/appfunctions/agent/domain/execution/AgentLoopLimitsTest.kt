@@ -25,8 +25,30 @@ class AgentLoopLimitsTest {
     }
 
     @Test
-    fun `a smaller context window lowers the limit`() {
-        assertEquals(30_000, AgentLoopLimits().contextCharsFor(10_000))
+    fun `a smaller context window lowers the limit by a safety margin and the reply reserve`() {
+        // (10_000 * 75% - 4_096 reserved) * 3 characters a token
+        assertEquals(10_212, AgentLoopLimits().contextCharsFor(10_000))
+    }
+
+    @Test
+    fun `the reply the profile asks for is reserved instead of the default`() {
+        assertEquals(19_500, AgentLoopLimits().contextCharsFor(10_000, reservedOutputTokens = 1_000))
+    }
+
+    @Test
+    fun `a window too small for its reserve still leaves a usable floor`() {
+        assertEquals(AgentLoopLimits.MIN_CONTEXT_CHARS, AgentLoopLimits().contextCharsFor(2_000))
+    }
+
+    @Test
+    fun `a profile budget replaces the setting as the cap`() {
+        assertEquals(60_000, AgentLoopLimits().contextCharsFor(null, contextBudgetTokens = 20_000))
+        assertEquals(900_000, AgentLoopLimits().contextCharsFor(null, contextBudgetTokens = 300_000))
+    }
+
+    @Test
+    fun `a profile budget never lifts a smaller window limit`() {
+        assertEquals(10_212, AgentLoopLimits().contextCharsFor(10_000, contextBudgetTokens = 300_000))
     }
 
     @Test

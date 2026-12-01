@@ -94,6 +94,7 @@ class ProviderFormTest {
                 topP = "1,5",
                 maxOutputTokens = "10.5",
                 contextWindow = "lots",
+                contextBudget = "plenty",
                 connectTimeoutSeconds = "x",
                 requestTimeoutSeconds = "99999999999",
             )
@@ -106,6 +107,7 @@ class ProviderFormTest {
                 FormField.TOP_P,
                 FormField.MAX_OUTPUT_TOKENS,
                 FormField.CONTEXT_WINDOW,
+                FormField.CONTEXT_BUDGET,
                 FormField.CONNECT_TIMEOUT,
                 FormField.REQUEST_TIMEOUT,
             ),
@@ -251,6 +253,15 @@ class ProviderFormTest {
         assertEquals(setOf(FormField.EXTRA_BODY), openAi.toForm().copy(extraBody = "{ not json").toProfile(openAi).errors)
         assertNull(openAi.toForm().copy(extraBody = "  ").toProfile(openAi).profile.extraBody)
         assertEquals(emptySet<FormField>(), openAi.toForm().copy(extraBody = "  ").toProfile(openAi).errors)
+    }
+
+    @Test
+    fun contextBudget_isReadFromTheFormAndBlankMeansNone() {
+        val withBudget = openAi.copy(contextBudgetTokens = 48_000)
+
+        assertEquals("48000", withBudget.toForm().contextBudget)
+        assertEquals(48_000, withBudget.toForm().toProfile(openAi).profile.contextBudgetTokens)
+        assertNull(withBudget.toForm().copy(contextBudget = " ").toProfile(openAi).profile.contextBudgetTokens)
     }
 
     @Test

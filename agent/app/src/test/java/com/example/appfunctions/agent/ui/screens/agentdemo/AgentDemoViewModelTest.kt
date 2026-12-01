@@ -277,6 +277,23 @@ class AgentDemoViewModelTest {
         }
 
     @Test
+    fun `starting a new conversation instead leaves the old thread bound to its provider`() =
+        runTest {
+            threadsFlow.value = listOf(ThreadEntity("thread-1", 1L, testModelFlash, null, geminiProfile))
+            messagesFlow.value = listOf(userMessage())
+            coEvery { manageThreadsUseCase.rebindThread(any(), any(), any()) } returns Unit
+            coEvery { manageThreadsUseCase.createThread(openAiProfile, openAiModel) } returns "thread-2"
+            viewModel = createViewModel()
+
+            viewModel.onEvent(AgentUiEvent.OnModelSelected(ModelChoice(openAiProfile, openAiModel)))
+            viewModel.onEvent(AgentUiEvent.OnStartNewThreadForModelSwitch)
+
+            coVerify(exactly = 1) { manageThreadsUseCase.createThread(openAiProfile, openAiModel) }
+            coVerify(exactly = 0) { manageThreadsUseCase.rebindThread(any(), any(), any()) }
+            assertNull((viewModel.uiState.value as AgentUiState.Loaded).pendingModelSwitch)
+        }
+
+    @Test
     fun `declining a model switch changes nothing`() =
         runTest {
             threadsFlow.value = listOf(ThreadEntity("thread-1", 1L, testModelFlash, null, geminiProfile))

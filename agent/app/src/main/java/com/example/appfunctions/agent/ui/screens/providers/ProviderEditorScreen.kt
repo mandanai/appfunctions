@@ -393,6 +393,13 @@ private fun ConnectionSection(
         errors.of(ProblemTarget.CONTEXT_WINDOW, FormField.CONTEXT_WINDOW, R.string.provider_problem_whole_number),
         KeyboardType.Number,
     )
+    EditorTextField(
+        form.contextBudget,
+        { update { copy(contextBudget = it) } },
+        R.string.provider_context_budget,
+        errors.of(ProblemTarget.CONTEXT_BUDGET, FormField.CONTEXT_BUDGET, R.string.provider_problem_whole_number),
+        KeyboardType.Number,
+    )
     if (openAi) {
         SwitchRow(R.string.provider_streaming, R.string.provider_streaming_description, form.streaming) { update { copy(streaming = it) } }
     }
@@ -739,6 +746,7 @@ private enum class ProblemTarget {
     TOP_P,
     MAX_TOKENS,
     CONTEXT_WINDOW,
+    CONTEXT_BUDGET,
     MAX_TOOLS,
     MAX_TOOL_METADATA_CHARS,
     TIMEOUTS,
@@ -757,6 +765,7 @@ private fun ProfileProblem.target(form: ProviderForm): ProblemTarget =
         ProfileProblem.TopPOutOfRange -> ProblemTarget.TOP_P
         ProfileProblem.NonPositiveMaxOutputTokens -> ProblemTarget.MAX_TOKENS
         ProfileProblem.NonPositiveContextWindow -> ProblemTarget.CONTEXT_WINDOW
+        ProfileProblem.NonPositiveContextBudget -> ProblemTarget.CONTEXT_BUDGET
         ProfileProblem.ToolCountLimitOutOfRange -> ProblemTarget.MAX_TOOLS
         ProfileProblem.ToolMetadataLimitOutOfRange -> ProblemTarget.MAX_TOOL_METADATA_CHARS
         ProfileProblem.NonPositiveTimeout, ProfileProblem.RequestTimeoutBelowReadTimeout -> ProblemTarget.TIMEOUTS
@@ -790,6 +799,7 @@ private fun ProfileProblem.message(): String =
         ProfileProblem.TopPOutOfRange -> stringResource(R.string.provider_problem_top_p)
         ProfileProblem.NonPositiveMaxOutputTokens -> stringResource(R.string.provider_problem_max_output_tokens)
         ProfileProblem.NonPositiveContextWindow -> stringResource(R.string.provider_problem_context_window)
+        ProfileProblem.NonPositiveContextBudget -> stringResource(R.string.provider_problem_context_window)
         ProfileProblem.ToolCountLimitOutOfRange ->
             stringResource(R.string.provider_problem_max_tools, ToolCallingSettings.MAX_TOOLS_LIMIT)
         ProfileProblem.ToolMetadataLimitOutOfRange ->

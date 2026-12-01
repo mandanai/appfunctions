@@ -96,6 +96,7 @@ import com.example.appfunctions.agent.llm.configuration.Secret
 import com.example.appfunctions.agent.llm.configuration.ToolCallingSettings
 import com.example.appfunctions.agent.llm.core.AssistantPart
 import com.example.appfunctions.agent.llm.core.ConversationItem
+import com.example.appfunctions.agent.llm.core.FinishReason
 import com.example.appfunctions.agent.llm.core.GenerationOptions
 import com.example.appfunctions.agent.llm.core.LlmError
 import com.example.appfunctions.agent.llm.core.LlmProvider
@@ -1951,6 +1952,80 @@ class AgentOrchestratorTest {
 
     private suspend fun allToolResults(threadId: String) =
         conversationRepository.getItems(threadId).filterIsInstance<ConversationItem.ToolResults>().map { it.results }
+
+    private fun cutOff(response: LlmResponse): LlmResponse = (response as LlmResponse.Success).copy(finishReason = FinishReason.LENGTH)
+
+    @Test
+    fun `calls in a reply cut off by the output limit are not run and are answered as not run`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(cutOff(geminiTurn("i1", listOf(noteCall("c1", "a"), noteCall("c2", "b")))))
+            fake.enqueueResponse(textTurn("i2", "should never be asked for"))
+            stubToolExecution()
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            coVerify(exactly = 0) { executeAppFunctionUseCase(any(), any(), any()) }
+            val results = allToolResults(threadId).single()
+            assertEquals(listOf("c1", "c2"), results.map { it.callId })
+            assertEquals(listOf(ToolOutcome.NOT_EXECUTED, ToolOutcome.NOT_EXECUTED), results.map { it.status })
+            assertEquals(ToolFailureReason.TRUNCATED_OUTPUT, results[0].reason)
+            assertEquals(1, fake.requests.size)
+            coVerify {
+                sendMessageUseCase(
+                    threadId = threadId,
+                    role = MessageRole.ASSISTANT,
+                    textContent = any(),
+                    processingStatus = MessageProcessingStatus.FAILED,
+                    notice = match { it?.kind == ChatNoticeKind.OUTPUT_TRUNCATED },
+                    stats = any(),
+                )
+            }
+        }
+
+    @Test
+    fun `a streamed reply cut off by the output limit is handled the same way`() =
+        runTest {
+            val threadId = "thread_1"
+            val streaming = FakeLlmProvider()
+            mockAppFunctions(listOf(createMockTool(NOTES_PKG, CREATE_NOTE)))
+            setupDefaultMocks(
+                threadId,
+                createUserMessage(threadId, "note"),
+                createThread(threadId, snapshot = geminiProfile.copy(streaming = true)),
+                llmProvider = streaming,
+                stubCapabilities = false,
+            )
+            streaming.enqueueResponse(cutOff(geminiTurn("i1", listOf(noteCall("c1", "a")))))
+            stubToolExecution()
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(1, streaming.streamRequests.size)
+            coVerify(exactly = 0) { executeAppFunctionUseCase(any(), any(), any()) }
+            assertEquals(ToolOutcome.NOT_EXECUTED, allToolResults(threadId).single().single().status)
+        }
+
+    @Test
+    fun `a reply cut off without tool calls is an ordinary answer`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(cutOff(textTurn("i1", "partial but usable")))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            coVerify {
+                sendMessageUseCase(
+                    threadId = threadId,
+                    role = MessageRole.ASSISTANT,
+                    textContent = "partial but usable",
+                    processingStatus = MessageProcessingStatus.PROCESSED,
+                    attachments = any(),
+                )
+            }
+        }
 
     @Test
     fun `the same call made again and again is refused the third time`() =

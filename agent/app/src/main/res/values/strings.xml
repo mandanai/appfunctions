@@ -192,6 +192,7 @@
     <string name="provider_token_limit_max_tokens">max_tokens</string>
     <string name="provider_token_limit_max_completion_tokens">max_completion_tokens</string>
     <string name="provider_context_window">Context window in tokens (optional)</string>
+    <string name="provider_context_budget">Context budget in tokens (optional): most one request may carry</string>
     <string name="provider_timeout_connect">Connection timeout (seconds)</string>
     <string name="provider_timeout_read">Read timeout (seconds)</string>
     <string name="provider_timeout_request">Request timeout (seconds)</string>
@@ -390,6 +391,7 @@
     <string name="chat_notice_round_limit">Stopped after %1$s model calls without a final answer.</string>
     <string name="chat_notice_time_limit">Stopped because the turn took longer than %1$s seconds.</string>
     <string name="chat_notice_calls_refused">Stopped because every tool call of the last %1$s rounds was refused.</string>
+    <string name="chat_notice_output_truncated">The reply was cut off by the output token limit while the model was calling functions, so none of those calls ran. Raise the maximum output tokens in the provider settings and try again.</string>
     <string name="chat_notice_provider_not_configured">%1$s is not set up. Open its settings to finish.</string>
     <string name="chat_notice_provider_unavailable">This conversation\'s provider can\'t be used right now. Open its settings or pick another model. (%1$s)</string>
     <string name="chat_notice_unknown_error">Something went wrong.</string>
@@ -481,12 +483,12 @@
     <string name="settings_limit_turn_duration">Longest turn</string>
     <string name="settings_limit_tool_timeout">Longest wait for one tool</string>
     <string name="settings_limit_tool_result_size">Largest tool result</string>
-    <string name="settings_limit_context_size">Largest request</string>
+    <string name="settings_limit_context_size">Largest request (estimate)</string>
     <string name="settings_limit_repeated_calls">Same call, at most this many times</string>
     <string name="settings_limit_refused_rounds">Rounds with every call refused</string>
     <string name="settings_limit_confirmation_timeout">Wait for your answer</string>
     <string name="settings_limit_unit_seconds">seconds</string>
-    <string name="settings_limit_unit_characters">characters</string>
+    <string name="settings_limit_unit_characters">characters (non-Latin text counts as more)</string>
     <string name="tool_policy_heading">How the agent runs it</string>
     <string name="tool_policy_risk">Risk category</string>
     <string name="tool_policy_risk_hint">Set by you or shipped with the agent; never taken from what the app or the model says about the function.</string>
@@ -592,6 +594,7 @@
     <string name="model_switch_title">Switch to %1$s?</string>
     <string name="model_switch_message">This conversation\'s earlier messages and tool results are sent to %1$s from your next message on.</string>
     <string name="model_switch_confirm">Switch</string>
+    <string name="model_switch_new_conversation">Start a new conversation instead</string>
     <string name="live_session_audio_permission_required">Microphone permission is required for Live voice sessions.</string>
     <string name="live_session_select_assistant_title">Select Digital Assistant</string>
     <string name="live_session_select_assistant_prompt">Select AppFunction Testing Agent as your Digital Assistant to start a Live voice session.</string>

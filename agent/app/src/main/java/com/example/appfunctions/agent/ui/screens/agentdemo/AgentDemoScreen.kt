@@ -446,7 +446,14 @@ fun AgentDemoLoadedScreen(
         AlertDialog(
             onDismissRequest = { onEvent(AgentUiEvent.OnDismissModelSwitch) },
             title = { Text(stringResource(R.string.model_switch_title, pending.destination)) },
-            text = { Text(stringResource(R.string.model_switch_message, pending.destination)) },
+            text = {
+                Column {
+                    Text(stringResource(R.string.model_switch_message, pending.destination))
+                    TextButton(onClick = { onEvent(AgentUiEvent.OnStartNewThreadForModelSwitch) }) {
+                        Text(stringResource(R.string.model_switch_new_conversation))
+                    }
+                }
+            },
             confirmButton = {
                 TextButton(onClick = { onEvent(AgentUiEvent.OnConfirmModelSwitch) }) {
                     Text(stringResource(R.string.model_switch_confirm))

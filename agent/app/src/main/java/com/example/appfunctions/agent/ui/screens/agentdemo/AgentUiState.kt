@@ -124,6 +124,9 @@ sealed class AgentUiEvent {
 
     data object OnDismissModelSwitch : AgentUiEvent()
 
+    /** Leaves the current thread as it is and starts a new one on the model the person picked. */
+    data object OnStartNewThreadForModelSwitch : AgentUiEvent()
+
     data class OnConfirmVoiceDestination(val targetPackageName: String? = null) : AgentUiEvent()
 
     data class OnThreadSelected(val threadId: String) : AgentUiEvent()

@@ -37,6 +37,8 @@ sealed interface ProfileProblem {
 
     data object NonPositiveContextWindow : ProfileProblem
 
+    data object NonPositiveContextBudget : ProfileProblem
+
     data object ToolCountLimitOutOfRange : ProfileProblem
 
     data object ToolMetadataLimitOutOfRange : ProfileProblem
@@ -162,6 +164,7 @@ object ProviderProfileValidator {
         profile.topP?.let { if (it.isNaN() || it <= 0.0 || it > 1.0) problems += ProfileProblem.TopPOutOfRange }
         profile.maxOutputTokens?.let { if (it <= 0) problems += ProfileProblem.NonPositiveMaxOutputTokens }
         profile.contextWindowHint?.let { if (it <= 0) problems += ProfileProblem.NonPositiveContextWindow }
+        profile.contextBudgetTokens?.let { if (it <= 0) problems += ProfileProblem.NonPositiveContextBudget }
 
         val toolCalling = profile.toolCalling
         if (toolCalling.maxTools !in 1..ToolCallingSettings.MAX_TOOLS_LIMIT) problems += ProfileProblem.ToolCountLimitOutOfRange

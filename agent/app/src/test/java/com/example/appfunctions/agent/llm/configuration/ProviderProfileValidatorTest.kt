@@ -104,6 +104,8 @@ class ProviderProfileValidatorTest {
         assertEquals(listOf(ProfileProblem.TopPOutOfRange), problems(openAi.copy(topP = 1.5)))
         assertEquals(listOf(ProfileProblem.NonPositiveMaxOutputTokens), problems(openAi.copy(maxOutputTokens = 0)))
         assertEquals(listOf(ProfileProblem.NonPositiveContextWindow), problems(openAi.copy(contextWindowHint = -1)))
+        assertEquals(listOf(ProfileProblem.NonPositiveContextBudget), problems(openAi.copy(contextBudgetTokens = 0)))
+        assertEquals(ProfileValidation.Valid, validate(openAi.copy(contextBudgetTokens = 32_000), false))
         assertEquals(ProfileValidation.Valid, validate(openAi.copy(temperature = 0.0, topP = 1.0), false))
     }
 

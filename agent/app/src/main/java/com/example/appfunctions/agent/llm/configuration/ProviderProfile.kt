@@ -141,6 +141,8 @@ data class ProviderProfile(
     val extraBody: JsonObject? = null,
     val allowCleartextHttp: Boolean = false,
     val secretHeaderNames: Set<String> = emptySet(),
+    /** Most tokens one request may carry; bounds [contextWindowHint], never raises it. */
+    val contextBudgetTokens: Int? = null,
 ) {
     val isBuiltIn: Boolean get() = id == DEFAULT_GEMINI_ID
 

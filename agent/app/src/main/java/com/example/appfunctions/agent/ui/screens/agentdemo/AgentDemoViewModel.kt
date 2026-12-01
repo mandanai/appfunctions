@@ -376,6 +376,14 @@ class AgentDemoViewModel
                         }
                     }
                 }
+                AgentUiEvent.OnStartNewThreadForModelSwitch -> {
+                    val loaded = currentState as? AgentUiState.Loaded
+                    val pending = loaded?.pendingModelSwitch
+                    if (loaded != null && pending != null) {
+                        _uiState.value = loaded.copy(pendingModelSwitch = null)
+                        viewModelScope.launch { createAndSelectThread(pending.choice) }
+                    }
+                }
                 AgentUiEvent.OnDismissModelSwitch -> {
                     (currentState as? AgentUiState.Loaded)?.let { _uiState.value = it.copy(pendingModelSwitch = null) }
                 }
