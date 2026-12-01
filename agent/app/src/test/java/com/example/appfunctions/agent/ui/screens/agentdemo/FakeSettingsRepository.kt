@@ -17,6 +17,7 @@ package com.example.appfunctions.agent.ui.screens.agentdemo
 
 import com.example.appfunctions.agent.data.ServiceTier
 import com.example.appfunctions.agent.data.SettingsRepository
+import com.example.appfunctions.agent.domain.diagnostics.DiagnosticsSettings
 import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
 import com.example.appfunctions.agent.domain.policy.AppFunctionDataPolicy
 import com.example.appfunctions.agent.domain.tools.ConfirmationRules
@@ -162,5 +163,12 @@ class FakeSettingsRepository : SettingsRepository {
 
     override suspend fun setAgentLoopLimits(limits: AgentLoopLimits) {
         _agentLoopLimits.value = limits.validated()
+    }
+
+    private val _diagnosticsSettings = MutableStateFlow(DiagnosticsSettings())
+    override val diagnosticsSettings: Flow<DiagnosticsSettings> = _diagnosticsSettings
+
+    override suspend fun setDiagnosticsSettings(settings: DiagnosticsSettings) {
+        _diagnosticsSettings.value = settings.validated()
     }
 }

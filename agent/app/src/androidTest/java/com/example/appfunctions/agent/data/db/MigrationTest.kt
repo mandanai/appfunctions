@@ -77,6 +77,29 @@ class MigrationTest {
         }
     }
 
+    @Test
+    fun migrate9To10_keepsChatsAndAddsTheDiagnosticsTables() {
+        helper.createDatabase(TEST_DB, 9).apply {
+            execSQL("INSERT INTO threads (threadId, createdAt, llmModel) VALUES ('t1', 1, '{}')")
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(TEST_DB, 10, true, MIGRATION_9_10)
+
+        db.query("SELECT COUNT(*) FROM threads").use {
+            it.moveToFirst()
+            assertEquals(1, it.getInt(0))
+        }
+        db.query("SELECT COUNT(*) FROM agent_runs").use {
+            it.moveToFirst()
+            assertEquals(0, it.getInt(0))
+        }
+        db.query("SELECT COUNT(*) FROM agent_trace_events").use {
+            it.moveToFirst()
+            assertEquals(0, it.getInt(0))
+        }
+    }
+
     private companion object {
         const val TEST_DB = "migration-test"
     }

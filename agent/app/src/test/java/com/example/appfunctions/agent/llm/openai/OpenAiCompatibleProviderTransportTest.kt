@@ -39,6 +39,8 @@ import com.example.appfunctions.agent.llm.core.LlmResponse
 import com.example.appfunctions.agent.llm.core.LlmStreamEvent
 import com.example.appfunctions.agent.llm.core.ModelProbeResult
 import com.example.appfunctions.agent.llm.core.NetworkFailureKind
+import com.example.appfunctions.agent.llm.core.TransportInfo
+import com.example.appfunctions.agent.llm.core.chatStreamed
 import com.example.appfunctions.agent.llm.transport.RetryPolicy
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -557,6 +559,28 @@ class OpenAiCompatibleProviderTransportTest {
         }
 
     @Test
+    fun `a retried success reports the final status and the attempts it took`() =
+        runTest {
+            var calls = 0
+            val response = provider { if (calls++ == 0) json("{}", HttpStatusCode.ServiceUnavailable) else json(ok) }.chat(request())
+            assertEquals(TransportInfo(httpStatus = 200, attempts = 2), (response as LlmResponse.Success).transport)
+        }
+
+    @Test
+    fun `a failed chat reports the last status and every attempt`() =
+        runTest {
+            val response = provider { json("{}", HttpStatusCode.ServiceUnavailable) }.chat(request())
+            assertEquals(TransportInfo(httpStatus = 503, attempts = 3), (response as LlmResponse.Failure).transport)
+        }
+
+    @Test
+    fun `a chat that never got a reply has no status but counts the attempt`() =
+        runTest {
+            val response = provider { throw IOException("boom") }.chat(request())
+            assertEquals(TransportInfo(httpStatus = null, attempts = 1), (response as LlmResponse.Failure).transport)
+        }
+
+    @Test
     fun `testConnection makes a single attempt`() =
         runTest {
             val result = provider { json("{}", HttpStatusCode.ServiceUnavailable) }.testConnection()
@@ -592,6 +616,32 @@ class OpenAiCompatibleProviderTransportTest {
             val events = provider.stream(request()).toList()
             assertTrue(events.last() is LlmStreamEvent.Completed)
             assertEquals(2, captured.size)
+        }
+
+    @Test
+    fun `a retried stream reports the final status and attempts on completion`() =
+        runTest {
+            var calls = 0
+            val provider =
+                provider {
+                    if (calls++ == 0) {
+                        json("{}", HttpStatusCode.BadGateway)
+                    } else {
+                        respond(sse(textChunk, stopChunk), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "text/event-stream"))
+                    }
+                }
+            val completed = provider.stream(request()).toList().last() as LlmStreamEvent.Completed
+            assertEquals(TransportInfo(httpStatus = 200, attempts = 2), completed.response.transport)
+        }
+
+    @Test
+    fun `a failed stream reports its status and chatStreamed keeps it`() =
+        runTest {
+            val event = provider { json("{}", HttpStatusCode.Unauthorized) }.stream(request()).toList().single() as LlmStreamEvent.Failed
+            assertEquals(TransportInfo(httpStatus = 401, attempts = 1), event.transport)
+
+            val streamed = provider { json("{}", HttpStatusCode.Unauthorized) }.chatStreamed(request()) as LlmResponse.Failure
+            assertEquals(TransportInfo(httpStatus = 401, attempts = 1), streamed.transport)
         }
 
     @Test

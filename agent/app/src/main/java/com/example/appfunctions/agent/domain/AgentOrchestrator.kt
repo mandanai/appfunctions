@@ -38,6 +38,17 @@ import com.example.appfunctions.agent.domain.chat.TurnUsage
 import com.example.appfunctions.agent.domain.chat.UpdateMessageParams
 import com.example.appfunctions.agent.domain.chat.UpdateMessageUseCase
 import com.example.appfunctions.agent.domain.chat.toNotice
+import com.example.appfunctions.agent.domain.diagnostics.DiagnosticErrorCategory
+import com.example.appfunctions.agent.domain.diagnostics.DiagnosticsRecorder
+import com.example.appfunctions.agent.domain.diagnostics.PayloadInspectionStore
+import com.example.appfunctions.agent.domain.diagnostics.RunKind
+import com.example.appfunctions.agent.domain.diagnostics.RunOutcome
+import com.example.appfunctions.agent.domain.diagnostics.RunStatus
+import com.example.appfunctions.agent.domain.diagnostics.SchemaReason
+import com.example.appfunctions.agent.domain.diagnostics.TraceEvents
+import com.example.appfunctions.agent.domain.diagnostics.TraceHandle
+import com.example.appfunctions.agent.domain.diagnostics.runProviderOf
+import com.example.appfunctions.agent.domain.diagnostics.toDiagnosticCategory
 import com.example.appfunctions.agent.domain.execution.ActiveTools
 import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
 import com.example.appfunctions.agent.domain.execution.AgentLoopLimitsProvider
@@ -58,6 +69,7 @@ import com.example.appfunctions.agent.domain.tools.ToolPolicyResolver
 import com.example.appfunctions.agent.domain.tools.ToolPriority
 import com.example.appfunctions.agent.domain.tools.ToolSet
 import com.example.appfunctions.agent.domain.tools.ToolSetOptions
+import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.configuration.ProviderResolver
 import com.example.appfunctions.agent.llm.configuration.toReasoningEffort
@@ -115,6 +127,8 @@ class AgentOrchestrator
         private val turnClock: TurnClock,
         private val confirmationGate: ConfirmationGate,
         private val toolPolicyResolver: ObserveToolPolicyResolverUseCase,
+        private val diagnosticsRecorder: DiagnosticsRecorder,
+        private val payloadInspection: PayloadInspectionStore,
     ) {
         private val _status = MutableStateFlow<AgentStatus>(AgentStatus.Idle)
         private val threadStatuses = MutableStateFlow<Map<String, AgentStatus>>(emptyMap())
@@ -214,12 +228,16 @@ class AgentOrchestrator
             thread: ThreadEntity,
         ) {
             setStatus(thread.threadId, AgentStatus.Thinking)
+            val trace = diagnosticsRecorder.begin(RunKind.CHAT, thread.threadId, message.messageId)
+            trace.record(TraceEvents.messageReceived())
+            var outcome = RunOutcome(RunStatus.SUCCEEDED)
 
             try {
                 // The profile and settings the thread is bound to are read once here; a rebind, edit or
                 // credential change made while this message runs applies from the next message.
                 val snapshot = thread.providerSnapshot ?: bindLegacyThread(thread)
                 if (snapshot == null) {
+                    outcome = RunOutcome(RunStatus.PROVIDER_UNAVAILABLE, DiagnosticErrorCategory.CONFIGURATION)
                     completeMessageWithError(
                         message.messageId,
                         message.threadId,
@@ -229,10 +247,16 @@ class AgentOrchestrator
                     setStatus(thread.threadId, AgentStatus.Idle)
                     return
                 }
+                var configuration: ProviderConfiguration? = null
                 val llmProvider =
                     when (val result = llmProviderFactory.getProvider(snapshot)) {
-                        is ProviderResult.Ready -> result.provider
+                        is ProviderResult.Ready -> {
+                            configuration = result.configuration
+                            result.provider
+                        }
                         is ProviderResult.Unavailable -> {
+                            outcome = RunOutcome(RunStatus.PROVIDER_UNAVAILABLE, DiagnosticErrorCategory.CONFIGURATION)
+                            trace.setProvider(runProviderOf(snapshot, thread.llmModel.modelName))
                             completeMessageWithError(
                                 message.messageId,
                                 message.threadId,
@@ -260,6 +284,7 @@ class AgentOrchestrator
                 // A profile that turns tool calling off gets no tools at all, discovery and internal ones included.
                 val capabilities = llmProvider.capabilitiesFor(thread.llmModel.modelName)
                 val toolCallingEnabled = capabilities.toolCalling.isSupported
+                configuration?.let { trace.setProvider(runProviderOf(it, thread.llmModel.modelName, capabilities)) }
                 val toolOptions =
                     ToolSetOptions(
                         exposure = settingsRepository.currentExposurePolicy(),
@@ -290,36 +315,56 @@ class AgentOrchestrator
                         emptyList()
                     }
 
-                var toolSet = buildToolSetUseCase.build(loadFunctions(progressiveToolDisclosure), capabilities.toolNaming, toolOptions)
+                val discoveryStarted = turnClock.nowMillis()
+                val discovered = loadFunctions(progressiveToolDisclosure)
+                trace.record(
+                    TraceEvents.discoveryCompleted(discovered.size, turnClock.nowMillis() - discoveryStarted, progressiveToolDisclosure),
+                )
+                var toolSet = buildToolSetUseCase.build(discovered, capabilities.toolNaming, toolOptions)
+                trace.record(TraceEvents.toolSchemaGenerated(toolSet.registry.declarations.size, toolSet.cutByBudget, SchemaReason.INITIAL))
                 // Too many functions to declare in full: let the model load the ones it needs instead.
                 if (!progressiveToolDisclosure && targetPackage == null && toolSet.cutByBudget) {
                     progressiveToolDisclosure = true
+                    val fallbackStarted = turnClock.nowMillis()
+                    val fallbackFunctions = loadFunctions(true)
+                    trace.record(TraceEvents.discoveryCompleted(fallbackFunctions.size, turnClock.nowMillis() - fallbackStarted, true))
                     toolSet =
                         buildToolSetUseCase.build(
-                            loadFunctions(true),
+                            fallbackFunctions,
                             capabilities.toolNaming,
                             toolOptions,
                         ).copy(disclosureFallback = true)
+                    trace.record(
+                        TraceEvents.toolSchemaGenerated(
+                            toolSet.registry.declarations.size,
+                            toolSet.cutByBudget,
+                            SchemaReason.BUDGET_FALLBACK,
+                        ),
+                    )
                 }
 
-                runInteractionLoop(
-                    limits = loopLimitsProvider.current(),
-                    policies = toolPolicyResolver.current(),
-                    message = message,
-                    thread = thread,
-                    profile = snapshot,
-                    llmProvider = llmProvider,
-                    toolSet = toolSet,
-                    toolOptions = toolOptions,
-                    progressiveToolDisclosure = progressiveToolDisclosure,
-                    initialInput = message.textContent,
-                )
+                outcome =
+                    runInteractionLoop(
+                        limits = loopLimitsProvider.current(),
+                        policies = toolPolicyResolver.current(),
+                        message = message,
+                        thread = thread,
+                        profile = snapshot,
+                        llmProvider = llmProvider,
+                        toolSet = toolSet,
+                        toolOptions = toolOptions,
+                        progressiveToolDisclosure = progressiveToolDisclosure,
+                        initialInput = message.textContent,
+                        trace = trace,
+                    )
 
                 setStatus(thread.threadId, AgentStatus.Idle)
             } catch (e: CancellationException) {
+                outcome = RunOutcome(RunStatus.CANCELLED, DiagnosticErrorCategory.CANCELLED)
                 setStatus(thread.threadId, AgentStatus.Idle)
                 throw e
             } catch (e: Exception) {
+                outcome = RunOutcome(RunStatus.FAILED, DiagnosticErrorCategory.UNEXPECTED)
                 val safeMessage = e.message?.let(Redactor.Default::redactText)
                 Log.e(TAG, "Error processing message: ${safeMessage.orEmpty()} (${e.javaClass.simpleName})")
                 completeMessageWithError(
@@ -330,6 +375,8 @@ class AgentOrchestrator
                     statsOf(thread.threadId, ledgers[thread.threadId]),
                 )
                 setStatus(thread.threadId, AgentStatus.Idle)
+            } finally {
+                trace.end(outcome.status, outcome.category)
             }
         }
 
@@ -351,7 +398,8 @@ class AgentOrchestrator
             toolOptions: ToolSetOptions,
             progressiveToolDisclosure: Boolean,
             initialInput: String,
-        ) {
+            trace: TraceHandle,
+        ): RunOutcome {
             val modelName = thread.llmModel.modelName
             val capabilities = llmProvider.capabilitiesFor(modelName)
             val options =
@@ -387,6 +435,7 @@ class AgentOrchestrator
             val tracker = TurnTracker(startedAt)
             trackers[thread.threadId] = tracker
             var rounds = 0
+            var outcome = RunOutcome(RunStatus.SUCCEEDED)
             while (continueLoop) {
                 val stopReason =
                     when {
@@ -407,6 +456,7 @@ class AgentOrchestrator
                 if (stopReason != null) {
                     Log.w(TAG, stopReason.text)
                     stopTurn(message, stopReason, ledger)
+                    outcome = stopReason.toOutcome()
                     break
                 }
                 val request =
@@ -419,7 +469,14 @@ class AgentOrchestrator
                         maxContextChars =
                             limits.contextCharsFor(profile.contextWindowHint, profile.contextBudgetTokens, profile.maxOutputTokens),
                     )
+                (conversation.lastOrNull() as? ConversationItem.ToolResults)?.let {
+                    trace.record(TraceEvents.toolResultsSubmitted(it.results.size))
+                }
+                trace.record(TraceEvents.llmRequestStarted(iteration = rounds))
+                val requestStarted = turnClock.nowMillis()
                 val response = if (streamResponses) llmProvider.chatStreamed(request) else llmProvider.chat(request)
+                trace.recordResponse(response, turnClock.nowMillis() - requestStarted)
+                payloadInspection.capture(trace.correlationId, rounds, request, response)
 
                 when (
                     val handleResult =
@@ -442,6 +499,7 @@ class AgentOrchestrator
                                 onInvokingTool = { functionId, packageName ->
                                     setStatus(message.threadId, AgentStatus.InvokingTool(functionId, packageName))
                                 },
+                                trace = trace,
                             ),
                             capturedAttachments,
                             conversation,
@@ -451,11 +509,13 @@ class AgentOrchestrator
                     is HandleResult.Continue -> Unit
 
                     is HandleResult.Stop -> {
+                        outcome = handleResult.outcome
                         continueLoop = false
                     }
 
                     is HandleResult.Halt -> {
                         stopTurn(message, handleResult.reason, ledger)
+                        outcome = handleResult.reason.toOutcome()
                         continueLoop = false
                     }
                 }
@@ -465,6 +525,24 @@ class AgentOrchestrator
             if (!tracker.statsWritten && last != null) {
                 updateMessageUseCase(last, UpdateMessageParams(stats = statsOf(thread.threadId, ledger)))
             }
+            return outcome
+        }
+
+        private suspend fun TraceHandle.recordResponse(
+            response: LlmResponse,
+            durationMillis: Long,
+        ) = when (response) {
+            is LlmResponse.Success ->
+                record(
+                    TraceEvents.llmResponseReceived(
+                        durationMillis,
+                        response.transport,
+                        response.finishReason,
+                        response.usage,
+                        response.turn.toolCalls.size,
+                    ),
+                )
+            is LlmResponse.Failure -> record(TraceEvents.llmRequestFailed(durationMillis, response.transport, response.error))
         }
 
         /** Ends the turn with a message that lists only what the ledger recorded, so it never overstates what happened. */
@@ -481,12 +559,21 @@ class AgentOrchestrator
         }
 
         /** Why the agent ended a turn, in English for older readers and as a notice for the chat. */
-        private class StopReason(val text: String, val notice: ChatNotice)
+        private class StopReason(val text: String, val notice: ChatNotice) {
+            fun toOutcome(): RunOutcome =
+                when (notice.kind) {
+                    ChatNoticeKind.MODEL_ROUND_LIMIT, ChatNoticeKind.TURN_TIME_LIMIT ->
+                        RunOutcome(RunStatus.STOPPED_LIMIT, DiagnosticErrorCategory.TURN_LIMIT)
+                    ChatNoticeKind.ALL_CALLS_REFUSED -> RunOutcome(RunStatus.ALL_CALLS_REFUSED)
+                    ChatNoticeKind.OUTPUT_TRUNCATED -> RunOutcome(RunStatus.FAILED, DiagnosticErrorCategory.OUTPUT_TRUNCATED)
+                    else -> RunOutcome(RunStatus.FAILED, DiagnosticErrorCategory.UNEXPECTED)
+                }
+        }
 
         private sealed class HandleResult {
             object Continue : HandleResult()
 
-            object Stop : HandleResult()
+            data class Stop(val outcome: RunOutcome = RunOutcome(RunStatus.SUCCEEDED)) : HandleResult()
 
             /** Stops the turn because a safeguard tripped; [reason] is shown to the user. */
             data class Halt(val reason: StopReason) : HandleResult()
@@ -537,7 +624,7 @@ class AgentOrchestrator
                                     processingStatus = MessageProcessingStatus.PROCESSED,
                                     pendingIntentId = pendingIntentId,
                                 )
-                            HandleResult.Stop
+                            HandleResult.Stop(RunOutcome(RunStatus.HANDED_TO_USER))
                         } else {
                             if (textContent.isNotEmpty()) {
                                 tracker.lastAssistantMessageId =
@@ -580,7 +667,8 @@ class AgentOrchestrator
                                     attachments = capturedAttachments,
                                 )
                         }
-                        HandleResult.Stop
+                        context.trace.record(TraceEvents.finalResponseReceived())
+                        HandleResult.Stop()
                     }
                 }
 
@@ -595,7 +683,7 @@ class AgentOrchestrator
                     )
                     tracker.statsWritten = true
                     setStatus(message.threadId, AgentStatus.Idle)
-                    HandleResult.Stop
+                    HandleResult.Stop(RunOutcome(RunStatus.FAILED, response.error.toDiagnosticCategory()))
                 }
             }
         }

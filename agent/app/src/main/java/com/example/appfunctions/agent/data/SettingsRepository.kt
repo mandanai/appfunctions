@@ -15,6 +15,7 @@
  */
 package com.example.appfunctions.agent.data
 
+import com.example.appfunctions.agent.domain.diagnostics.DiagnosticsSettings
 import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
 import com.example.appfunctions.agent.domain.policy.AppFunctionDataPolicy
 import com.example.appfunctions.agent.domain.tools.ConfirmationRules
@@ -110,6 +111,12 @@ interface SettingsRepository {
 
     /** Sets the safeguards of an agent turn; values outside what is allowed are brought within it. */
     suspend fun setAgentLoopLimits(limits: AgentLoopLimits)
+
+    /** Flow of whether runs are recorded for diagnostics and how long the records are kept. */
+    val diagnosticsSettings: Flow<DiagnosticsSettings>
+
+    /** Sets the diagnostics settings; values outside what is allowed are brought within it. */
+    suspend fun setDiagnosticsSettings(settings: DiagnosticsSettings)
 
     /** Flow of how each function the person has classified is treated. */
     val toolPolicies: Flow<ToolPolicySettings>

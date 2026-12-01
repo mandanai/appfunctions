@@ -43,6 +43,7 @@ import com.example.appfunctions.agent.llm.core.NetworkFailureKind
 import com.example.appfunctions.agent.llm.core.OutputLimit
 import com.example.appfunctions.agent.llm.core.ProviderCapabilities
 import com.example.appfunctions.agent.llm.core.Support
+import com.example.appfunctions.agent.llm.core.TransportInfo
 import com.example.appfunctions.agent.llm.mapping.ContextBudget
 import com.example.appfunctions.agent.llm.mapping.TranscriptSanitizer
 import com.example.appfunctions.agent.llm.mapping.llmErrorForStatus
@@ -155,19 +156,43 @@ class OpenAiCompatibleProvider(
         credentialError?.let { return LlmResponse.Failure(it) }
         val built = buildRequest(request, stream = false)
         built.error?.let { return LlmResponse.Failure(it) }
+        val wire = WireTrace()
         val attempt =
             retrying(policy, Duration.ofMillis(profile.timeouts.requestMillis), random, sleep) { info ->
                 val result = send(HttpMethod.Post, "chat/completions", built.body, info)
+                wire.attempted(info.number, (result as? Attempt.Replied)?.reply?.status)
                 Log.d(TAG, "Chat completion attempt ${info.number}: ${result.describe()}")
                 decide(result)
             }
         val reply =
             when (attempt) {
-                is Attempt.Failed -> return LlmResponse.Failure(attempt.error)
+                is Attempt.Failed -> return LlmResponse.Failure(attempt.error, wire.info())
                 is Attempt.Replied -> attempt.reply
             }
-        return parseReply(reply, request, built)
+        return parseReply(reply, request, built).withTransport(wire.info())
     }
+
+    /** The attempt count and last HTTP status of one request, for diagnostics. */
+    private class WireTrace {
+        private var attempts = 0
+        private var status: Int? = null
+
+        fun attempted(
+            number: Int,
+            httpStatus: Int?,
+        ) {
+            attempts = number
+            status = httpStatus
+        }
+
+        fun info() = TransportInfo(httpStatus = status, attempts = attempts)
+    }
+
+    private fun LlmResponse.withTransport(info: TransportInfo): LlmResponse =
+        when (this) {
+            is LlmResponse.Success -> copy(transport = info)
+            is LlmResponse.Failure -> copy(transport = info)
+        }
 
     private fun parseReply(
         reply: Reply,
@@ -204,13 +229,16 @@ class OpenAiCompatibleProvider(
             }
             val streamTimeoutMillis = profile.timeouts.requestMillis * STREAM_REQUEST_TIMEOUT_FACTOR
             var emittedAny = false
+            val wire = WireTrace()
             val end =
                 retrying(retryPolicy, Duration.ofMillis(streamTimeoutMillis), random, sleep) { info ->
+                    wire.attempted(info.number, null)
                     try {
                         httpClient.prepareRequest(url("chat/completions")) {
                             method = HttpMethod.Post
                             applyCommon(built.body, info.remaining.toMillis().coerceAtLeast(1))
                         }.execute { response ->
+                            wire.attempted(info.number, response.status.value)
                             if (response.status.value !in 200..299) {
                                 val reply = response.readReply()
                                 Log.d(TAG, "Chat stream attempt ${info.number}: ${reply.status}")
@@ -221,7 +249,7 @@ class OpenAiCompatibleProvider(
                                     is LlmResponse.Failure -> RetryDecision.Done(StreamEnd.Failed(parsed.error))
                                     is LlmResponse.Success -> {
                                         emittedAny = true
-                                        emit(LlmStreamEvent.Completed(parsed))
+                                        emit(LlmStreamEvent.Completed(parsed.copy(transport = wire.info())))
                                         RetryDecision.Done(StreamEnd.Completed)
                                     }
                                 }
@@ -263,6 +291,7 @@ class OpenAiCompatibleProvider(
                                         finishReason = accumulator.finishReason.toFinishReason(),
                                         usage = accumulator.usage,
                                         warnings = built.dropped,
+                                        transport = wire.info(),
                                     ),
                                 ),
                             )
@@ -286,7 +315,7 @@ class OpenAiCompatibleProvider(
                         if (emittedAny) RetryDecision.Done(StreamEnd.Failed(error)) else decideForFailure(error, StreamEnd.Failed(error))
                     }
                 }
-            if (end is StreamEnd.Failed) emit(LlmStreamEvent.Failed(end.error))
+            if (end is StreamEnd.Failed) emit(LlmStreamEvent.Failed(end.error, wire.info()))
         }
 
     override suspend fun testConnection(): ConnectionTestResult {

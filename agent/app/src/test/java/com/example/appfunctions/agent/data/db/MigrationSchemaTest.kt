@@ -269,4 +269,47 @@ class MigrationSchemaTest {
             assertEquals("Stopped.", it.getString(0))
         }
     }
+
+    private fun migrateTo9() {
+        migrateTo8()
+        MIGRATION_8_9.migrate(db)
+    }
+
+    @Test
+    fun `migrating 9 to 10 produces exactly the exported version 10 schema`() {
+        migrateTo9()
+        MIGRATION_9_10.migrate(db)
+
+        assertEquals(expectedSchema(10), schema())
+    }
+
+    @Test
+    fun `migrating 9 to 10 keeps data and runs and their events cascade with threads`() {
+        db.execSQL("INSERT INTO threads (threadId, createdAt, llmModel) VALUES ('t1', 1, '{}'), ('t2', 2, '{}')")
+        db.execSQL(
+            "INSERT INTO messages (messageId, threadId, role, textContent, timestamp, processingStatus, attachments) " +
+                "VALUES ('m1', 't1', 'USER', 'hello', 1, 'PROCESSED', '[]')",
+        )
+        migrateTo9()
+
+        MIGRATION_9_10.migrate(db)
+
+        assertEquals(2, count("threads"))
+        assertEquals(1, count("messages"))
+        assertEquals(0, count("agent_runs"))
+        db.execSQL(
+            "INSERT INTO agent_runs (correlationId, threadId, kind, startedAtEpochMillis, capabilities, status, iterations, " +
+                "toolCallCount, totalDurationMillis, activeDurationMillis, promptTokens, completionTokens, totalTokens, eventsTruncated) " +
+                "VALUES ('r1', 't1', 'CHAT', 1, '', 'SUCCEEDED', 1, 0, 5, 5, 0, 0, 0, 0)",
+        )
+        db.execSQL(
+            "INSERT INTO agent_trace_events (correlationId, seq, type, elapsedMillis) VALUES ('r1', 0, 'MESSAGE_RECEIVED', 0)",
+        )
+        assertEquals(1, count("agent_trace_events"))
+
+        db.execSQL("DELETE FROM threads WHERE threadId = 't1'")
+
+        assertEquals(0, count("agent_runs"))
+        assertEquals(0, count("agent_trace_events"))
+    }
 }

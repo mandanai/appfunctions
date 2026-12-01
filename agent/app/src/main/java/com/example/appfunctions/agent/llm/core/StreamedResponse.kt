@@ -21,6 +21,6 @@ import kotlinx.coroutines.flow.firstOrNull
 suspend fun LlmProvider.chatStreamed(request: LlmRequest): LlmResponse =
     when (val last = stream(request).firstOrNull { it is LlmStreamEvent.Completed || it is LlmStreamEvent.Failed }) {
         is LlmStreamEvent.Completed -> last.response
-        is LlmStreamEvent.Failed -> LlmResponse.Failure(last.error)
+        is LlmStreamEvent.Failed -> LlmResponse.Failure(last.error, last.transport)
         else -> LlmResponse.Failure(LlmError.MalformedResponse("The stream ended without a result"))
     }

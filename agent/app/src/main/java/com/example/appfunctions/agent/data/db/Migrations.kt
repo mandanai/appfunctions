@@ -18,6 +18,38 @@ package com.example.appfunctions.agent.data.db
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
+/** Adds the diagnostics trace tables; existing data is untouched and there are no runs yet. */
+val MIGRATION_9_10 =
+    object : Migration(9, 10) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `agent_runs` (`correlationId` TEXT NOT NULL, `threadId` TEXT NOT NULL, " +
+                    "`messageId` TEXT, `kind` TEXT NOT NULL, `startedAtEpochMillis` INTEGER NOT NULL, `providerType` TEXT, " +
+                    "`modelId` TEXT, `endpoint` TEXT, `capabilities` TEXT NOT NULL, `status` TEXT NOT NULL, " +
+                    "`errorCategory` TEXT, `iterations` INTEGER NOT NULL, `toolCallCount` INTEGER NOT NULL, " +
+                    "`totalDurationMillis` INTEGER NOT NULL, `activeDurationMillis` INTEGER NOT NULL, " +
+                    "`promptTokens` INTEGER NOT NULL, `completionTokens` INTEGER NOT NULL, `totalTokens` INTEGER NOT NULL, " +
+                    "`eventsTruncated` INTEGER NOT NULL, PRIMARY KEY(`correlationId`), " +
+                    "FOREIGN KEY(`threadId`) REFERENCES `threads`(`threadId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_agent_runs_threadId` ON `agent_runs` (`threadId`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_agent_runs_startedAtEpochMillis` ON `agent_runs` (`startedAtEpochMillis`)")
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `agent_trace_events` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                    "`correlationId` TEXT NOT NULL, `seq` INTEGER NOT NULL, `type` TEXT NOT NULL, " +
+                    "`elapsedMillis` INTEGER NOT NULL, `durationMillis` INTEGER, `functionId` TEXT, `callId` TEXT, " +
+                    "`httpStatus` INTEGER, `attempts` INTEGER, `count` INTEGER, `promptTokens` INTEGER, " +
+                    "`completionTokens` INTEGER, `totalTokens` INTEGER, `status` TEXT, `reason` TEXT, " +
+                    "`errorCategory` TEXT, `detail` TEXT, " +
+                    "FOREIGN KEY(`correlationId`) REFERENCES `agent_runs`(`correlationId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_agent_trace_events_correlationId_seq` " +
+                    "ON `agent_trace_events` (`correlationId`, `seq`)",
+            )
+        }
+    }
+
 /** Adds the confirmation a message asks the person to answer; existing messages have none. */
 val MIGRATION_7_8 =
     object : Migration(7, 8) {

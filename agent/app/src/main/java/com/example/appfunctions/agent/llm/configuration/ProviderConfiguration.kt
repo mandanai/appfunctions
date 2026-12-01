@@ -26,10 +26,19 @@ sealed interface ProviderConfiguration {
     val apiKey: Secret?
     val providerType: LlmProviderName get() = profile.providerType
 
+    /** The address requests go to, without credentials, query or fragment, safe to show and export. */
+    val diagnosticEndpoint: String
+
     data class Gemini(
         override val profile: ProviderProfile,
         override val apiKey: Secret,
-    ) : ProviderConfiguration
+    ) : ProviderConfiguration {
+        override val diagnosticEndpoint: String get() = GEMINI_API_ENDPOINT
+
+        private companion object {
+            const val GEMINI_API_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta"
+        }
+    }
 
     /**
      * [baseUrl] is the validated, normalized form of the profile's URL. [secretHeaders] holds the
@@ -40,5 +49,7 @@ sealed interface ProviderConfiguration {
         val baseUrl: String,
         override val apiKey: Secret?,
         val secretHeaders: Map<String, Secret> = emptyMap(),
-    ) : ProviderConfiguration
+    ) : ProviderConfiguration {
+        override val diagnosticEndpoint: String get() = baseUrl
+    }
 }

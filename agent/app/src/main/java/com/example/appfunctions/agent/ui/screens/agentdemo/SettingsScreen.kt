@@ -33,6 +33,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.DropdownMenuItem
@@ -85,6 +86,7 @@ fun SettingsScreen(
     onNavigateToConnectedApps: () -> Unit,
     onNavigateToToolExposure: () -> Unit,
     onNavigateToDataSharing: () -> Unit = {},
+    onNavigateToDiagnostics: () -> Unit = {},
     onEditProvider: (String) -> Unit,
     onAddProvider: (LlmProviderName) -> Unit,
     viewModel: SettingsViewModel = hiltViewModel(),
@@ -124,6 +126,7 @@ fun SettingsScreen(
         onNavigateToConnectedApps = onNavigateToConnectedApps,
         onNavigateToToolExposure = onNavigateToToolExposure,
         onNavigateToDataSharing = onNavigateToDataSharing,
+        onNavigateToDiagnostics = onNavigateToDiagnostics,
     )
 }
 
@@ -139,6 +142,7 @@ fun SettingsScreenContent(
     onNavigateToConnectedApps: () -> Unit,
     onNavigateToToolExposure: () -> Unit = {},
     onNavigateToDataSharing: () -> Unit = {},
+    onNavigateToDiagnostics: () -> Unit = {},
     geminiImagePromptsAllowed: Boolean = false,
     onGeminiImagePromptsAllowedChange: (Boolean) -> Unit = {},
     geminiLiveVoice: GeminiLiveVoice = GeminiLiveVoice.DEFAULT,
@@ -385,6 +389,25 @@ fun SettingsScreenContent(
                 },
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 modifier = Modifier.clickable(role = Role.Button) { onNavigateToDataSharing() },
+            )
+
+            ListItem(
+                headlineContent = {
+                    Text(text = stringResource(id = R.string.settings_diagnostics), style = MaterialTheme.typography.bodyLarge)
+                },
+                supportingContent = {
+                    Text(
+                        text = stringResource(id = R.string.settings_diagnostics_description),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                leadingContent = { Icon(imageVector = Icons.Default.BugReport, contentDescription = null) },
+                trailingContent = {
+                    Icon(imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
+                },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                modifier = Modifier.clickable(role = Role.Button) { onNavigateToDiagnostics() },
             )
 
             HorizontalDivider(

@@ -64,6 +64,9 @@ import com.example.appfunctions.agent.ui.screens.agentdemo.ConnectedAppsScreen
 import com.example.appfunctions.agent.ui.screens.agentdemo.SettingsScreen
 import com.example.appfunctions.agent.ui.screens.debugging.DebuggingScreen
 import com.example.appfunctions.agent.ui.screens.debugging.DebuggingViewModel
+import com.example.appfunctions.agent.ui.screens.diagnostics.DiagnosticsRunScreen
+import com.example.appfunctions.agent.ui.screens.diagnostics.DiagnosticsRunViewModel
+import com.example.appfunctions.agent.ui.screens.diagnostics.DiagnosticsScreen
 import com.example.appfunctions.agent.ui.screens.main.AppStatus
 import com.example.appfunctions.agent.ui.screens.main.MainViewModel
 import com.example.appfunctions.agent.ui.screens.main.StatusWarningDialog
@@ -125,6 +128,8 @@ class MainActivity : ComponentActivity() {
         const val ROUTE_FUNCTION_DETAIL =
             "settings/tools/function?${FunctionDetailViewModel.ARG_PACKAGE}={${FunctionDetailViewModel.ARG_PACKAGE}}" +
                 "&${FunctionDetailViewModel.ARG_FUNCTION}={${FunctionDetailViewModel.ARG_FUNCTION}}"
+        const val ROUTE_DIAGNOSTICS = "settings/diagnostics"
+        const val ROUTE_DIAGNOSTICS_RUN = "settings/diagnostics/run?${DiagnosticsRunViewModel.ARG_ID}={${DiagnosticsRunViewModel.ARG_ID}}"
         const val ROUTE_PROVIDER_EDITOR =
             "settings/provider?${ProviderEditorViewModel.ARG_PROFILE_ID}={${ProviderEditorViewModel.ARG_PROFILE_ID}}" +
                 "&${ProviderEditorViewModel.ARG_NEW_TYPE}={${ProviderEditorViewModel.ARG_NEW_TYPE}}"
@@ -138,6 +143,10 @@ class MainActivity : ComponentActivity() {
         fun functionDetailRoute(function: ToolRef): String =
             "settings/tools/function?${FunctionDetailViewModel.ARG_PACKAGE}=${Uri.encode(function.packageName)}" +
                 "&${FunctionDetailViewModel.ARG_FUNCTION}=${Uri.encode(function.functionId)}"
+
+        /** The route that opens the details of the diagnostics run [correlationId]. */
+        fun diagnosticsRunRoute(correlationId: String): String =
+            "settings/diagnostics/run?${DiagnosticsRunViewModel.ARG_ID}=${Uri.encode(correlationId)}"
 
         /** The route that opens the profile editor on an existing [profileId], or on a new profile of [newType]. */
         fun providerEditorRoute(
@@ -310,6 +319,7 @@ fun MainScreen(
                     onNavigateToConnectedApps = { navController.navigate("connected_apps") },
                     onNavigateToToolExposure = { navController.navigate("tool_exposure") },
                     onNavigateToDataSharing = { navController.navigate("data_sharing") },
+                    onNavigateToDiagnostics = { navController.navigate(MainActivity.ROUTE_DIAGNOSTICS) },
                     onEditProvider = { profileId -> navController.navigate(MainActivity.providerEditorRoute(profileId = profileId)) },
                     onAddProvider = { type -> navController.navigate(MainActivity.providerEditorRoute(newType = type.name)) },
                 )
@@ -344,6 +354,18 @@ fun MainScreen(
             }
             composable("data_sharing") {
                 DataSharingPolicyScreen(onBack = { navController.popBackStack() })
+            }
+            composable(MainActivity.ROUTE_DIAGNOSTICS) {
+                DiagnosticsScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenRun = { navController.navigate(MainActivity.diagnosticsRunRoute(it)) },
+                )
+            }
+            composable(
+                route = MainActivity.ROUTE_DIAGNOSTICS_RUN,
+                arguments = listOf(navArgument(DiagnosticsRunViewModel.ARG_ID) { type = NavType.StringType }),
+            ) {
+                DiagnosticsRunScreen(onBack = { navController.popBackStack() })
             }
             composable("tool_exposure") {
                 ToolExposureScreen(

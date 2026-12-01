@@ -31,6 +31,7 @@ import com.example.appfunctions.agent.domain.tools.toolSetOf
 import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.configuration.Secret
+import com.example.appfunctions.agent.llm.core.LlmError
 import com.example.appfunctions.agent.llm.core.ModelDiscoveryResult
 import com.example.appfunctions.agent.llm.core.resolveDefaultModel
 import io.ktor.client.HttpClient
@@ -275,6 +276,7 @@ class GeminiProviderImplTest {
             assertTrue(response is GeminiInteractionResult.Error)
             val error = response as GeminiInteractionResult.Error
             assertTrue(error.errorMessage.contains("Gemini API error"))
+            assertEquals(400, error.httpStatus)
         }
 
     @Test
@@ -316,6 +318,8 @@ class GeminiProviderImplTest {
             assertTrue(response is GeminiInteractionResult.Error)
             val error = response as GeminiInteractionResult.Error
             assertTrue(error.errorMessage.contains("Network error"))
+            assertNull(error.httpStatus)
+            assertTrue(error.error is LlmError.Network)
         }
 
     @Test
@@ -486,6 +490,7 @@ class GeminiProviderImplTest {
                                 callId = "call_456",
                             ),
                         ),
+                    httpStatus = 200,
                 ),
                 response,
             )
@@ -709,6 +714,7 @@ class GeminiProviderImplTest {
             assertTrue(response is GeminiInteractionResult.Success)
             val success = response as GeminiInteractionResult.Success
             assertEquals("interaction_123", success.interactionId)
+            assertEquals(200, success.httpStatus)
             assertEquals(1, success.parts.size)
             val textPart = success.parts.first() as LlmResponsePart.Text
             assertEquals("Hello from the new steps schema!", textPart.text)

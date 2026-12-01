@@ -23,6 +23,7 @@ import com.example.appfunctions.agent.llm.core.LlmRequest
 import com.example.appfunctions.agent.llm.core.LlmResponse
 import com.example.appfunctions.agent.llm.core.LlmStreamEvent
 import com.example.appfunctions.agent.llm.core.ModelDiscoveryResult
+import com.example.appfunctions.agent.llm.core.TransportInfo
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
@@ -55,6 +56,26 @@ class RedactingLlmProviderTest {
             val error = (provider.chat(request) as LlmResponse.Failure).error
 
             assertEquals(LlmError.Authentication("bad key ***"), error)
+        }
+
+    @Test
+    fun chat_keepsTheTransportInfoWhenMaskingAFailure() =
+        runTest {
+            val transport = TransportInfo(httpStatus = 401, attempts = 1)
+            coEvery { delegate.chat(request) } returns
+                LlmResponse.Failure(LlmError.Authentication("bad key gw-secret-value"), transport)
+
+            assertEquals(transport, (provider.chat(request) as LlmResponse.Failure).transport)
+        }
+
+    @Test
+    fun stream_keepsTheTransportInfoWhenMaskingAFailure() =
+        runTest {
+            val transport = TransportInfo(httpStatus = 502, attempts = 3)
+            every { delegate.stream(request) } returns
+                flowOf(LlmStreamEvent.Failed(LlmError.Server(502, "gw-secret-value"), transport))
+
+            assertEquals(transport, (provider.stream(request).toList().single() as LlmStreamEvent.Failed).transport)
         }
 
     @Test

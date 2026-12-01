@@ -21,7 +21,10 @@ import androidx.room.TypeConverters
 import com.example.appfunctions.agent.data.LlmModelConverter
 import com.example.appfunctions.agent.data.db.dao.ChatDao
 import com.example.appfunctions.agent.data.db.dao.ConversationDao
+import com.example.appfunctions.agent.data.db.dao.DiagnosticsDao
 import com.example.appfunctions.agent.data.db.dao.ToolExecutionDao
+import com.example.appfunctions.agent.data.db.entities.AgentRunEntity
+import com.example.appfunctions.agent.data.db.entities.AgentTraceEventEntity
 import com.example.appfunctions.agent.data.db.entities.ConversationItemEntity
 import com.example.appfunctions.agent.data.db.entities.MessageAttachmentConverter
 import com.example.appfunctions.agent.data.db.entities.MessageEntity
@@ -30,8 +33,16 @@ import com.example.appfunctions.agent.data.db.entities.ThreadEntity
 import com.example.appfunctions.agent.data.db.entities.ToolExecutionEntity
 
 @Database(
-    entities = [ThreadEntity::class, MessageEntity::class, ConversationItemEntity::class, ToolExecutionEntity::class],
-    version = 9,
+    entities =
+        [
+            ThreadEntity::class,
+            MessageEntity::class,
+            ConversationItemEntity::class,
+            ToolExecutionEntity::class,
+            AgentRunEntity::class,
+            AgentTraceEventEntity::class,
+        ],
+    version = 10,
     exportSchema = true,
 )
 @TypeConverters(MessageAttachmentConverter::class, LlmModelConverter::class, ProviderProfileConverter::class)
@@ -41,4 +52,6 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun conversationDao(): ConversationDao
 
     abstract fun toolExecutionDao(): ToolExecutionDao
+
+    abstract fun diagnosticsDao(): DiagnosticsDao
 }

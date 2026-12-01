@@ -41,6 +41,7 @@ import com.example.appfunctions.agent.llm.core.ProviderCapabilities
 import com.example.appfunctions.agent.llm.core.ProviderOrigin
 import com.example.appfunctions.agent.llm.core.SUPPORTED
 import com.example.appfunctions.agent.llm.core.Support
+import com.example.appfunctions.agent.llm.core.TransportInfo
 import com.example.appfunctions.agent.llm.core.isSupported
 import com.example.appfunctions.agent.llm.mapping.ContextBudget
 import com.example.appfunctions.agent.llm.mapping.restrictTo
@@ -133,7 +134,10 @@ class GeminiChatProvider(
             )
         return when (response) {
             is GeminiInteractionResult.Error ->
-                LlmResponse.Failure(response.error ?: LlmError.MalformedResponse(response.errorMessage))
+                LlmResponse.Failure(
+                    response.error ?: LlmError.MalformedResponse(response.errorMessage),
+                    TransportInfo(response.httpStatus, attempts = 1),
+                )
             is GeminiInteractionResult.Success -> response.toNeutral(request.model, request.toolSet.registry, restricted.dropped)
         }
     }
@@ -265,6 +269,7 @@ class GeminiChatProvider(
             finishReason = if (neutralParts.any { it is AssistantPart.ToolCall }) FinishReason.TOOL_CALLS else FinishReason.STOP,
             usage = usage,
             warnings = dropped,
+            transport = TransportInfo(httpStatus, attempts = 1),
         )
     }
 
