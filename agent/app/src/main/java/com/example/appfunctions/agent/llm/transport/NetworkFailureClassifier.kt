@@ -17,6 +17,7 @@ package com.example.appfunctions.agent.llm.transport
 
 import com.example.appfunctions.agent.llm.core.LlmError
 import com.example.appfunctions.agent.llm.core.NetworkFailureKind
+import com.example.appfunctions.agent.llm.security.Redactor
 import io.ktor.client.network.sockets.ConnectTimeoutException
 import io.ktor.client.network.sockets.SocketTimeoutException
 import io.ktor.client.plugins.HttpRequestTimeoutException
@@ -53,7 +54,7 @@ private fun messageFor(
         NetworkFailureKind.CONNECT -> "Could not connect to the server."
         NetworkFailureKind.SOCKET_TIMEOUT -> "The server stopped responding."
         NetworkFailureKind.REQUEST_TIMEOUT -> "The request took too long."
-        NetworkFailureKind.OTHER -> "Network error: ${failure.message ?: failure.javaClass.simpleName}"
+        NetworkFailureKind.OTHER -> "Network error: ${Redactor.Default.redactText(failure.message ?: failure.javaClass.simpleName)}"
     }
 
 private const val MAX_CAUSE_DEPTH = 8

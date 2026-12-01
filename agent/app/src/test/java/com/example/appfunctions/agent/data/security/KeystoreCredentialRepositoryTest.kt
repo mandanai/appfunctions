@@ -21,6 +21,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.example.appfunctions.agent.llm.configuration.CredentialRead
 import com.example.appfunctions.agent.llm.configuration.CredentialRef
 import com.example.appfunctions.agent.llm.configuration.Secret
 import com.example.appfunctions.agent.llm.configuration.has
@@ -105,6 +106,63 @@ class KeystoreCredentialRepositoryTest {
 
             cipher.keyInvalidated = false
             assertNull(repository.get(ref))
+        }
+
+    @Test
+    fun permanentFailure_isReportedAsInvalidatedAndRemembered_untilANewKeyIsStored() =
+        runTest {
+            repository.put(ref, Secret("sk-123"))
+            cipher.keyInvalidated = true
+
+            assertEquals(CredentialRead.Invalidated, repository.read(ref))
+            assertTrue(repository.isInvalidated(ref))
+
+            cipher.keyInvalidated = false
+            assertEquals(CredentialRead.Invalidated, repository.read(ref))
+
+            repository.put(ref, Secret("sk-new"))
+            assertFalse(repository.isInvalidated(ref))
+            assertEquals(CredentialRead.Present(Secret("sk-new")), repository.read(ref))
+        }
+
+    @Test
+    fun anEntryBoundToAnotherRef_failsItsTagAndCountsAsInvalidated() =
+        runTest {
+            repository.put(ref, Secret("sk-123"))
+            val blob = dataStore.data.first()[stringPreferencesKey("cred_p1")]!!
+            dataStore.edit { it[stringPreferencesKey("cred_p2")] = blob }
+            val other = CredentialRef("p2")
+
+            assertEquals(CredentialRead.Invalidated, repository.read(other))
+            assertEquals("sk-123", repository.get(ref)?.reveal())
+        }
+
+    @Test
+    fun transientFailure_isUnavailableAndNeverPurgesTheEntry() =
+        runTest {
+            repository.put(ref, Secret("sk-123"))
+            cipher.transientFailure = true
+
+            assertEquals(CredentialRead.Unavailable, repository.read(ref))
+            assertNull(repository.get(ref))
+            assertTrue(repository.has(ref).first())
+            assertFalse(repository.isInvalidated(ref))
+
+            cipher.transientFailure = false
+            assertEquals("sk-123", repository.get(ref)?.reveal())
+        }
+
+    @Test
+    fun deletingAnInvalidatedEntry_forgetsThatItWasInvalidated() =
+        runTest {
+            repository.put(ref, Secret("sk-123"))
+            cipher.keyInvalidated = true
+            repository.read(ref)
+
+            repository.delete(ref)
+
+            assertFalse(repository.isInvalidated(ref))
+            assertEquals(CredentialRead.Absent, repository.read(ref))
         }
 
     @Test

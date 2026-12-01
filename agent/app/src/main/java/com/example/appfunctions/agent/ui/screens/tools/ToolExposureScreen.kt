@@ -555,6 +555,7 @@ internal fun ToolAvailability.label(): String =
                     ExclusionReason.NOT_ALLOWLISTED -> R.string.tool_exposure_status_not_allowlisted
                     ExclusionReason.DISCONNECTED -> R.string.tool_exposure_status_disconnected
                     ExclusionReason.BUDGET -> R.string.tool_exposure_status_budget
+                    ExclusionReason.DATA_POLICY -> R.string.tool_exposure_status_data_policy
                 },
             )
         is ToolAvailability.Rejected -> stringResource(R.string.tool_exposure_status_rejected, summary)

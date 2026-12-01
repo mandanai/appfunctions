@@ -30,6 +30,8 @@ import com.example.appfunctions.agent.llm.gemini.GeminiProviderImpl
 import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveProviderImpl
 import com.example.appfunctions.agent.llm.openai.OpenAiCompatibleProvider
 import com.example.appfunctions.agent.llm.openai.OpenAiToolRenderer
+import com.example.appfunctions.agent.llm.security.RedactingLlmProvider
+import com.example.appfunctions.agent.llm.security.Redactor
 import io.ktor.client.HttpClient
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -51,12 +53,15 @@ class LlmProviderFactoryImpl
                 else -> ProviderResult.Unavailable(checkNotNull(resolution.failureMessage))
             }
 
-        override fun create(configuration: ProviderConfiguration): LlmProvider =
-            when (configuration) {
-                is ProviderConfiguration.Gemini -> GeminiChatProvider(configuration, geminiEngine)
-                is ProviderConfiguration.OpenAiCompatible ->
-                    OpenAiCompatibleProvider(configuration, httpClient, openAiToolRenderer)
-            }
+        override fun create(configuration: ProviderConfiguration): LlmProvider {
+            val provider =
+                when (configuration) {
+                    is ProviderConfiguration.Gemini -> GeminiChatProvider(configuration, geminiEngine)
+                    is ProviderConfiguration.OpenAiCompatible ->
+                        OpenAiCompatibleProvider(configuration, httpClient, openAiToolRenderer)
+                }
+            return RedactingLlmProvider(provider, Redactor.forConfiguration(configuration))
+        }
 
         override fun getLiveProvider(name: LlmProviderName): LiveLlmProvider? =
             when (name) {

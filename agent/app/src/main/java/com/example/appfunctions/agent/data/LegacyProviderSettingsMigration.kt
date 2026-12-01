@@ -26,8 +26,10 @@ import com.example.appfunctions.agent.llm.configuration.CredentialRepository
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.configuration.ProviderProfileJson
 import com.example.appfunctions.agent.llm.configuration.ProviderProfileUpgrade
+import com.example.appfunctions.agent.llm.configuration.ProviderProfileValidator
 import com.example.appfunctions.agent.llm.configuration.Secret
 import com.example.appfunctions.agent.llm.configuration.effectiveCredentialRef
+import com.example.appfunctions.agent.llm.configuration.secretHeaderRef
 import com.example.appfunctions.agent.security.TransportPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
@@ -63,10 +65,32 @@ class LegacyProviderSettingsMigration
             mutex.withLock {
                 if (done) return
                 val preferences = dataStore.data.first()
-                val moved = preferences[ProviderProfileKeys.PROFILES] != null || migrate(preferences)
+                val hasProfiles = preferences[ProviderProfileKeys.PROFILES] != null
+                val moved = hasProfiles || migrate(preferences)
+                val scrubbed = !hasProfiles || scrubLeftoverPlaintext(preferences)
                 if (moved) upgradeProfiles()
-                done = moved
+                done = moved && scrubbed
             }
+        }
+
+        /**
+         * Plaintext keys can outlive the migration, for instance when an older build wrote them again
+         * after profiles existed. A key with no stored credential is moved first, so it isn't lost; one
+         * whose credential exists is dropped without overwriting what the person set since. Returns
+         * false while a key is still in plaintext because the Keystore is unusable, so it is retried.
+         */
+        private suspend fun scrubLeftoverPlaintext(preferences: Preferences): Boolean {
+            val leftovers =
+                listOf(
+                    GEMINI_API_KEY to CredentialRef(ProviderProfile.DEFAULT_GEMINI_ID),
+                    OPENAI_API_KEY to CredentialRef(ProviderProfile.DEFAULT_OPENAI_COMPATIBLE_ID),
+                ).filter { (key, _) -> preferences[key].orBlankNull() != null }
+            if (leftovers.isEmpty()) return true
+            val stored = credentials.storedRefs().first()
+            val removable =
+                leftovers.filter { (key, ref) -> ref in stored || storeAndVerify(ref, requireNotNull(preferences[key].orBlankNull())) }
+            if (removable.isNotEmpty()) dataStore.edit { edited -> removable.forEach { (key, _) -> edited.remove(key) } }
+            return removable.size == leftovers.size
         }
 
         /**
@@ -78,8 +102,9 @@ class LegacyProviderSettingsMigration
             val preferences = dataStore.data.first()
             val authDone = preferences[AUTH_UPGRADED] == true
             val cleartextDone = preferences[CLEARTEXT_UPGRADED] == true
+            val headersDone = preferences[SENSITIVE_HEADERS_UPGRADED] == true
             val runCleartext = !cleartextDone && transportPolicy.cleartextAvailable
-            if (authDone && !runCleartext) return
+            if (authDone && headersDone && !runCleartext) return
             val json = preferences[ProviderProfileKeys.PROFILES] ?: return
             val stored =
                 try {
@@ -89,13 +114,14 @@ class LegacyProviderSettingsMigration
                 } catch (e: IllegalArgumentException) {
                     return
                 }
+            var allHeadersMoved = true
             val upgraded =
                 stored.map { profile ->
                     var result = profile
                     if (!authDone) {
                         val hasCredential =
                             try {
-                                credentials.get(profile.effectiveCredentialRef) != null
+                                profile.effectiveCredentialRef in credentials.storedRefs().first()
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
@@ -104,13 +130,46 @@ class LegacyProviderSettingsMigration
                         result = ProviderProfileUpgrade.withExplicitNoAuth(result, hasCredential)
                     }
                     if (runCleartext) result = ProviderProfileUpgrade.withCleartextOptIn(result, transportPolicy)
+                    if (!headersDone) {
+                        val (moved, complete) = moveCredentialHeadersToSecrets(result)
+                        result = moved
+                        if (!complete) allHeadersMoved = false
+                    }
                     result
                 }
             dataStore.edit { edited ->
                 if (upgraded != stored) edited[ProviderProfileKeys.PROFILES] = ProviderProfileJson.encodeToString(upgraded)
                 edited[AUTH_UPGRADED] = true
                 if (runCleartext) edited[CLEARTEXT_UPGRADED] = true
+                if (allHeadersMoved) edited[SENSITIVE_HEADERS_UPGRADED] = true
             }
+        }
+
+        /**
+         * Plain custom headers whose names carry credentials were sent as typed, but are stored
+         * unencrypted. Each becomes an encrypted secret header; one that can't be stored and read back is
+         * left alone and retried on the next access, so no value is lost. The second result is false then.
+         */
+        private suspend fun moveCredentialHeadersToSecrets(profile: ProviderProfile): Pair<ProviderProfile, Boolean> {
+            if (profile.providerType != LlmProviderName.OPENAI_COMPATIBLE) return profile to true
+            val credentialHeader = ProviderProfileValidator.credentialHeaderName(profile.authHeader)
+            var result = profile
+            var complete = true
+            for ((name, value) in profile.customHeaders.filterKeys { it.lowercase() in ProviderProfileValidator.AUTH_LIKE_HEADERS }) {
+                val duplicate = name.equals(credentialHeader, true) || profile.secretHeaderNames.any { it.equals(name, true) }
+                when {
+                    // The credential header wins over a plain header of the same name, so it was never sent.
+                    duplicate -> result = result.copy(customHeaders = result.customHeaders - name)
+                    storeAndVerify(profile.secretHeaderRef(name), value) ->
+                        result =
+                            result.copy(
+                                customHeaders = result.customHeaders - name,
+                                secretHeaderNames = result.secretHeaderNames + name,
+                            )
+                    else -> complete = false
+                }
+            }
+            return result to complete
         }
 
         /** Returns whether the legacy settings are now fully moved. */
@@ -185,5 +244,6 @@ class LegacyProviderSettingsMigration
             val SELECTED_PROVIDER = stringPreferencesKey("selected_provider")
             val AUTH_UPGRADED = booleanPreferencesKey("provider_profiles_auth_upgraded")
             val CLEARTEXT_UPGRADED = booleanPreferencesKey("provider_profiles_cleartext_upgraded")
+            val SENSITIVE_HEADERS_UPGRADED = booleanPreferencesKey("provider_profiles_sensitive_headers_upgraded")
         }
     }

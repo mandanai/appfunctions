@@ -24,6 +24,7 @@ import com.example.appfunctions.agent.data.AgentInternalTools
 import com.example.appfunctions.agent.data.AppFunctionCatalogRepository
 import com.example.appfunctions.agent.data.CatalogSnapshot
 import com.example.appfunctions.agent.data.SettingsRepository
+import com.example.appfunctions.agent.domain.policy.AppFunctionDataPolicy
 import com.example.appfunctions.agent.domain.tools.ToolExposureMode
 import com.example.appfunctions.agent.domain.tools.ToolExposureSettings
 import com.example.appfunctions.agent.domain.tools.ToolRef
@@ -33,6 +34,7 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -57,6 +59,7 @@ class GetAppFunctionsUseCaseTest {
         every { catalog.snapshots } returns snapshots
         every { settingsRepository.disconnectedApps } returns disconnectedAppsFlow
         every { settingsRepository.toolExposure } returns exposureFlow
+        every { settingsRepository.dataPolicy } returns flowOf(AppFunctionDataPolicy.OPEN)
         every { agentInternalTools.getInternalToolsMetadata(any()) } returns emptyList()
         coEvery { agentInternalTools.isImageGenerationAvailable() } returns true
 

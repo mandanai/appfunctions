@@ -19,6 +19,9 @@ import android.util.Log
 import androidx.appfunctions.metadata.AppFunctionBytesTypeMetadata
 import androidx.appfunctions.metadata.AppFunctionStringTypeMetadata
 import com.example.appfunctions.agent.data.AgentInternalTools
+import com.example.appfunctions.agent.domain.policy.AppFunctionDataPolicy
+import com.example.appfunctions.agent.domain.policy.DataRule
+import com.example.appfunctions.agent.domain.policy.MetadataLevel
 import io.mockk.every
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
@@ -291,5 +294,54 @@ class BuildToolSetUseCaseTest {
 
         assertEquals(setOf(first.toToolRef()), appended.strictEligible)
         assertEquals(setOf(second.toToolRef()), appended.strictViolations.keys)
+    }
+
+    @Test
+    fun minimalMetadata_keepsNamesAndTypesButDropsEveryDescription() {
+        val private =
+            metadata(
+                "create",
+                "com.example.private",
+                listOf(parameter("title", AppFunctionStringTypeMetadata(false), description = "The note title")),
+                description = "Creates a private note",
+            )
+        val open =
+            metadata(
+                "create",
+                "com.example.open",
+                listOf(parameter("title", AppFunctionStringTypeMetadata(false), description = "The note title")),
+                description = "Creates a note",
+            )
+        val limits = AppFunctionDataPolicy(packages = mapOf("com.example.private" to DataRule(metadata = MetadataLevel.MINIMAL)))
+
+        val toolSet =
+            buildToolSetUseCase().build(
+                listOf(private, open),
+                ToolNamingPolicy.GEMINI,
+                ToolSetOptions(exposure = ToolExposurePolicy(dataPolicy = limits)),
+            )
+
+        val byPackage = toolSet.registry.declarations.associateBy { it.ref.packageName }
+        assertEquals("", byPackage.getValue("com.example.private").description)
+        assertEquals("", byPackage.getValue("com.example.private").input.properties.getValue("title").description)
+        assertTrue(byPackage.getValue("com.example.private").input.properties.containsKey("title"))
+        assertEquals("Creates a note", byPackage.getValue("com.example.open").description)
+        assertEquals("The note title", byPackage.getValue("com.example.open").input.properties.getValue("title").description)
+    }
+
+    @Test
+    fun noneMetadata_isNotDeclaredAndIsReportedAsWithheldByPolicy() {
+        val hidden = metadata("create", "com.example.private", description = "Creates a private note")
+        val limits = AppFunctionDataPolicy(packages = mapOf("com.example.private" to DataRule(metadata = MetadataLevel.NONE)))
+
+        val toolSet =
+            buildToolSetUseCase().build(
+                listOf(hidden),
+                ToolNamingPolicy.GEMINI,
+                ToolSetOptions(exposure = ToolExposurePolicy(dataPolicy = limits)),
+            )
+
+        assertTrue(toolSet.registry.declarations.isEmpty())
+        assertEquals(listOf(ExclusionReason.DATA_POLICY), toolSet.registry.excluded.map { it.reason })
     }
 }

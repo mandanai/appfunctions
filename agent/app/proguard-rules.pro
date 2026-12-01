@@ -19,3 +19,10 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+# Verbose, debug and info logs are stripped from optimized builds. Debug builds keep them, so the
+# code must never log request or response bodies or credentials in the first place.
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}

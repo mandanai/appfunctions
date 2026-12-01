@@ -22,6 +22,10 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
+import com.example.appfunctions.agent.domain.policy.AppFunctionDataPolicy
+import com.example.appfunctions.agent.domain.policy.DataRule
+import com.example.appfunctions.agent.domain.policy.MetadataLevel
+import com.example.appfunctions.agent.domain.policy.ResultLevel
 import com.example.appfunctions.agent.domain.tools.ConfirmationRules
 import com.example.appfunctions.agent.domain.tools.RiskCategory
 import com.example.appfunctions.agent.domain.tools.ToolExposureMode
@@ -269,5 +273,62 @@ class SettingsRepositoryTest {
             dataStore.edit { it[stringPreferencesKey("agent_loop_limits")] = "{{" }
 
             assertEquals(AgentLoopLimits(), repository.agentLoopLimits.first())
+        }
+
+    private val notes = "com.example.notes"
+
+    @Test
+    fun dataPolicy_defaultsToNoLimits_andImagePromptsToOff() =
+        runTest {
+            assertEquals(AppFunctionDataPolicy.OPEN, repository.dataPolicy.first())
+            assertEquals(false, repository.geminiImagePromptsAllowed.first())
+        }
+
+    @Test
+    fun userDataPolicy_isSavedAndCombinedWithTheShippedOne() =
+        runTest {
+            val shipped = AppFunctionDataPolicy(packages = mapOf(notes to DataRule(metadata = MetadataLevel.MINIMAL)))
+            val withShipped = DataStoreSettingsRepository(dataStore, { shipped })
+            val mine = AppFunctionDataPolicy(packages = mapOf(notes to DataRule(results = ResultLevel.STATUS_ONLY)))
+
+            withShipped.setUserDataPolicy(mine)
+
+            assertEquals(mine, withShipped.userDataPolicy.first())
+            assertEquals(shipped, withShipped.bundledDataPolicy())
+            val effective = withShipped.dataPolicy.first().ruleFor(notes, "list")
+            assertEquals(MetadataLevel.MINIMAL, effective.metadata)
+            assertEquals(ResultLevel.STATUS_ONLY, effective.results)
+        }
+
+    @Test
+    fun userDataPolicy_cannotRelaxTheShippedLimits() =
+        runTest {
+            val shipped = AppFunctionDataPolicy(packages = mapOf(notes to DataRule(results = ResultLevel.STATUS_ONLY)))
+            val withShipped = DataStoreSettingsRepository(dataStore, { shipped })
+
+            withShipped.setUserDataPolicy(AppFunctionDataPolicy(packages = mapOf(notes to DataRule(results = ResultLevel.FULL))))
+
+            assertEquals(ResultLevel.STATUS_ONLY, withShipped.dataPolicy.first().ruleFor(notes, "list").results)
+        }
+
+    @Test
+    fun anUnreadableStoredPolicy_limitsEverythingInsteadOfNothing() =
+        runTest {
+            dataStore.edit { it[stringPreferencesKey("user_data_policy")] = "{ not json" }
+
+            val effective = repository.dataPolicy.first()
+
+            assertEquals(MetadataLevel.NONE, effective.ruleFor(notes, "list").metadata)
+            assertEquals(ResultLevel.STATUS_ONLY, effective.ruleFor(notes, "list").results)
+        }
+
+    @Test
+    fun imagePromptsToGemini_canBeAllowedAndWithdrawn() =
+        runTest {
+            repository.setGeminiImagePromptsAllowed(true)
+            assertEquals(true, repository.geminiImagePromptsAllowed.first())
+
+            repository.setGeminiImagePromptsAllowed(false)
+            assertEquals(false, repository.geminiImagePromptsAllowed.first())
         }
 }

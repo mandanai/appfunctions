@@ -331,4 +331,42 @@ class ProviderResolverTest {
         assertFalse(openAi.toString().contains("sk-super-secret"))
         assertTrue(gemini.toString().contains("****"))
     }
+
+    @Test
+    fun aThreadSnapshotWithAnOldAddress_isEndpointChanged_andTheLiveCredentialIsNotUsedForIt() =
+        runTest {
+            val saved = openAi(baseUrl = "https://gw-new.example/v1")
+            val snapshot = saved.copy(baseUrl = "https://gw-old.example/v1")
+            credentials.put(CredentialRef("local"), Secret("key-for-the-new-address"))
+            val resolver = resolver(FakeProviderProfileRepository(listOf(saved)))
+
+            val result = resolver.resolve(snapshot)
+
+            assertEquals(ProviderResolution.EndpointChanged("Local local"), result)
+            assertTrue(result.failureMessage.orEmpty().contains("Pick the model again"))
+        }
+
+    @Test
+    fun aDifferentPathOnTheSameHost_countsAsAnotherEndpoint() =
+        runTest {
+            val saved = openAi(baseUrl = "https://gw.example/tenant-a/v1")
+            credentials.put(CredentialRef("local"), Secret("tenant-a-key"))
+            val resolver = resolver(FakeProviderProfileRepository(listOf(saved)))
+
+            val result = resolver.resolve(saved.copy(baseUrl = "https://gw.example/tenant-b/v1"))
+
+            assertTrue(result is ProviderResolution.EndpointChanged)
+        }
+
+    @Test
+    fun caseAndTrailingSlashDifferences_doNotCountAsAChangedEndpoint() =
+        runTest {
+            val saved = openAi(baseUrl = "https://gw.example/v1")
+            credentials.put(CredentialRef("local"), Secret("gw-key"))
+            val resolver = resolver(FakeProviderProfileRepository(listOf(saved)))
+
+            val result = resolver.resolve(saved.copy(baseUrl = "https://GW.example/v1/"))
+
+            assertTrue(result is ProviderResolution.Ready)
+        }
 }

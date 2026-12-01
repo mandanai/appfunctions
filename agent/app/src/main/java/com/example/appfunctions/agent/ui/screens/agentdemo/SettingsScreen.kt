@@ -84,6 +84,7 @@ import kotlin.OptIn
 fun SettingsScreen(
     onNavigateToConnectedApps: () -> Unit,
     onNavigateToToolExposure: () -> Unit,
+    onNavigateToDataSharing: () -> Unit = {},
     onEditProvider: (String) -> Unit,
     onAddProvider: (LlmProviderName) -> Unit,
     viewModel: SettingsViewModel = hiltViewModel(),
@@ -110,6 +111,8 @@ fun SettingsScreen(
         onServiceTierSelected = viewModel::setServiceTier,
         progressiveToolDisclosure = uiState.progressiveToolDisclosure,
         onProgressiveToolDisclosureChange = viewModel::setProgressiveToolDisclosure,
+        geminiImagePromptsAllowed = uiState.geminiImagePromptsAllowed,
+        onGeminiImagePromptsAllowedChange = viewModel::setGeminiImagePromptsAllowed,
         geminiLiveVoice = uiState.geminiLiveVoice,
         onGeminiLiveVoiceSelected = viewModel::setGeminiLiveVoice,
         agentLoopLimits = uiState.agentLoopLimits,
@@ -120,6 +123,7 @@ fun SettingsScreen(
         onOpenLicenses = onOpenLicensesClick,
         onNavigateToConnectedApps = onNavigateToConnectedApps,
         onNavigateToToolExposure = onNavigateToToolExposure,
+        onNavigateToDataSharing = onNavigateToDataSharing,
     )
 }
 
@@ -134,6 +138,9 @@ fun SettingsScreenContent(
     onOpenLicenses: () -> Unit,
     onNavigateToConnectedApps: () -> Unit,
     onNavigateToToolExposure: () -> Unit = {},
+    onNavigateToDataSharing: () -> Unit = {},
+    geminiImagePromptsAllowed: Boolean = false,
+    onGeminiImagePromptsAllowedChange: (Boolean) -> Unit = {},
     geminiLiveVoice: GeminiLiveVoice = GeminiLiveVoice.DEFAULT,
     onGeminiLiveVoiceSelected: (GeminiLiveVoice) -> Unit = {},
     providers: List<ProviderProfileItem> = emptyList(),
@@ -263,6 +270,32 @@ fun SettingsScreenContent(
                     ),
             )
 
+            ListItem(
+                headlineContent = {
+                    Text(
+                        text = stringResource(id = R.string.settings_gemini_image_prompts),
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                },
+                supportingContent = {
+                    Text(
+                        text = stringResource(id = R.string.settings_gemini_image_prompts_description),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                trailingContent = {
+                    Switch(checked = geminiImagePromptsAllowed, onCheckedChange = null)
+                },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                modifier =
+                    Modifier.toggleable(
+                        value = geminiImagePromptsAllowed,
+                        role = Role.Switch,
+                        onValueChange = onGeminiImagePromptsAllowedChange,
+                    ),
+            )
+
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Text(
                     text = stringResource(id = R.string.settings_appfunctions_title),
@@ -331,6 +364,27 @@ fun SettingsScreenContent(
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 modifier =
                     Modifier.clickable(role = Role.Button) { onNavigateToToolExposure() },
+            )
+
+            ListItem(
+                headlineContent = {
+                    Text(text = stringResource(id = R.string.settings_data_sharing), style = MaterialTheme.typography.bodyLarge)
+                },
+                supportingContent = {
+                    Text(
+                        text = stringResource(id = R.string.settings_data_sharing_description),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                leadingContent = {
+                    Icon(imageVector = Icons.Default.Build, contentDescription = null)
+                },
+                trailingContent = {
+                    Icon(imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
+                },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                modifier = Modifier.clickable(role = Role.Button) { onNavigateToDataSharing() },
             )
 
             HorizontalDivider(

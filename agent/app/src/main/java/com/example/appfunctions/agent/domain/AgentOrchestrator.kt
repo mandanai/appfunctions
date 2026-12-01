@@ -17,6 +17,7 @@ package com.example.appfunctions.agent.domain
 
 import android.util.Log
 import androidx.appfunctions.metadata.AppFunctionMetadata
+import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.SettingsRepository
 import com.example.appfunctions.agent.data.currentExposurePolicy
 import com.example.appfunctions.agent.data.db.entities.MessageAttachment
@@ -69,6 +70,7 @@ import com.example.appfunctions.agent.llm.core.chatStreamed
 import com.example.appfunctions.agent.llm.core.isSupported
 import com.example.appfunctions.agent.llm.mapping.toLlmResponsePart
 import com.example.appfunctions.agent.llm.mapping.toToolResults
+import com.example.appfunctions.agent.llm.security.Redactor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -264,6 +266,10 @@ class AgentOrchestrator
                         sizeOf = { declaration, strict -> llmProvider.toolDeclarationSize(declaration, strict) },
                     )
 
+                // The image tool sends its prompt to Gemini, so another provider's conversation gets it only by the person's say-so.
+                val allowImageGeneration =
+                    snapshot.providerType == LlmProviderName.GEMINI || settingsRepository.geminiImagePromptsAllowed.first()
+
                 suspend fun loadFunctions(progressive: Boolean) =
                     if (toolCallingEnabled) {
                         getAppFunctionsUseCase(
@@ -274,6 +280,7 @@ class AgentOrchestrator
                                 includeInternalTools = true,
                                 progressiveToolDisclosure = progressive,
                                 exposedOnly = true,
+                                allowImageGeneration = allowImageGeneration,
                             ),
                         ).first().values.flatten()
                     } else {
@@ -310,12 +317,13 @@ class AgentOrchestrator
                 setStatus(thread.threadId, AgentStatus.Idle)
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Error processing message", e)
+                val safeMessage = e.message?.let(Redactor.Default::redactText)
+                Log.e(TAG, "Error processing message: ${safeMessage.orEmpty()} (${e.javaClass.simpleName})")
                 completeMessageWithError(
                     message.messageId,
                     message.threadId,
-                    e.message ?: "Unknown error occurred",
-                    ChatNotice(ChatNoticeKind.UNEXPECTED_ERROR, listOfNotNull(e.message)),
+                    safeMessage ?: "Unknown error occurred",
+                    ChatNotice(ChatNoticeKind.UNEXPECTED_ERROR, listOfNotNull(safeMessage)),
                     statsOf(thread.threadId, ledgers[thread.threadId]),
                 )
                 setStatus(thread.threadId, AgentStatus.Idle)

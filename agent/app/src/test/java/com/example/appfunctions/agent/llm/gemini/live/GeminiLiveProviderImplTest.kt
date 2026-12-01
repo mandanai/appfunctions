@@ -797,6 +797,23 @@ class GeminiLiveProviderImplTest {
         return receivedEvents
     }
 
+    @Test
+    fun connect_whenTheHandshakeFails_neverCarriesTheKeyedUrl() =
+        runTest {
+            val provider =
+                createProvider { wsUrl ->
+                    throw java.net.ConnectException("Connect timeout has expired [url=$wsUrl, connect_timeout=10000 ms]")
+                }
+
+            try {
+                provider.connect(apiKey = "AIzaSyLiveKey123456", toolSet = toolSetOf(emptyList()))
+                fail("connect should have thrown")
+            } catch (e: java.io.IOException) {
+                assertFalse(e.message.orEmpty().contains("AIzaSyLiveKey123456"))
+                assertEquals(null, e.cause)
+            }
+        }
+
     private fun createProvider(connector: suspend (String) -> WebSocketSession): GeminiLiveProviderImpl =
         GeminiLiveProviderImpl(
             toolRenderer = toolRenderer,

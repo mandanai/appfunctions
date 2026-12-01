@@ -61,6 +61,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -70,7 +71,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.TextToolbar
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -538,7 +542,10 @@ private fun CredentialSection(
             }
         }
         else -> {
-            if (!hasStored) StatusText(R.string.provider_credential_none)
+            if (!hasStored) {
+                val invalidated = credential.state == CredentialState.INVALIDATED
+                StatusText(if (invalidated) R.string.provider_credential_invalidated else R.string.provider_credential_none)
+            }
             EditorTextField(
                 value = credential.input,
                 onValueChange = actions.onCredentialInput,
@@ -650,39 +657,43 @@ internal fun EditorTextField(
     reveal: Boolean = false,
     onToggleReveal: (() -> Unit)? = null,
 ) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
-        label = { Text(stringResource(label)) },
-        isError = errors.isNotEmpty(),
-        supportingText = errors.takeIf { it.isNotEmpty() }?.let { { Text(it.joinToString("\n")) } },
-        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-        singleLine = !multiline,
-        minLines = if (multiline) 3 else 1,
-        keyboardOptions =
-            KeyboardOptions(
-                keyboardType = if (secret) KeyboardType.Password else keyboardType,
-                autoCorrectEnabled = !secret,
-            ),
-        visualTransformation = if (secret && !reveal) PasswordVisualTransformation() else VisualTransformation.None,
-        trailingIcon =
-            if (secret && onToggleReveal != null) {
-                {
-                    IconButton(onClick = onToggleReveal) {
-                        Icon(
-                            imageVector = if (reveal) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                            contentDescription =
-                                stringResource(
-                                    if (reveal) R.string.provider_secret_hide else R.string.provider_secret_show,
-                                ),
-                        )
+    val toolbar = LocalTextToolbar.current
+    val fieldToolbar = remember(toolbar, secret) { if (secret) PasteOnlyTextToolbar(toolbar) else toolbar }
+    CompositionLocalProvider(LocalTextToolbar provides fieldToolbar) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            label = { Text(stringResource(label)) },
+            isError = errors.isNotEmpty(),
+            supportingText = errors.takeIf { it.isNotEmpty() }?.let { { Text(it.joinToString("\n")) } },
+            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+            singleLine = !multiline,
+            minLines = if (multiline) 3 else 1,
+            keyboardOptions =
+                KeyboardOptions(
+                    keyboardType = if (secret) KeyboardType.Password else keyboardType,
+                    autoCorrectEnabled = !secret,
+                ),
+            visualTransformation = if (secret && !reveal) PasswordVisualTransformation() else VisualTransformation.None,
+            trailingIcon =
+                if (secret && onToggleReveal != null) {
+                    {
+                        IconButton(onClick = onToggleReveal) {
+                            Icon(
+                                imageVector = if (reveal) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription =
+                                    stringResource(
+                                        if (reveal) R.string.provider_secret_hide else R.string.provider_secret_show,
+                                    ),
+                            )
+                        }
                     }
-                }
-            } else {
-                null
-            },
-        shape = if (multiline) RoundedCornerShape(24.dp) else CircleShape,
-    )
+                } else {
+                    null
+                },
+            shape = if (multiline) RoundedCornerShape(24.dp) else CircleShape,
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -755,6 +766,7 @@ private fun ProfileProblem.target(form: ProviderForm): ProblemTarget =
         is ProfileProblem.HeaderDefinedTwice -> ProblemTarget.CUSTOM_HEADERS
         is ProfileProblem.MissingSecretHeader -> ProblemTarget.CUSTOM_HEADERS
         is ProfileProblem.ReservedBodyKey -> ProblemTarget.EXTRA_BODY
+        is ProfileProblem.SensitiveBodyKey -> ProblemTarget.EXTRA_BODY
     }
 
 private fun headerTarget(
@@ -794,6 +806,7 @@ private fun ProfileProblem.message(): String =
         is ProfileProblem.HeaderDefinedTwice -> stringResource(R.string.provider_problem_header_duplicate, name)
         is ProfileProblem.MissingSecretHeader -> stringResource(R.string.provider_problem_secret_header_missing, name)
         is ProfileProblem.ReservedBodyKey -> stringResource(R.string.provider_problem_body_reserved, key)
+        is ProfileProblem.SensitiveBodyKey -> stringResource(R.string.provider_problem_body_sensitive, key)
     }
 
 @StringRes
@@ -841,3 +854,14 @@ private fun ParallelToolCallsSetting.labelRes(): Int =
         ParallelToolCallsSetting.ON -> R.string.provider_parallel_on
         ParallelToolCallsSetting.OFF -> R.string.provider_parallel_off
     }
+
+/** A revealed credential can be pasted into the field but not copied or cut out of it. */
+private class PasteOnlyTextToolbar(private val delegate: TextToolbar) : TextToolbar by delegate {
+    override fun showMenu(
+        rect: Rect,
+        onCopyRequested: (() -> Unit)?,
+        onPasteRequested: (() -> Unit)?,
+        onCutRequested: (() -> Unit)?,
+        onSelectAllRequested: (() -> Unit)?,
+    ) = delegate.showMenu(rect, null, onPasteRequested, null, onSelectAllRequested)
+}

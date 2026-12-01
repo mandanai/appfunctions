@@ -18,6 +18,7 @@ package com.example.appfunctions.agent.ui.screens.agentdemo
 import com.example.appfunctions.agent.data.ServiceTier
 import com.example.appfunctions.agent.data.SettingsRepository
 import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
+import com.example.appfunctions.agent.domain.policy.AppFunctionDataPolicy
 import com.example.appfunctions.agent.domain.tools.ConfirmationRules
 import com.example.appfunctions.agent.domain.tools.ToolExposureMode
 import com.example.appfunctions.agent.domain.tools.ToolExposureSettings
@@ -27,6 +28,7 @@ import com.example.appfunctions.agent.domain.tools.ToolRef
 import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveVoice
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
 
 class FakeSettingsRepository : SettingsRepository {
     private val _serviceTier = MutableStateFlow(ServiceTier.STANDARD)
@@ -44,6 +46,26 @@ class FakeSettingsRepository : SettingsRepository {
 
     override suspend fun setGeminiLiveVoice(voice: GeminiLiveVoice) {
         _geminiLiveVoice.value = voice
+    }
+
+    /** The limits "shipped" with the fake; tests set this to exercise the floor the person can't go below. */
+    var bundledPolicy: AppFunctionDataPolicy = AppFunctionDataPolicy.OPEN
+
+    private val _userDataPolicy = MutableStateFlow(AppFunctionDataPolicy.OPEN)
+    override val userDataPolicy: Flow<AppFunctionDataPolicy> = _userDataPolicy
+    override val dataPolicy: Flow<AppFunctionDataPolicy> = _userDataPolicy.map { bundledPolicy.stricterWith(it) }
+
+    override suspend fun bundledDataPolicy(): AppFunctionDataPolicy = bundledPolicy
+
+    override suspend fun setUserDataPolicy(policy: AppFunctionDataPolicy) {
+        _userDataPolicy.value = policy
+    }
+
+    private val _geminiImagePromptsAllowed = MutableStateFlow(false)
+    override val geminiImagePromptsAllowed: Flow<Boolean> = _geminiImagePromptsAllowed
+
+    override suspend fun setGeminiImagePromptsAllowed(allowed: Boolean) {
+        _geminiImagePromptsAllowed.value = allowed
     }
 
     private val _progressiveToolDisclosure = MutableStateFlow(true)

@@ -16,6 +16,8 @@
 package com.example.appfunctions.agent.domain.tools
 
 import com.example.appfunctions.agent.data.AgentInternalTools
+import com.example.appfunctions.agent.domain.policy.AppFunctionDataPolicy
+import com.example.appfunctions.agent.domain.policy.MetadataLevel
 
 enum class ToolExposureMode {
     /** Every discovered function of a connected app may be offered to the model. */
@@ -42,15 +44,26 @@ data class ToolExposureSettings(
 class ToolExposurePolicy(
     private val settings: ToolExposureSettings = ToolExposureSettings(),
     private val disconnectedPackages: Set<String> = emptySet(),
+    val dataPolicy: AppFunctionDataPolicy = AppFunctionDataPolicy.OPEN,
 ) {
     /** Why [ref] may not be offered, or null if it may. */
     fun denial(ref: ToolRef): ExclusionReason? =
         when {
-            ref.packageName == AgentInternalTools.INTERNAL_TOOL_PACKAGE -> null
+            ref.packageName == AgentInternalTools.INTERNAL_TOOL_PACKAGE ->
+                ExclusionReason.DATA_POLICY.takeIf { ref.functionId in dataPolicy.disabledInternalTools }
             ref.packageName in disconnectedPackages -> ExclusionReason.DISCONNECTED
             settings.mode == ToolExposureMode.ALLOWLIST && ref.packageName !in settings.allowedPackages -> ExclusionReason.NOT_ALLOWLISTED
             ref in settings.hiddenFunctions -> ExclusionReason.HIDDEN
+            dataPolicy.ruleFor(ref.packageName, ref.functionId).metadata == MetadataLevel.NONE -> ExclusionReason.DATA_POLICY
             else -> null
+        }
+
+    /** How much of [ref]'s metadata the model may be given. */
+    fun metadataLevel(ref: ToolRef): MetadataLevel =
+        if (ref.packageName == AgentInternalTools.INTERNAL_TOOL_PACKAGE) {
+            MetadataLevel.FULL
+        } else {
+            dataPolicy.ruleFor(ref.packageName, ref.functionId).metadata ?: MetadataLevel.FULL
         }
 
     fun permits(ref: ToolRef): Boolean = denial(ref) == null

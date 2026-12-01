@@ -40,6 +40,17 @@ interface LlmProviderFactory {
     fun getLiveProvider(name: LlmProviderName): LiveLlmProvider?
 }
 
-/** The live provider of [preferred], or else the first provider that has one. */
-fun LlmProviderFactory.liveProviderFor(preferred: LlmProviderName): LiveLlmProvider? =
-    getLiveProvider(preferred) ?: LlmProviderName.entries.firstNotNullOfOrNull { getLiveProvider(it) }
+/**
+ * Where voice would go for someone using [preferred]. [isDetour] means that provider has no live
+ * voice and another one does, so the audio, tool declarations and results would reach a provider the
+ * person isn't using; callers must ask first and never start that session on their own.
+ */
+data class LiveRoute(
+    val provider: LiveLlmProvider,
+    val isDetour: Boolean,
+)
+
+fun LlmProviderFactory.liveRouteFor(preferred: LlmProviderName): LiveRoute? {
+    getLiveProvider(preferred)?.let { return LiveRoute(it, isDetour = false) }
+    return LlmProviderName.entries.firstNotNullOfOrNull { getLiveProvider(it) }?.let { LiveRoute(it, isDetour = true) }
+}

@@ -301,12 +301,30 @@ private fun LiveSetupPromptDialog(
     prompt: LiveSetupPrompt?,
     onOpenAssistantSettings: () -> Unit,
     onDismiss: () -> Unit,
+    onConfirmVoiceDestination: (String?) -> Unit = {},
 ) {
     when (prompt) {
         null,
         is LiveSetupPrompt.RequestAudioPermission,
         is LiveSetupPrompt.LaunchAssistSession,
         -> Unit
+        is LiveSetupPrompt.ConfirmVoiceDestination -> {
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                title = { Text(stringResource(R.string.live_voice_destination_title, prompt.destination)) },
+                text = { Text(stringResource(R.string.live_voice_destination_message, prompt.destination)) },
+                confirmButton = {
+                    TextButton(onClick = { onConfirmVoiceDestination(prompt.targetPackageName) }) {
+                        Text(stringResource(R.string.live_voice_destination_confirm))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.live_session_cancel))
+                    }
+                },
+            )
+        }
         is LiveSetupPrompt.SelectDigitalAssistant -> {
             AlertDialog(
                 onDismissRequest = onDismiss,
@@ -421,7 +439,26 @@ fun AgentDemoLoadedScreen(
         prompt = uiState.liveSetupPrompt,
         onOpenAssistantSettings = onOpenAssistantSettings,
         onDismiss = { onEvent(AgentUiEvent.OnDismissLiveSetupPrompt) },
+        onConfirmVoiceDestination = { onEvent(AgentUiEvent.OnConfirmVoiceDestination(it)) },
     )
+
+    uiState.pendingModelSwitch?.let { pending ->
+        AlertDialog(
+            onDismissRequest = { onEvent(AgentUiEvent.OnDismissModelSwitch) },
+            title = { Text(stringResource(R.string.model_switch_title, pending.destination)) },
+            text = { Text(stringResource(R.string.model_switch_message, pending.destination)) },
+            confirmButton = {
+                TextButton(onClick = { onEvent(AgentUiEvent.OnConfirmModelSwitch) }) {
+                    Text(stringResource(R.string.model_switch_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { onEvent(AgentUiEvent.OnDismissModelSwitch) }) {
+                    Text(stringResource(R.string.live_session_cancel))
+                }
+            },
+        )
+    }
 
     val chipBgColor = MaterialTheme.colorScheme.primaryContainer
     val chipTextColor = MaterialTheme.colorScheme.onPrimaryContainer

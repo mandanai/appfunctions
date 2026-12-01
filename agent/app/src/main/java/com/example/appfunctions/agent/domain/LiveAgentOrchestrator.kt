@@ -54,6 +54,7 @@ import com.example.appfunctions.agent.llm.configuration.ProviderResolver
 import com.example.appfunctions.agent.llm.configuration.ToolCallingSettings
 import com.example.appfunctions.agent.llm.configuration.failureMessage
 import com.example.appfunctions.agent.llm.core.ToolOutcome
+import com.example.appfunctions.agent.llm.security.Redactor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
@@ -324,17 +325,18 @@ class LiveAgentOrchestrator
                 if (!currentCoroutineContext().isActive) {
                     currentCoroutineContext().ensureActive()
                 }
-                Log.e(TAG, "Live session error", e)
+                val safeMessage = Redactor.Default.redactText(e.message ?: "Connection failed")
+                Log.e(TAG, "Live session error: $safeMessage (${e.javaClass.simpleName})")
                 terminatedWithError.set(true)
                 flushTranscripts(threadId, userTranscriptBuilder, modelTranscriptBuilder)
-                val errorText = "Live session error: ${e.message ?: "Connection failed"}"
+                val errorText = "Live session error: $safeMessage"
                 try {
                     sendMessageUseCase(
                         threadId = threadId,
                         role = MessageRole.ASSISTANT,
                         textContent = errorText,
                         processingStatus = MessageProcessingStatus.FAILED,
-                        notice = ChatNotice(ChatNoticeKind.LIVE_SESSION_ERROR, listOf(e.message ?: "")),
+                        notice = ChatNotice(ChatNoticeKind.LIVE_SESSION_ERROR, listOf(safeMessage)),
                     )
                 } catch (sendError: CancellationException) {
                     throw sendError
@@ -413,21 +415,23 @@ class LiveAgentOrchestrator
                 }
 
                 is LiveLlmEvent.Error -> {
+                    val safeMessage = Redactor.Default.redactText(event.message)
+                    val causeType = event.cause?.javaClass?.simpleName.orEmpty()
                     if (!event.isFatal) {
-                        Log.w(TAG, "Recoverable live provider error: ${event.message}", event.cause)
+                        Log.w(TAG, "Recoverable live provider error: $safeMessage $causeType")
                         return
                     }
-                    Log.w(TAG, "Fatal live provider error: ${event.message}", event.cause)
+                    Log.w(TAG, "Fatal live provider error: $safeMessage $causeType")
                     terminatedWithError.set(true)
                     audioSession.stopAudio()
                     flushTranscripts(threadId, userTranscriptBuilder, modelTranscriptBuilder)
-                    val errorText = "Live session error: ${event.message}"
+                    val errorText = "Live session error: $safeMessage"
                     sendMessageUseCase(
                         threadId = threadId,
                         role = MessageRole.ASSISTANT,
                         textContent = errorText,
                         processingStatus = MessageProcessingStatus.FAILED,
-                        notice = ChatNotice(ChatNoticeKind.LIVE_SESSION_ERROR, listOf(event.message)),
+                        notice = ChatNotice(ChatNoticeKind.LIVE_SESSION_ERROR, listOf(safeMessage)),
                     )
                     statusSink(LiveAgentStatus.Error(errorText))
                 }

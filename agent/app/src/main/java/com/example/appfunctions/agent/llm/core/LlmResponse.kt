@@ -72,7 +72,10 @@ sealed interface LlmError {
         override val message: String,
         val cause: Throwable? = null,
         val kind: NetworkFailureKind = NetworkFailureKind.OTHER,
-    ) : LlmError
+    ) : LlmError {
+        // The cause's own message can hold the request URL, so it must never reach a log through this.
+        override fun toString(): String = "Network(message=$message, kind=$kind)"
+    }
 
     data class Unsupported(val capability: String) : LlmError {
         override val message: String get() = "Not supported: $capability"

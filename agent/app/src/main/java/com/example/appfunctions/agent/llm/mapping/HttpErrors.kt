@@ -17,6 +17,7 @@ package com.example.appfunctions.agent.llm.mapping
 
 import com.example.appfunctions.agent.llm.core.LlmError
 import com.example.appfunctions.agent.llm.core.NetworkFailureKind
+import com.example.appfunctions.agent.llm.security.Redactor
 import com.example.appfunctions.agent.llm.transport.parseRetryAfter
 import java.net.URI
 
@@ -30,6 +31,8 @@ fun llmErrorForStatus(
     retryAfterHeader: String? = null,
     locationHeader: String? = null,
 ): LlmError {
+    @Suppress("NAME_SHADOWING")
+    val detail = Redactor.Default.redactText(detail)
     val retryAfterSeconds = parseRetryAfter(retryAfterHeader)?.seconds
     return when (status) {
         401, 403 -> LlmError.Authentication(detail)

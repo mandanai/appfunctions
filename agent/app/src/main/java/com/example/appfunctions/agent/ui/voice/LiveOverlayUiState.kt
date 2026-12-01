@@ -54,6 +54,9 @@ sealed interface LiveOverlayStatus {
     sealed interface Error : LiveOverlayStatus {
         data object AudioPermissionRequired : Error
 
+        /** Voice would go to [destination], not the provider in use; only the app can ask the person first. */
+        data class VoiceDestinationUnconfirmed(val destination: String) : Error
+
         data class SessionFailed(val message: String) : Error
     }
 }

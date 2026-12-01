@@ -366,4 +366,95 @@ class DataStoreProviderProfileRepositoryTest {
                 )
             assertEquals(true, dev.get("p1")?.allowCleartextHttp)
         }
+
+    @Test
+    fun storedCredentialLikePlainHeaders_moveIntoEncryptedSecretHeaders() =
+        runTest {
+            val stored =
+                openAiProfile(id = "gw", name = "Gateway")
+                    .copy(customHeaders = mapOf("X-Access-Token" to "tok-1234567", "X-Org" to "acme"))
+            settings.edit {
+                it[ProviderProfileKeys.PROFILES] =
+                    ProviderProfileJson.encodeToString(
+                        listOf(ProviderProfile.defaultGemini(), stored),
+                    )
+            }
+
+            val migrated = repository.profiles.first().single { it.id == "gw" }
+
+            assertEquals(mapOf("X-Org" to "acme"), migrated.customHeaders)
+            assertEquals(setOf("X-Access-Token"), migrated.secretHeaderNames)
+            assertEquals("tok-1234567", credentials.get(migrated.secretHeaderRef("X-Access-Token"))?.reveal())
+            assertFalse(settings.data.first().asMap().values.any { it.toString().contains("tok-1234567") })
+        }
+
+    @Test
+    fun aCredentialLikePlainHeader_thatCannotBeStored_staysForTheNextAttempt() =
+        runTest {
+            val stored = openAiProfile(id = "gw", name = "Gateway").copy(customHeaders = mapOf("X-Access-Token" to "tok-1234567"))
+            settings.edit {
+                it[ProviderProfileKeys.PROFILES] =
+                    ProviderProfileJson.encodeToString(
+                        listOf(ProviderProfile.defaultGemini(), stored),
+                    )
+            }
+            cipher.encryptFails = true
+
+            val first = repository.profiles.first().single { it.id == "gw" }
+            cipher.encryptFails = false
+            val retried = DataStoreProviderProfileRepository(settings, credentials, LegacyProviderSettingsMigration(settings, credentials))
+            val second = retried.profiles.first().single { it.id == "gw" }
+
+            assertEquals(mapOf("X-Access-Token" to "tok-1234567"), first.customHeaders)
+            assertEquals(emptyMap<String, String>(), second.customHeaders)
+            assertEquals(setOf("X-Access-Token"), second.secretHeaderNames)
+        }
+
+    @Test
+    fun leftoverPlaintextKey_afterProfilesExist_isMovedWhenNoCredentialIsStored() =
+        runTest {
+            settings.edit {
+                it[ProviderProfileKeys.PROFILES] = ProviderProfileJson.encodeToString(listOf(ProviderProfile.defaultGemini()))
+                it[stringPreferencesKey("gemini_api_key")] = "old-plaintext-key"
+            }
+
+            repository.profiles.first()
+
+            assertEquals("old-plaintext-key", credentials.get(geminiRef)?.reveal())
+            assertNull(settings.data.first()[stringPreferencesKey("gemini_api_key")])
+        }
+
+    @Test
+    fun leftoverPlaintextKey_isDroppedWithoutOverwritingACredentialStoredSince() =
+        runTest {
+            credentials.put(geminiRef, Secret("rotated-key"))
+            settings.edit {
+                it[ProviderProfileKeys.PROFILES] = ProviderProfileJson.encodeToString(listOf(ProviderProfile.defaultGemini()))
+                it[stringPreferencesKey("gemini_api_key")] = "old-plaintext-key"
+            }
+
+            repository.profiles.first()
+
+            assertEquals("rotated-key", credentials.get(geminiRef)?.reveal())
+            assertNull(settings.data.first()[stringPreferencesKey("gemini_api_key")])
+        }
+
+    @Test
+    fun leftoverPlaintextKey_staysAndIsRetried_whileTheKeystoreCannotEncrypt() =
+        runTest {
+            settings.edit {
+                it[ProviderProfileKeys.PROFILES] = ProviderProfileJson.encodeToString(listOf(ProviderProfile.defaultGemini()))
+                it[stringPreferencesKey("gemini_api_key")] = "old-plaintext-key"
+            }
+            cipher.encryptFails = true
+
+            repository.profiles.first()
+            assertEquals("old-plaintext-key", settings.data.first()[stringPreferencesKey("gemini_api_key")])
+
+            cipher.encryptFails = false
+            repository.profiles.first()
+
+            assertEquals("old-plaintext-key", credentials.get(geminiRef)?.reveal())
+            assertNull(settings.data.first()[stringPreferencesKey("gemini_api_key")])
+        }
 }

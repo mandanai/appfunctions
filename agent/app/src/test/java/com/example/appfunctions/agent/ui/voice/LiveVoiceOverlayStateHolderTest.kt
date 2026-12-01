@@ -236,6 +236,31 @@ class LiveVoiceOverlayStateHolderTest {
         }
 
     @Test
+    fun `OnSessionShown never sends voice to another provider than the one in use`() =
+        runTest {
+            val gateway =
+                ProviderProfile(
+                    id = "gw",
+                    displayName = "Gateway",
+                    providerType = LlmProviderName.OPENAI_COMPATIBLE,
+                    baseUrl = "https://gw.example/v1",
+                )
+            profiles.upsert(gateway)
+            profiles.setActive("gw")
+            every { llmProviderFactory.getLiveProvider(LlmProviderName.OPENAI_COMPATIBLE) } returns null
+            every { llmProviderFactory.getLiveProvider(LlmProviderName.GEMINI) } returns liveLlmProvider
+
+            val holder = createStateHolder()
+            holder.onEvent(LiveOverlayUiEvent.OnSessionShown())
+            advanceUntilIdle()
+
+            coVerify(exactly = 0) { manageThreadsUseCase.createThread(any(), any()) }
+            verify(exactly = 0) { liveAgentOrchestrator.runSession(any(), any()) }
+            assertEquals(LiveOverlayStatus.Error.VoiceDestinationUnconfirmed("Google Gemini"), holder.uiState.value.status)
+            holder.close()
+        }
+
+    @Test
     fun `OnRetryClicked reuses Live-model thread created for failed session`() =
         runTest {
             coEvery { manageThreadsUseCase.createThread(ProviderProfile.defaultGemini(), testLiveModel) } returns "thread-live"

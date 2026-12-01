@@ -16,6 +16,7 @@
 package com.example.appfunctions.agent.domain.appfunction
 
 import androidx.appfunctions.AppFunctionException
+import com.example.appfunctions.agent.llm.security.Redactor
 
 /** Formats an [AppFunctionException] into a detailed string representation for LLM tool outputs and debugging. */
 object AppFunctionExceptionFormatter {
@@ -27,7 +28,7 @@ object AppFunctionExceptionFormatter {
         functionId: String? = null,
     ): String {
         val className = exception.javaClass.simpleName
-        val message = exception.errorMessage ?: exception.message ?: "No error message provided"
+        val message = Redactor.Default.redactText(exception.errorMessage ?: exception.message ?: "No error message provided")
         val prefix = if (functionId != null) "Tool execution failed for $functionId: " else ""
         return "${prefix}Error: $className - $message"
     }

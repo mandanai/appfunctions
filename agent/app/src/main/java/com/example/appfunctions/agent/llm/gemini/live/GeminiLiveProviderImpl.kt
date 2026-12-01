@@ -29,6 +29,7 @@ import com.example.appfunctions.agent.domain.toArgumentsMap
 import com.example.appfunctions.agent.domain.tools.ToolDeclaration
 import com.example.appfunctions.agent.domain.tools.ToolRef
 import com.example.appfunctions.agent.domain.tools.ToolSet
+import com.example.appfunctions.agent.llm.security.Redactor
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.websocket.webSocketSession
 import io.ktor.websocket.CloseReason
@@ -60,6 +61,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import java.io.IOException
 import java.time.LocalDate
 import java.util.Base64
 import javax.inject.Inject
@@ -97,7 +99,15 @@ class GeminiLiveProviderImpl
             val resolvedVoiceName =
                 voiceName?.takeIf { it.isNotBlank() } ?: GeminiLiveVoice.DEFAULT.apiName
             val wsUrl = "$GEMINI_LIVE_WS_URL?key=$apiKey"
-            val webSocketSession = webSocketConnector(wsUrl)
+            val webSocketSession =
+                try {
+                    webSocketConnector(wsUrl)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // The connection error names the URL, which carries the key; rethrow without it or its cause.
+                    throw IOException("Gemini Live connection failed: ${Redactor.Default.redactText(e.message ?: e.javaClass.simpleName)}")
+                }
             try {
                 val setupMessage = buildSetupMessage(toolSet = toolSet, voiceName = resolvedVoiceName)
                 Log.d(
@@ -121,7 +131,7 @@ class GeminiLiveProviderImpl
                     }
                 val firstJson = Json.parseToJsonElement(firstFrameText).jsonObject
                 if (!firstJson.containsKey(KEY_SETUP_COMPLETE)) {
-                    throw IllegalStateException("Unexpected setup response: $firstFrameText")
+                    throw IllegalStateException("Unexpected setup response: ${firstFrameText.take(MAX_FRAME_EXCERPT)}")
                 }
 
                 return createSession(webSocketSession = webSocketSession, toolSet = toolSet)
@@ -166,7 +176,7 @@ class GeminiLiveProviderImpl
                                 try {
                                     Json.parseToJsonElement(messageText).jsonObject
                                 } catch (e: Exception) {
-                                    Log.w(TAG, "Failed to parse Gemini Live server frame", e)
+                                    Log.w(TAG, "Failed to parse Gemini Live server frame (${e.javaClass.simpleName})")
                                     emit(
                                         LiveLlmEvent.Error(
                                             message = "Failed to parse Gemini Live server frame",
@@ -197,7 +207,7 @@ class GeminiLiveProviderImpl
 
                 override suspend fun sendToolResponses(outputs: List<ToolOutput>) {
                     val toolResponseMessage = buildToolResponseMessage(outputs, toolSet)
-                    Log.d(TAG, "Sending Gemini Live toolResponse: $toolResponseMessage")
+                    Log.d(TAG, "Sending Gemini Live toolResponse (${outputs.size} outputs)")
                     webSocketSession.send(Frame.Text(toolResponseMessage.toString()))
                 }
 
@@ -205,6 +215,8 @@ class GeminiLiveProviderImpl
                     closeWebSocketQuietly(webSocketSession)
                 }
             }
+
+        private fun safeReason(e: Throwable): String = Redactor.Default.redactText(e.message ?: e.javaClass.simpleName)
 
         private suspend fun closeWebSocketQuietly(webSocketSession: WebSocketSession) {
             try {
@@ -215,7 +227,7 @@ class GeminiLiveProviderImpl
                     ),
                 )
             } catch (e: Exception) {
-                Log.w(TAG, "Failed to close Gemini Live WebSocket cleanly", e)
+                Log.w(TAG, "Failed to close Gemini Live WebSocket cleanly: ${safeReason(e)}")
             }
         }
 
@@ -235,9 +247,10 @@ class GeminiLiveProviderImpl
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        Log.w(TAG, "Gemini Live WebSocket transport error", e)
+                        val reason = safeReason(e)
+                        Log.w(TAG, "Gemini Live WebSocket transport error: $reason")
                         return FrameReadResult.ErrorClose(
-                            message = "WebSocket transport error: ${e.message}",
+                            message = "WebSocket transport error: $reason",
                             cause = e,
                         )
                     }
@@ -253,12 +266,10 @@ class GeminiLiveProviderImpl
 
         private fun CloseReason?.toCloseResult(): FrameReadResult =
             if (this != null && code != CloseReason.Codes.NORMAL.code) {
-                Log.w(
-                    TAG,
-                    "Gemini Live WebSocket closed by server: code=$code, message=$message",
-                )
+                val reason = Redactor.Default.redactText(message)
+                Log.w(TAG, "Gemini Live WebSocket closed by server: code=$code, message=$reason")
                 FrameReadResult.ErrorClose(
-                    message = "WebSocket closed by server (code=$code): $message",
+                    message = "WebSocket closed by server (code=$code): $reason",
                 )
             } else {
                 FrameReadResult.NormalClose
@@ -650,6 +661,7 @@ class GeminiLiveProviderImpl
 
         companion object {
             private const val TAG = "GeminiLiveProvider"
+            private const val MAX_FRAME_EXCERPT = 200
             const val LIVE_MODEL_ID = "gemini-3.8-live"
             const val LIVE_MODEL_NAME = "models/$LIVE_MODEL_ID"
             const val DEFAULT_INPUT_SAMPLE_RATE_HZ = 16_000

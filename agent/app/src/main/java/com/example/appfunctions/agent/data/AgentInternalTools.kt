@@ -39,7 +39,9 @@ import androidx.appfunctions.metadata.AppFunctionStringTypeMetadata
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.example.appfunctions.agent.domain.appfunction.ExecuteAppFunctionResult
+import com.example.appfunctions.agent.domain.appfunction.ShareableFileUris
 import com.example.appfunctions.agent.llm.configuration.ProviderResolver
+import com.example.appfunctions.agent.llm.security.Redactor
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -238,13 +240,14 @@ class AgentInternalTools
             apiKey: String,
             requestJson: JSONObject,
         ): String {
-            val endpointUrl =
-                "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image-preview:generateContent?key=$apiKey"
-            val url = URL(endpointUrl)
+            val url = URL(IMAGE_ENDPOINT_URL)
             val connection =
                 (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
+                    // A redirect would carry the key header to another host.
+                    instanceFollowRedirects = false
                     setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("x-goog-api-key", apiKey)
                     doOutput = true
                     connectTimeout = 30000
                     readTimeout = 60000
@@ -261,7 +264,7 @@ class AgentInternalTools
                         connection.errorStream?.bufferedReader()?.use { it.readText() }
                             ?: "HTTP $responseCode"
                     throw IllegalStateException(
-                        "Image generation failed ($responseCode): $errorBody",
+                        "Image generation failed ($responseCode): ${Redactor.Default.redactText(errorBody.take(MAX_ERROR_BODY))}",
                     )
                 }
 
@@ -331,14 +334,11 @@ class AgentInternalTools
                     mimeType.contains("jpeg") || mimeType.contains("jpg") -> "jpg"
                     else -> "png"
                 }
-            val cachedFile =
-                File(
-                    context.cacheDir,
-                    "generated_${UUID.randomUUID()}.$extension",
-                )
+            val imagesDir = File(context.cacheDir, ShareableFileUris.IMAGES_DIR).apply { mkdirs() }
+            val cachedFile = File(imagesDir, "generated_${UUID.randomUUID()}.$extension")
             cachedFile.writeBytes(imageBytes)
 
-            val authority = "${context.packageName}.fileprovider"
+            val authority = ShareableFileUris.authority(context.packageName)
             val contentUri = FileProvider.getUriForFile(context, authority, cachedFile)
             return GeneratedImageResult(
                 imageUri = contentUri.toString(),
@@ -595,6 +595,10 @@ class AgentInternalTools
 
         companion object {
             const val INTERNAL_TOOL_PACKAGE = "com.example.appfunctions.agent.internal"
+
+            private const val IMAGE_ENDPOINT_URL =
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image-preview:generateContent"
+            private const val MAX_ERROR_BODY = 500
 
             /** Progressive tool disclosure: read an app's instructions and function summaries. */
             const val EXPAND_TOOL_DESCRIPTION = "expand_tool_description"

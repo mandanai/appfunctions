@@ -17,6 +17,7 @@ package com.example.appfunctions.agent.llm.configuration
 
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.llm.core.ReasoningEffort
+import com.example.appfunctions.agent.security.BaseUrlValidator
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -162,6 +163,29 @@ data class ProviderProfile(
             )
     }
 }
+
+/** What to call the place this profile sends conversations to, for telling the person where their data goes. */
+val ProviderProfile.destinationLabel: String
+    get() =
+        when (providerType) {
+            LlmProviderName.GEMINI -> "Google Gemini"
+            LlmProviderName.OPENAI_COMPATIBLE ->
+                (BaseUrlValidator.validate(baseUrl.orEmpty(), allowCleartext = true) as? BaseUrlValidator.Result.Valid)?.host
+                    ?: displayName
+        }
+
+/**
+ * Where this profile sends its credential: the whole normalized base URL, path included, because
+ * gateways route by path. Gemini's host is fixed, so every Gemini profile shares one endpoint.
+ */
+val ProviderProfile.endpointKey: String
+    get() =
+        when (providerType) {
+            LlmProviderName.GEMINI -> "gemini"
+            LlmProviderName.OPENAI_COMPATIBLE ->
+                (BaseUrlValidator.validate(baseUrl.orEmpty(), allowCleartext = true) as? BaseUrlValidator.Result.Valid)?.normalizedUrl
+                    ?: baseUrl.orEmpty().trim().lowercase()
+        }
 
 /**
  * Where this profile's credential is stored: its own reference when set, otherwise its id, which is

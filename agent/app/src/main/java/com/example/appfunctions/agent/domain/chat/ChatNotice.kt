@@ -18,6 +18,7 @@ package com.example.appfunctions.agent.domain.chat
 import com.example.appfunctions.agent.data.db.entities.MessageEntity
 import com.example.appfunctions.agent.llm.core.LlmError
 import com.example.appfunctions.agent.llm.core.NetworkFailureKind
+import com.example.appfunctions.agent.llm.security.Redactor
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -95,8 +96,9 @@ data class ChatNotice(
 fun MessageEntity.notice(): ChatNotice? = ChatNotice.from(noticeKind, noticeArgs)
 
 /** Keeps the kind of error and what's needed to explain it, so the chat can word it in the person's language. */
-fun LlmError.toNotice(): ChatNotice =
-    ChatNotice(
+fun LlmError.toNotice(): ChatNotice {
+    val message = Redactor.Default.redactText(message)
+    return ChatNotice(
         ChatNoticeKind.LLM_ERROR,
         when (this) {
             is LlmError.Authentication -> listOf("auth", message)
@@ -109,6 +111,7 @@ fun LlmError.toNotice(): ChatNotice =
             is LlmError.MalformedResponse -> listOf("malformed", message)
         },
     )
+}
 
 /** The error a [ChatNoticeKind.LLM_ERROR] notice describes; null for any other notice or an unreadable one. */
 fun ChatNotice.toLlmError(): LlmError? {

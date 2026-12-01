@@ -19,6 +19,7 @@ import com.example.appfunctions.agent.llm.core.LlmError
 import com.example.appfunctions.agent.llm.core.NetworkFailureKind
 import com.example.appfunctions.agent.llm.core.TokenUsage
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -102,5 +103,15 @@ class ChatNoticeTest {
 
         assertEquals(TurnStats(100, null, null, null), stats)
         assertEquals(false, stats.hasTokens)
+    }
+
+    @Test
+    fun anLlmErrorNotice_neverCarriesACredentialFromTheServerMessage() {
+        val notice = LlmError.InvalidRequest("rejected Authorization: Bearer abcdefghij at ?key=AIzaSy123456789").toNotice()
+
+        val stored = notice.encodeArgs()
+
+        assertFalse(stored.contains("abcdefghij"))
+        assertFalse(stored.contains("AIzaSy"))
     }
 }

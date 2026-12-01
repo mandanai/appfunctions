@@ -27,10 +27,11 @@ import com.example.appfunctions.agent.domain.execution.AllowToolAlwaysUseCase
 import com.example.appfunctions.agent.domain.execution.ObserveConfirmationsUseCase
 import com.example.appfunctions.agent.domain.execution.ResolveConfirmationUseCase
 import com.example.appfunctions.agent.domain.live.CheckAudioPermissionUseCase
-import com.example.appfunctions.agent.domain.liveProviderFor
+import com.example.appfunctions.agent.domain.liveRouteFor
 import com.example.appfunctions.agent.llm.configuration.ProviderProfileRepository
 import com.example.appfunctions.agent.llm.configuration.ProviderResolver
 import com.example.appfunctions.agent.llm.configuration.activeProviderType
+import com.example.appfunctions.agent.llm.configuration.destinationLabel
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -265,7 +266,19 @@ class LiveVoiceOverlayStateHolder
                         return@launch
                     }
 
-                    val resolvedThreadId = requestedThreadId ?: createLiveThreadId()
+                    val resolvedThreadId =
+                        requestedThreadId ?: when (val created = createLiveThreadId()) {
+                            is NewLiveThread.Created -> created.threadId
+                            is NewLiveThread.NeedsConsent -> {
+                                localSessionState.value =
+                                    LocalOverlaySessionState.Failed(
+                                        threadId = null,
+                                        targetPackageName = requestedTargetPackageName,
+                                        error = LiveOverlayStatus.Error.VoiceDestinationUnconfirmed(created.destination),
+                                    )
+                                return@launch
+                            }
+                        }
 
                     localSessionState.value =
                         LocalOverlaySessionState.Running(
@@ -306,25 +319,31 @@ class LiveVoiceOverlayStateHolder
                 }
         }
 
-        private suspend fun createLiveThreadId(): String {
+        /** The overlay can't ask the person where their voice may go, so a session on another provider is left to the app. */
+        private suspend fun createLiveThreadId(): NewLiveThread {
             val selectedProvider = profiles.activeProviderType.first()
-            val liveModel =
-                checkNotNull(llmProviderFactory.liveProviderFor(selectedProvider)) {
-                    "No provider supports live voice"
-                }.liveModel
+            val route = checkNotNull(llmProviderFactory.liveRouteFor(selectedProvider)) { "No provider supports live voice" }
+            val liveModel = route.provider.liveModel
             val profile =
                 checkNotNull(
                     providerResolver.readyProfileFor(liveModel.providerName) ?: providerResolver.profileFor(liveModel.providerName),
                 ) {
                     "No profile for the live provider"
                 }
-            return manageThreadsUseCase.createThread(profile, liveModel)
+            if (route.isDetour) return NewLiveThread.NeedsConsent(profile.destinationLabel)
+            return NewLiveThread.Created(manageThreadsUseCase.createThread(profile, liveModel))
         }
 
         override fun close() {
             scope.cancel()
         }
     }
+
+private sealed interface NewLiveThread {
+    data class Created(val threadId: String) : NewLiveThread
+
+    data class NeedsConsent(val destination: String) : NewLiveThread
+}
 
 private sealed interface LocalOverlaySessionState {
     data object Idle : LocalOverlaySessionState

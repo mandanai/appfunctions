@@ -29,6 +29,7 @@ import com.example.appfunctions.agent.llm.configuration.ProviderResolution
 import com.example.appfunctions.agent.llm.configuration.ProviderResolver
 import com.example.appfunctions.agent.llm.configuration.Secret
 import com.example.appfunctions.agent.llm.configuration.effectiveCredentialRef
+import com.example.appfunctions.agent.llm.configuration.endpointKey
 import com.example.appfunctions.agent.llm.configuration.secretHeaderRef
 import com.example.appfunctions.agent.llm.core.LlmError
 import com.example.appfunctions.agent.llm.core.ModelDiscoveryResult
@@ -52,8 +53,11 @@ data class ProviderProfileItem(
     val lastTest: ConnectionTestSummary? = null,
 )
 
-/** Where a profile's credential comes from; the credential itself is never exposed to the UI. */
-enum class CredentialState { NONE, STORED, PROVIDED_BY_BUILD }
+/**
+ * Where a profile's credential comes from; the credential itself is never exposed to the UI.
+ * [INVALIDATED] means one was stored but could not be recovered, so it has to be entered again.
+ */
+enum class CredentialState { NONE, STORED, PROVIDED_BY_BUILD, INVALIDATED }
 
 sealed interface ModelListOutcome {
     data class Loaded(val models: List<String>) : ModelListOutcome
@@ -121,7 +125,8 @@ class ManageProviderProfilesUseCase
             when {
                 profile.isBuiltIn && builtInGeminiKey.overridesStored && builtInGeminiKey.secret != null ->
                     CredentialState.PROVIDED_BY_BUILD
-                credentials.get(profile.effectiveCredentialRef) != null -> CredentialState.STORED
+                profile.effectiveCredentialRef in credentials.storedRefs().first() -> CredentialState.STORED
+                credentials.isInvalidated(profile.effectiveCredentialRef) -> CredentialState.INVALIDATED
                 else -> CredentialState.NONE
             }
 
@@ -135,13 +140,25 @@ class ManageProviderProfilesUseCase
             clearCredential: Boolean = false,
             headerSecrets: Map<String, SecretEdit> = emptyMap(),
         ) {
-            storeHeaderSecrets(profile, headerSecrets)
+            val endpointChanged = profiles.get(profile.id)?.let { it.endpointKey != profile.endpointKey } == true
+            // A credential was given for the old address; sending it to a new one would hand it to another server.
+            val headerEdits =
+                if (endpointChanged) {
+                    profile.secretHeaderNames.associateWith { name -> headerSecrets[name] as? SecretEdit.Replace ?: SecretEdit.Clear }
+                } else {
+                    headerSecrets
+                }
+            storeHeaderSecrets(profile, headerEdits)
             val ref = profile.effectiveCredentialRef
             val toSave =
                 when {
                     newSecret != null -> {
                         credentials.put(ref, newSecret)
                         profile.copy(credentialRef = ref)
+                    }
+                    endpointChanged -> {
+                        credentials.delete(ref)
+                        profile.copy(credentialRef = ref.takeIf { profile.isBuiltIn })
                     }
                     clearCredential -> {
                         credentials.delete(ref)
@@ -211,7 +228,10 @@ class ManageProviderProfilesUseCase
 
         /** The names of [profile]'s secret headers that have a stored value; the values themselves are never exposed. */
         suspend fun storedSecretHeaders(profile: ProviderProfile): Set<String> =
-            profile.secretHeaderNames.filter { credentials.get(profile.secretHeaderRef(it)) != null }.toSet()
+            credentials.storedRefs().first().let {
+                    stored ->
+                profile.secretHeaderNames.filter { profile.secretHeaderRef(it) in stored }.toSet()
+            }
 
         /** Validates [draft] and turns it into a configuration, with typed secrets taking the place of stored ones. */
         internal suspend fun prepare(
@@ -219,8 +239,11 @@ class ManageProviderProfilesUseCase
             typedSecret: Secret?,
             headerSecrets: Map<String, SecretEdit>,
         ): PreparedProvider {
-            val secret = typedSecret ?: resolver.credentialFor(draft)
-            val headerValues = headerSecretValues(draft, headerSecrets)
+            val storedAddress = profiles.get(draft.id)?.endpointKey
+            // Stored credentials belong to the saved address; a draft that points elsewhere must be given its own.
+            val useStored = storedAddress == null || storedAddress == draft.endpointKey
+            val secret = typedSecret ?: resolver.credentialFor(draft).takeIf { useStored }
+            val headerValues = headerSecretValues(draft, headerSecrets, useStored)
             val missingHeaders = draft.secretHeaderNames.filterNot { it in headerValues }
             (
                 ProviderProfileValidator.validate(
@@ -250,12 +273,13 @@ class ManageProviderProfilesUseCase
         private suspend fun headerSecretValues(
             draft: ProviderProfile,
             edits: Map<String, SecretEdit>,
+            useStored: Boolean,
         ): Map<String, Secret> =
             draft.secretHeaderNames.mapNotNull { name ->
                 val value =
                     when (val edit = edits[name] ?: SecretEdit.Keep) {
                         is SecretEdit.Replace -> edit.secret
-                        SecretEdit.Keep -> credentials.get(draft.secretHeaderRef(name))
+                        SecretEdit.Keep -> credentials.get(draft.secretHeaderRef(name)).takeIf { useStored }
                         SecretEdit.Clear -> null
                     }
                 value?.let { name to it }
@@ -266,5 +290,7 @@ class ManageProviderProfilesUseCase
                 is ProviderResolution.Ready -> ProfileStatus.READY
                 is ProviderResolution.Invalid -> ProfileStatus.INCOMPLETE
                 is ProviderResolution.CredentialMissing -> ProfileStatus.CREDENTIAL_MISSING
+                is ProviderResolution.EndpointChanged -> ProfileStatus.INCOMPLETE
+                is ProviderResolution.StorageUnavailable -> ProfileStatus.INCOMPLETE
             }
     }

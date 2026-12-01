@@ -30,8 +30,11 @@ import com.example.appfunctions.agent.domain.appfunction.ExecuteAppFunctionResul
 import com.example.appfunctions.agent.domain.appfunction.ExecuteAppFunctionUseCase
 import com.example.appfunctions.agent.domain.appfunction.LoadResultImagesUseCase
 import com.example.appfunctions.agent.domain.appfunction.ResolveRemoteFileToLocalUriUseCase
+import com.example.appfunctions.agent.domain.appfunction.ResultImages
 import com.example.appfunctions.agent.domain.appfunction.SkippedResultImage
 import com.example.appfunctions.agent.domain.filterNotNullValues
+import com.example.appfunctions.agent.domain.policy.DataPolicyFilter
+import com.example.appfunctions.agent.domain.policy.DataPolicySource
 import com.example.appfunctions.agent.domain.tools.BuildToolSetUseCase
 import com.example.appfunctions.agent.domain.tools.ResolvedPolicy
 import com.example.appfunctions.agent.domain.tools.ToolDeclaration
@@ -44,6 +47,7 @@ import com.example.appfunctions.agent.domain.tools.ToolSetOptions
 import com.example.appfunctions.agent.domain.tools.toToolRef
 import com.example.appfunctions.agent.llm.core.ToolOutcome
 import com.example.appfunctions.agent.llm.mapping.toJsonElement
+import com.example.appfunctions.agent.llm.security.Redactor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -142,6 +146,7 @@ class ToolCallExecutor
         private val loadResultImagesUseCase: LoadResultImagesUseCase,
         private val buildToolSetUseCase: BuildToolSetUseCase,
         private val toolExecutionJournal: ToolExecutionJournal,
+        private val dataPolicySource: DataPolicySource = DataPolicySource.OPEN,
     ) {
         /**
          * Runs [calls]. If the caller is cancelled, [onInterrupted] receives one result per call (the ones
@@ -558,8 +563,9 @@ class ToolCallExecutor
                 if (appFunctionData.isFailure) {
                     val exception = appFunctionData.exceptionOrNull()
                     if (exception is CancellationException) throw exception
-                    Log.w(TAG, "Failed to convert arguments for ${toolCall.functionId}", exception)
-                    return Performed(rejectedArguments(toolCall, "Failed to convert arguments: $exception"))
+                    val reason = Redactor.Default.redactText(exception.toString())
+                    Log.w(TAG, "Failed to convert arguments for ${toolCall.functionId}: $reason")
+                    return Performed(rejectedArguments(toolCall, "Failed to convert arguments: $reason"))
                 }
 
                 if (sideEffecting) {
@@ -649,8 +655,11 @@ class ToolCallExecutor
                                     reason = ToolFailureReason.EXECUTION_ERROR,
                                 )
                             } else {
-                                val errorMessage = "Tool execution failed for ${toolCall.functionId}: ${exception.message}"
-                                Log.e(TAG, errorMessage, exception)
+                                val errorMessage =
+                                    "Tool execution failed for ${toolCall.functionId}: ${Redactor.Default.redactText(
+                                        exception.message.orEmpty(),
+                                    )}"
+                                Log.e(TAG, "$errorMessage (${exception.javaClass.simpleName})")
                                 ToolResultEnvelope.output(
                                     functionId = toolCall.functionId,
                                     callId = toolCall.callId,
@@ -660,7 +669,8 @@ class ToolCallExecutor
                                     packageName = toolCall.packageName,
                                 )
                             }
-                        Performed(output, journalOpen = sideEffecting)
+                        val rule = dataPolicySource.current().ruleFor(matchingTool.packageName, matchingTool.id)
+                        Performed(output.copy(result = DataPolicyFilter.error(output.result, rule)), journalOpen = sideEffecting)
                     }
                 }
             }
@@ -686,8 +696,17 @@ class ToolCallExecutor
                 fun ToolOutput.timed() = if (durationMillis == null) copy(durationMillis = performed.durationMillis) else this
                 when {
                     data != null -> {
-                        val resultImages = loadResultImagesUseCase(matchingTool, data)
-                        val content = capped(data.formattedJson + resultImages.skipped.toNotes())
+                        val rule = dataPolicySource.current().ruleFor(matchingTool.packageName, matchingTool.id)
+                        val resultImages =
+                            if (DataPolicyFilter.allowsImages(
+                                    rule,
+                                )
+                            ) {
+                                loadResultImagesUseCase(matchingTool, data)
+                            } else {
+                                ResultImages(emptyList(), emptyList())
+                            }
+                        val content = capped(DataPolicyFilter.result(data.formattedJson, rule) + resultImages.skipped.toNotes())
                         emit(
                             ToolOutput(toolCall.functionId, toolCall.callId, content, resultImages.images).timed(),
                             prepared.key,

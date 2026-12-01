@@ -362,4 +362,109 @@ class ManageProviderProfilesUseCaseTest {
             assertEquals(emptySet<CredentialRef>(), credentials.storedRefs().first())
             assertEquals(2, profiles.profiles.first().size)
         }
+
+    private val gateway =
+        local.copy(
+            id = "gw",
+            displayName = "Gateway",
+            baseUrl = "https://gw-one.example/v1",
+            authHeader = AuthHeader.Bearer,
+            allowCleartextHttp = false,
+            secretHeaderNames = setOf("X-Org"),
+        )
+
+    @Test
+    fun save_changingTheBaseUrl_dropsTheStoredCredentialAndSecretHeaders() =
+        runTest {
+            profiles.upsert(gateway)
+            credentials.put(CredentialRef("gw"), Secret("key-for-one"))
+            credentials.put(gateway.secretHeaderRef("X-Org"), Secret("org-for-one"))
+
+            useCase().save(gateway.copy(baseUrl = "https://gw-two.example/v1"))
+
+            assertNull(credentials.get(CredentialRef("gw")))
+            assertNull(credentials.get(gateway.secretHeaderRef("X-Org")))
+            assertNull(profiles.get("gw")?.credentialRef)
+        }
+
+    @Test
+    fun save_changingTheBaseUrl_keepsCredentialsTheUserRetyped() =
+        runTest {
+            profiles.upsert(gateway)
+            credentials.put(CredentialRef("gw"), Secret("key-for-one"))
+            credentials.put(gateway.secretHeaderRef("X-Org"), Secret("org-for-one"))
+
+            useCase().save(
+                gateway.copy(baseUrl = "https://gw-two.example/v1"),
+                newSecret = Secret("key-for-two"),
+                headerSecrets = mapOf("X-Org" to SecretEdit.Replace(Secret("org-for-two"))),
+            )
+
+            assertEquals("key-for-two", credentials.get(CredentialRef("gw"))?.reveal())
+            assertEquals("org-for-two", credentials.get(gateway.secretHeaderRef("X-Org"))?.reveal())
+        }
+
+    @Test
+    fun save_keepingTheBaseUrl_leavesCredentialsAlone() =
+        runTest {
+            profiles.upsert(gateway)
+            credentials.put(CredentialRef("gw"), Secret("key-for-one"))
+
+            useCase().save(gateway.copy(displayName = "Renamed gateway"))
+
+            assertEquals("key-for-one", credentials.get(CredentialRef("gw"))?.reveal())
+        }
+
+    @Test
+    fun listModels_ofASavedProfileWithANewAddress_doesNotSendTheStoredCredentialThere() =
+        runTest {
+            profiles.upsert(gateway.copy(secretHeaderNames = emptySet()))
+            credentials.put(CredentialRef("gw"), Secret("key-for-one"))
+
+            val outcome =
+                useCase().listModels(
+                    gateway.copy(secretHeaderNames = emptySet(), baseUrl = "https://elsewhere.example/v1"),
+                    typedSecret = null,
+                )
+
+            assertTrue(outcome is ModelListOutcome.Invalid)
+            verify(exactly = 0) { factory.create(any()) }
+        }
+
+    @Test
+    fun listModels_ofASavedProfileWithANewAddress_usesTheSecretTheUserTyped() =
+        runTest {
+            profiles.upsert(gateway.copy(secretHeaderNames = emptySet()))
+            credentials.put(CredentialRef("gw"), Secret("key-for-one"))
+            val configuration = slot<ProviderConfiguration>()
+            every { factory.create(capture(configuration)) } returns FakeLlmProvider()
+
+            useCase().listModels(
+                gateway.copy(secretHeaderNames = emptySet(), baseUrl = "https://elsewhere.example/v1"),
+                typedSecret = Secret("typed-for-elsewhere"),
+            )
+
+            assertEquals("typed-for-elsewhere", configuration.captured.apiKey?.reveal())
+        }
+
+    @Test
+    fun credentialState_forAnInvalidatedCredential_saysItMustBeEnteredAgain() =
+        runTest {
+            val invalidated =
+                object : com.example.appfunctions.agent.llm.configuration.CredentialRepository by credentials {
+                    override suspend fun isInvalidated(ref: CredentialRef): Boolean = ref == geminiRef
+                }
+            val case =
+                ManageProviderProfilesUseCase(
+                    profiles,
+                    invalidated,
+                    DefaultProviderResolver(profiles, invalidated, BuiltInGeminiKey(null), devPolicy),
+                    factory,
+                    BuiltInGeminiKey(null),
+                    devPolicy,
+                )
+
+            assertEquals(CredentialState.INVALIDATED, case.credentialState(ProviderProfile.defaultGemini()))
+            assertEquals(CredentialState.NONE, case.credentialState(local))
+        }
 }

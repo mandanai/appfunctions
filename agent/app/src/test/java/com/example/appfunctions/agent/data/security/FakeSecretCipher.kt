@@ -16,6 +16,8 @@
 package com.example.appfunctions.agent.data.security
 
 import java.security.GeneralSecurityException
+import java.security.KeyStoreException
+import javax.crypto.AEADBadTagException
 
 /** A reversible, non-secure stand-in that, like GCM, rejects a blob presented with other associated data. */
 class FakeSecretCipher : SecretCipher {
@@ -24,6 +26,9 @@ class FakeSecretCipher : SecretCipher {
 
     /** When true, every encrypt fails as if the Keystore were unusable. */
     var encryptFails = false
+
+    /** When true, every decrypt fails the way a busy or locked Keystore does, which passes on its own. */
+    var transientFailure = false
 
     override fun encrypt(
         plaintext: ByteArray,
@@ -37,9 +42,10 @@ class FakeSecretCipher : SecretCipher {
         blob: ByteArray,
         associatedData: ByteArray,
     ): ByteArray {
-        if (keyInvalidated) throw GeneralSecurityException("Key permanently invalidated")
+        if (transientFailure) throw KeyStoreException("Keystore busy")
+        if (keyInvalidated) throw SecretKeyMissingException("Key permanently invalidated")
         val tag = tag(associatedData)
-        if (blob.size < tag.size || !blob.copyOfRange(0, tag.size).contentEquals(tag)) throw GeneralSecurityException("Bad tag")
+        if (blob.size < tag.size || !blob.copyOfRange(0, tag.size).contentEquals(tag)) throw AEADBadTagException("Bad tag")
         return blob.copyOfRange(tag.size, blob.size).reversedArray()
     }
 

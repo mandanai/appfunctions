@@ -27,6 +27,7 @@ import androidx.appfunctions.metadata.AppFunctionPackageMetadata
 import androidx.appfunctions.metadata.AppFunctionParameterMetadata
 import androidx.appfunctions.metadata.AppFunctionResponseMetadata
 import androidx.appfunctions.metadata.AppFunctionStringTypeMetadata
+import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import org.junit.Test
@@ -37,7 +38,10 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class GrantAppFunctionUriPermissionsUseCaseTest {
-    private val context = mockk<Context>(relaxed = true)
+    private val context =
+        mockk<Context>(relaxed = true) {
+            every { packageName } returns "com.example.appfunctions.agent"
+        }
     private val useCase = GrantAppFunctionUriPermissionsUseCase(context)
 
     @Test
@@ -106,9 +110,9 @@ class GrantAppFunctionUriPermissionsUseCaseTest {
                     ),
             )
 
-        val directUri = "content://com.example.appfunctions.agent.fileprovider/cache/direct.png"
-        val objectUri = "content://com.example.appfunctions.agent.fileprovider/cache/object.png"
-        val nestedUri = "content://com.example.appfunctions.agent.fileprovider/cache/nested.jpg"
+        val directUri = "content://com.example.appfunctions.agent.fileprovider/images/direct.png"
+        val objectUri = "content://com.example.appfunctions.agent.fileprovider/file_references/object.png"
+        val nestedUri = "content://com.example.appfunctions.agent.fileprovider/images/nested.jpg"
 
         val uriObjData =
             AppFunctionData.Builder(uriObjectType, components)
@@ -138,4 +142,80 @@ class GrantAppFunctionUriPermissionsUseCaseTest {
             }
         }
     }
+
+    @Test
+    fun `invoke refuses private app files foreign authorities and traversal`() {
+        val function = singleUriFunction()
+        val refused =
+            listOf(
+                "content://com.example.appfunctions.agent.fileprovider/files/datastore/credentials.preferences_pb",
+                "content://com.example.appfunctions.agent.fileprovider/cache/old.png",
+                "content://com.example.appfunctions.agent.fileprovider/images/../../files/datastore/settings.preferences_pb",
+                "content://com.example.appfunctions.agent.fileprovider/images/%2e%2e/%2e%2e/databases/app_database",
+                "content://com.example.appfunctions.agent.fileprovider/images",
+                "content://com.other.app.fileprovider/images/a.png",
+                "content://media/external/images/media/1",
+            )
+
+        for (uri in refused) {
+            useCase(function, singleUriData(function, uri))
+        }
+
+        verify(exactly = 0) { context.grantUriPermission(any<String>(), any(), any()) }
+    }
+
+    @Test
+    fun `invoke still grants a generated image after a refused URI in the same call`() {
+        val function = singleUriFunction()
+        val refused = "content://com.example.appfunctions.agent.fileprovider/files/datastore/settings.preferences_pb"
+        val allowed = "content://com.example.appfunctions.agent.fileprovider/images/generated_1.png"
+
+        useCase(function, singleUriData(function, refused))
+        useCase(function, singleUriData(function, allowed))
+
+        verify(exactly = 1) {
+            context.grantUriPermission(
+                eq("com.example.notes"),
+                match { it.toString() == allowed },
+                eq(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+            )
+        }
+        verify(exactly = 1) { context.grantUriPermission(any<String>(), any(), any()) }
+    }
+
+    private fun singleUriFunction(): AppFunctionMetadata {
+        val components = AppFunctionComponentsMetadata()
+        return AppFunctionMetadata(
+            name = AppFunctionName("com.example.notes", "attachMedia"),
+            schema = null,
+            parameters =
+                listOf(
+                    AppFunctionParameterMetadata(
+                        name = "uri",
+                        isRequired = true,
+                        dataType = AppFunctionStringTypeMetadata(false),
+                    ),
+                ),
+            response =
+                AppFunctionResponseMetadata(
+                    valueType = AppFunctionStringTypeMetadata(false),
+                    description = "",
+                ),
+            description = "Attach media",
+            deprecation = null,
+            packageMetadata =
+                AppFunctionPackageMetadata(
+                    packageName = "com.example.notes",
+                    components = components,
+                ),
+        )
+    }
+
+    private fun singleUriData(
+        function: AppFunctionMetadata,
+        uri: String,
+    ): AppFunctionData =
+        AppFunctionData.Builder(function.parameters, function.components)
+            .setString("uri", uri)
+            .build()
 }
