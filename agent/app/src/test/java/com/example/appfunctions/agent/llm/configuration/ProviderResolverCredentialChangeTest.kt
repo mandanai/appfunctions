@@ -15,14 +15,21 @@
  */
 package com.example.appfunctions.agent.llm.configuration
 
+import android.util.Log
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.example.appfunctions.agent.data.security.FakeSecretCipher
 import com.example.appfunctions.agent.data.security.KeystoreCredentialRepository
+import io.mockk.every
+import io.mockk.mockkStatic
+import io.mockk.unmockkStatic
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -30,6 +37,17 @@ import org.junit.rules.TemporaryFolder
 /** Runs against the real [KeystoreCredentialRepository], whose change signal the in-memory fake can't vouch for. */
 class ProviderResolverCredentialChangeTest {
     @get:Rule val temporaryFolder = TemporaryFolder()
+
+    @Before
+    fun mockLog() {
+        mockkStatic(Log::class)
+        every { Log.w(any<String>(), any<String>()) } returns 0
+    }
+
+    @After
+    fun unmockLog() {
+        unmockkStatic(Log::class)
+    }
 
     @Test
     fun readyConfigurations_refreshWhenAKeyIsReplacedUnderTheSameRef() =
@@ -57,4 +75,46 @@ class ProviderResolverCredentialChangeTest {
     private companion object {
         const val TIMEOUT_MILLIS = 5_000L
     }
+
+    @Test
+    fun resolve_withATransientKeystoreFailure_isStorageUnavailableAndKeepsTheCredential() =
+        runBlocking {
+            val cipher = FakeSecretCipher()
+            val credentials = realCredentials(cipher)
+            val resolver = DefaultProviderResolver(FakeProviderProfileRepository(), credentials, BuiltInGeminiKey(null))
+            val ref = CredentialRef(ProviderProfile.DEFAULT_GEMINI_ID)
+            credentials.put(ref, Secret("key-A"))
+            cipher.transientFailure = true
+
+            val result = resolver.resolve(ProviderProfile.defaultGemini())
+
+            assertEquals(ProviderResolution.StorageUnavailable("Gemini"), result)
+            assertTrue(result.failureMessage.orEmpty().contains("temporarily unavailable"))
+            cipher.transientFailure = false
+            assertTrue(resolver.resolve(ProviderProfile.defaultGemini()) is ProviderResolution.Ready)
+        }
+
+    @Test
+    fun resolve_afterThePermanentLossOfTheKey_saysTheCredentialCouldNotBeRecovered() =
+        runBlocking {
+            val cipher = FakeSecretCipher()
+            val credentials = realCredentials(cipher)
+            val resolver = DefaultProviderResolver(FakeProviderProfileRepository(), credentials, BuiltInGeminiKey(null))
+            credentials.put(CredentialRef(ProviderProfile.DEFAULT_GEMINI_ID), Secret("key-A"))
+            cipher.keyInvalidated = true
+
+            val first = resolver.resolve(ProviderProfile.defaultGemini())
+            cipher.keyInvalidated = false
+            val second = resolver.resolve(ProviderProfile.defaultGemini())
+
+            assertEquals(ProviderResolution.CredentialMissing("Gemini", invalidated = true), first)
+            assertEquals(first, second)
+            assertTrue(first.failureMessage.orEmpty().contains("could not be recovered"))
+        }
+
+    private fun realCredentials(cipher: FakeSecretCipher) =
+        KeystoreCredentialRepository(
+            PreferenceDataStoreFactory.create(produceFile = { temporaryFolder.newFile("credentials-${System.nanoTime()}.preferences_pb") }),
+            cipher,
+        )
 }

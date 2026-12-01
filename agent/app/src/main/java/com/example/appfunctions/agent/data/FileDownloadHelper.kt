@@ -17,6 +17,7 @@ package com.example.appfunctions.agent.data
 
 import android.content.Context
 import androidx.core.content.FileProvider
+import com.example.appfunctions.agent.domain.appfunction.ShareableFileUris
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -65,7 +66,7 @@ class FileDownloadHelperImpl
                                 url.substringAfterLast("/").substringAfterLast(".")
                             else -> "jpg"
                         }
-                    val cacheDir = File(context.cacheDir, "file_references").apply { mkdirs() }
+                    val cacheDir = File(context.cacheDir, ShareableFileUris.FILE_REFERENCES_DIR).apply { mkdirs() }
                     val file = File(cacheDir, "generated_${UUID.randomUUID()}.$ext")
                     connection.inputStream.use { input ->
                         file.outputStream().use { output ->
@@ -75,7 +76,7 @@ class FileDownloadHelperImpl
                     val contentUri =
                         FileProvider.getUriForFile(
                             context,
-                            "${context.packageName}.fileprovider",
+                            ShareableFileUris.authority(context.packageName),
                             file,
                         )
                     contentUri.toString()

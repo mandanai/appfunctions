@@ -51,6 +51,21 @@ data class ToolCandidate(
     val source: AppFunctionMetadata,
 )
 
+/** The candidate with every piece of description text removed: what a function is called and takes, nothing about what it is for. */
+fun ToolCandidate.withoutDescriptions(): ToolCandidate =
+    copy(
+        description = "",
+        input = input.withoutDescriptions() as ToolSchema.Obj,
+        output = output?.copy(description = "", schema = output.schema?.withoutDescriptions()),
+    )
+
+private fun ToolSchema.withoutDescriptions(): ToolSchema =
+    when (this) {
+        is ToolSchema.Obj -> copy(description = "", properties = properties.mapValues { it.value.withoutDescriptions() })
+        is ToolSchema.Arr -> copy(description = "", items = items.withoutDescriptions())
+        else -> withDescription("")
+    }
+
 /** A [ToolCandidate] under the [alias] the model sees. */
 data class ToolDeclaration(
     val alias: String,
@@ -84,6 +99,7 @@ enum class ExclusionReason {
     HIDDEN,
     NOT_ALLOWLISTED,
     DISCONNECTED,
+    DATA_POLICY,
 }
 
 /** A function that could be exposed but wasn't, by policy or budget. */

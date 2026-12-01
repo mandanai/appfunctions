@@ -59,6 +59,7 @@ class SettingsViewModel
                 settingsRepository.agentLoopLimits,
                 settingsRepository.confirmationRules,
                 checking,
+                settingsRepository.geminiImagePromptsAllowed,
             ) { values ->
                 @Suppress("UNCHECKED_CAST")
                 val serviceTier = values[0] as ServiceTier
@@ -68,9 +69,11 @@ class SettingsViewModel
                 val limits = values[4] as AgentLoopLimits
                 val rules = values[5] as ConfirmationRules
                 val checkingProviders = values[6] as Set<String>
+                val imagePromptsAllowed = values[7] as Boolean
                 SettingsUiState(
                     serviceTier = serviceTier,
                     progressiveToolDisclosure = progressiveToolDisclosure,
+                    geminiImagePromptsAllowed = imagePromptsAllowed,
                     geminiLiveVoice = geminiLiveVoice,
                     providers = providers,
                     checkingProviders = checkingProviders,
@@ -90,6 +93,10 @@ class SettingsViewModel
 
         fun setProgressiveToolDisclosure(enabled: Boolean) {
             viewModelScope.launch { settingsRepository.setProgressiveToolDisclosure(enabled) }
+        }
+
+        fun setGeminiImagePromptsAllowed(allowed: Boolean) {
+            viewModelScope.launch { settingsRepository.setGeminiImagePromptsAllowed(allowed) }
         }
 
         fun setGeminiLiveVoice(voice: GeminiLiveVoice) {

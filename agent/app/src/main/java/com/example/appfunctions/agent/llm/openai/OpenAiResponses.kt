@@ -26,6 +26,7 @@ import com.example.appfunctions.agent.llm.core.LlmResponse
 import com.example.appfunctions.agent.llm.core.LlmStreamEvent
 import com.example.appfunctions.agent.llm.core.ProviderOrigin
 import com.example.appfunctions.agent.llm.core.TokenUsage
+import com.example.appfunctions.agent.llm.security.Redactor
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -250,6 +251,11 @@ internal class StreamAccumulator {
 
 /** The provider's own error text from a JSON error body, or [body] itself. */
 internal fun errorDetail(
+    body: String,
+    json: Json,
+): String = Redactor.Default.redactText(rawErrorDetail(body, json))
+
+private fun rawErrorDetail(
     body: String,
     json: Json,
 ): String =

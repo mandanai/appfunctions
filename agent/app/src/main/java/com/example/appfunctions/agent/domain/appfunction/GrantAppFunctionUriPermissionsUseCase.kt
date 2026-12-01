@@ -245,6 +245,10 @@ class GrantAppFunctionUriPermissionsUseCase
             uri: Uri,
         ) {
             if (uri.scheme == "content") {
+                if (!ShareableFileUris.isShareable(uri, context.packageName)) {
+                    Log.w(TAG, "Refusing URI grant to $targetPackageName for a non-shareable URI")
+                    return
+                }
                 try {
                     context.grantUriPermission(
                         targetPackageName,

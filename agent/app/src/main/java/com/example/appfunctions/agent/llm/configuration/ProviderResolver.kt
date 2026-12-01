@@ -50,13 +50,24 @@ sealed interface ProviderResolution {
     data class Invalid(val profileName: String, val problems: List<ProfileProblem>) : ProviderResolution
 
     /**
-     * The profile expects a credential that isn't stored, or can no longer be decrypted.
-     * [profileDeleted] means the profile itself is gone, for instance after a restore from backup.
+     * The profile expects a credential that isn't stored, or that was lost for good because it could no
+     * longer be decrypted ([invalidated]). [profileDeleted] means the profile itself is gone, for
+     * instance after a restore from backup.
      */
     data class CredentialMissing(
         val profileName: String,
         val profileDeleted: Boolean = false,
+        val invalidated: Boolean = false,
     ) : ProviderResolution
+
+    /** The credential store failed in a way that may pass, so nothing was removed; trying again may work. */
+    data class StorageUnavailable(val profileName: String) : ProviderResolution
+
+    /**
+     * A thread still holds the address the profile had when it was bound, but the profile now points
+     * elsewhere. Its credential belongs to the new address, so it is never sent to the old one.
+     */
+    data class EndpointChanged(val profileName: String) : ProviderResolution
 }
 
 /** A sentence for the user saying why the profile can't be used; null when it is [ProviderResolution.Ready]. */
@@ -65,12 +76,19 @@ val ProviderResolution.failureMessage: String?
         when (this) {
             is ProviderResolution.Ready -> null
             is ProviderResolution.CredentialMissing ->
-                if (profileDeleted) {
-                    "$profileName was deleted. Pick another model for this conversation."
-                } else {
-                    "$profileName has no stored credential. Add one in its settings, or pick another model for this conversation."
+                when {
+                    profileDeleted -> "$profileName was deleted. Pick another model for this conversation."
+                    invalidated ->
+                        "The stored credential of $profileName could not be recovered, for instance after the device's secure " +
+                            "storage changed. Enter it again in its settings."
+                    else -> "$profileName has no stored credential. Add one in its settings, or pick another model for this conversation."
                 }
+            is ProviderResolution.StorageUnavailable ->
+                "Secure storage is temporarily unavailable, so the credential of $profileName could not be read. Try again in a moment."
             is ProviderResolution.Invalid -> "$profileName is not configured correctly (${problems.joinToString { it.describe() }})."
+            is ProviderResolution.EndpointChanged ->
+                "The server address of $profileName changed after this conversation started, so its credential is not sent " +
+                    "to the old address. Pick the model again to use the new address."
         }
 
 private fun ProfileProblem.describe(): String =
@@ -93,6 +111,7 @@ private fun ProfileProblem.describe(): String =
         is ProfileProblem.HeaderDefinedTwice -> "the header '$name' is defined more than once"
         is ProfileProblem.MissingSecretHeader -> "the secret header '$name' has no stored value"
         is ProfileProblem.ReservedBodyKey -> "the body field '$key' is set by the app"
+        is ProfileProblem.SensitiveBodyKey -> "the body field '$key' looks like a credential and is not stored securely"
     }
 
 /** Turns stored profiles and credentials into [ProviderConfiguration]s, reading both live on every call. */
@@ -131,9 +150,20 @@ class DefaultProviderResolver
         private val transportPolicy: TransportPolicy = TransportPolicy(),
     ) : ProviderResolver {
         override suspend fun resolve(profile: ProviderProfile): ProviderResolution {
-            val secret = secretFor(profile)
+            endpointChangeOf(profile)?.let { return it }
+            val credentialRead = readFor(profile)
+            val secret = (credentialRead as? CredentialRead.Present)?.secret
             val effective = ProviderProfileUpgrade.apply(profile, hasCredential = secret != null, policy = transportPolicy)
-            val headerSecrets = headerSecretsFor(effective)
+            val headerReads = secretHeaderNamesFor(effective).associateWith { credentials.read(effective.secretHeaderRef(it)) }
+            if (credentialRead is CredentialRead.Unavailable || headerReads.values.any { it is CredentialRead.Unavailable }) {
+                return ProviderResolution.StorageUnavailable(effective.displayName)
+            }
+            val headerSecrets =
+                headerReads.mapNotNull {
+                        (name, read) ->
+                    (read as? CredentialRead.Present)?.let { name to it.secret }
+                }.toMap()
+            val invalidated = credentialRead is CredentialRead.Invalidated || headerReads.values.any { it is CredentialRead.Invalidated }
             val missingHeaders = secretHeaderNamesFor(effective).filterNot { it in headerSecrets }
             val problems =
                 (
@@ -149,9 +179,19 @@ class DefaultProviderResolver
             return when {
                 otherProblems.isNotEmpty() -> ProviderResolution.Invalid(effective.displayName, otherProblems)
                 (secret == null && (problems != null || effective.credentialRef != null)) || missingHeaders.isNotEmpty() ->
-                    ProviderResolution.CredentialMissing(effective.displayName, profileDeleted = profiles.get(effective.id) == null)
+                    ProviderResolution.CredentialMissing(
+                        effective.displayName,
+                        profileDeleted = profiles.get(effective.id) == null,
+                        invalidated = invalidated,
+                    )
                 else -> ProviderResolution.Ready(configurationFor(effective, secret, headerSecrets))
             }
+        }
+
+        /** A profile copied onto a thread no longer matches the saved one's address; the credential is looked up live, so it must not follow. */
+        private suspend fun endpointChangeOf(snapshot: ProviderProfile): ProviderResolution? {
+            val saved = profiles.get(snapshot.id) ?: return null
+            return ProviderResolution.EndpointChanged(snapshot.displayName).takeIf { saved.endpointKey != snapshot.endpointKey }
         }
 
         override fun readyConfigurations(): Flow<List<ProviderConfiguration>> =
@@ -185,20 +225,17 @@ class DefaultProviderResolver
          * snapshotted onto a thread is found; the reference defaults to the profile id, which is where
          * every credential is stored.
          */
-        private suspend fun secretFor(profile: ProviderProfile): Secret? {
+        private suspend fun secretFor(profile: ProviderProfile): Secret? = (readFor(profile) as? CredentialRead.Present)?.secret
+
+        private suspend fun readFor(profile: ProviderProfile): CredentialRead {
             val baked = builtInGeminiKey.secret.takeIf { profile.isBuiltIn }
-            if (baked != null && builtInGeminiKey.overridesStored) return baked
-            return credentials.get(profile.effectiveCredentialRef) ?: baked
+            if (baked != null && builtInGeminiKey.overridesStored) return CredentialRead.Present(baked)
+            val stored = credentials.read(profile.effectiveCredentialRef)
+            return if (stored is CredentialRead.Present || baked == null) stored else CredentialRead.Present(baked)
         }
 
         private fun secretHeaderNamesFor(profile: ProviderProfile): Set<String> =
             if (profile.providerType == LlmProviderName.OPENAI_COMPATIBLE) profile.secretHeaderNames else emptySet()
-
-        /** The stored value of each secret header the profile names; a header with no readable value is left out. */
-        private suspend fun headerSecretsFor(profile: ProviderProfile): Map<String, Secret> =
-            secretHeaderNamesFor(profile).mapNotNull { name ->
-                credentials.get(profile.secretHeaderRef(name))?.let { name to it }
-            }.toMap()
 
         private fun configurationFor(
             profile: ProviderProfile,

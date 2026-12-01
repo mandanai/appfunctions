@@ -29,6 +29,7 @@ import com.example.appfunctions.agent.llm.core.ModelDiscoveryResult
 import com.example.appfunctions.agent.llm.core.ModelInfo
 import com.example.appfunctions.agent.llm.core.TokenUsage
 import com.example.appfunctions.agent.llm.mapping.llmErrorForStatus
+import com.example.appfunctions.agent.llm.security.Redactor
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.HttpRequestBuilder
@@ -87,20 +88,18 @@ class GeminiProviderImpl
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.w(TAG, "Failed to fetch Gemini models: ${e.message}")
-                    return ModelDiscoveryResult.Failure(LlmError.Network("Network error: ${e.message}", e))
+                    val reason = safeReason(e)
+                    Log.w(TAG, "Failed to fetch Gemini models: $reason")
+                    return ModelDiscoveryResult.Failure(LlmError.Network("Network error: $reason", e))
                 }
 
             val responseBodyText = response.bodyAsText()
             if (response.status.value !in 200..299) {
-                Log.w(
-                    TAG,
-                    "Gemini models API error: ${response.status} - $responseBodyText",
-                )
+                Log.w(TAG, "Gemini models API error: ${response.status.value}")
                 return ModelDiscoveryResult.Failure(
                     llmErrorForStatus(
                         response.status.value,
-                        "Gemini API error: ${response.status} - $responseBodyText",
+                        "Gemini API error: ${response.status} - ${responseBodyText.take(MAX_ERROR_BODY)}",
                         response.headers[HttpHeaders.RetryAfter],
                     ),
                 )
@@ -229,8 +228,6 @@ class GeminiProviderImpl
                     }
                 }
 
-            Log.d(TAG, "Gemini Request Body: ${requestBody.redactImageData()}")
-
             val response: HttpResponse =
                 try {
                     httpClient.post(GEMINI_INTERACTIONS_URL) {
@@ -243,14 +240,15 @@ class GeminiProviderImpl
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    return GeminiInteractionResult.Error("Network error: ${e.message}", LlmError.Network("Network error: ${e.message}", e))
+                    val reason = "Network error: ${safeReason(e)}"
+                    return GeminiInteractionResult.Error(reason, LlmError.Network(reason, e))
                 }
 
             val responseBodyText = response.bodyAsText()
-            Log.d(TAG, "Gemini Response Body: $responseBodyText")
+            Log.d(TAG, "Gemini response: status=${response.status.value}, ${responseBodyText.length} characters")
 
             if (response.status.value !in 200..299) {
-                val message = "Gemini API error: ${response.status} - $responseBodyText"
+                val message = "Gemini API error: ${response.status} - ${Redactor.Default.redactText(responseBodyText.take(MAX_ERROR_BODY))}"
                 return GeminiInteractionResult.Error(
                     message,
                     llmErrorForStatus(response.status.value, message, response.headers[HttpHeaders.RetryAfter]),
@@ -262,7 +260,7 @@ class GeminiProviderImpl
             } catch (e: CancellationException) {
                 throw e
             } catch (e: IllegalArgumentException) {
-                Log.w(TAG, "Unexpected Gemini response shape: ${e.message}")
+                Log.w(TAG, "Unexpected Gemini response shape (${e.javaClass.simpleName})")
                 GeminiInteractionResult.Error(
                     "Gemini returned a response that could not be parsed",
                     LlmError.MalformedResponse("Gemini returned a response that could not be parsed"),
@@ -423,23 +421,7 @@ class GeminiProviderImpl
                 put(KEY_TEXT, text)
             }
 
-        /**
-         * Returns a copy of this JSON to log, with the base64 data of each image replaced by its
-         * length, so that logging a request doesn't copy megabytes of image data.
-         */
-        private fun JsonElement.redactImageData(): JsonElement =
-            when (this) {
-                is JsonArray -> JsonArray(map { it.redactImageData() })
-                is JsonObject -> {
-                    val data = this[KEY_DATA]
-                    if (this[KEY_TYPE] == JsonPrimitive(VALUE_IMAGE) && data is JsonPrimitive) {
-                        JsonObject(this + (KEY_DATA to JsonPrimitive("<${data.content.length} base64 characters>")))
-                    } else {
-                        JsonObject(mapValues { (_, value) -> value.redactImageData() })
-                    }
-                }
-                else -> this
-            }
+        private fun safeReason(e: Exception): String = Redactor.Default.redactText(e.message ?: e.javaClass.simpleName)
 
         companion object {
             private const val GEMINI_INTERACTIONS_URL =
@@ -447,6 +429,7 @@ class GeminiProviderImpl
             private const val GEMINI_MODELS_URL =
                 "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100"
             private const val TAG = "GeminiProvider"
+            private const val MAX_ERROR_BODY = 500
 
             private const val KEY_MODELS = "models"
             private const val KEY_SUPPORTED_GENERATION_METHODS = "supportedGenerationMethods"

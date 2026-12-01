@@ -16,6 +16,9 @@
 package com.example.appfunctions.agent.domain.tools
 
 import com.example.appfunctions.agent.data.AgentInternalTools
+import com.example.appfunctions.agent.domain.policy.AppFunctionDataPolicy
+import com.example.appfunctions.agent.domain.policy.DataRule
+import com.example.appfunctions.agent.domain.policy.MetadataLevel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -88,5 +91,43 @@ class ToolExposurePolicyTest {
             )
 
         assertTrue(policy.permits(internal))
+    }
+
+    @Test
+    fun dataPolicy_withholdsAFunctionWhoseMetadataMayNotBeSent() {
+        val limits = AppFunctionDataPolicy(functions = mapOf("com.notes/create" to DataRule(metadata = MetadataLevel.NONE)))
+        val policy = ToolExposurePolicy(dataPolicy = limits)
+
+        assertEquals(ExclusionReason.DATA_POLICY, policy.denial(notes))
+        assertNull(policy.denial(ToolRef("com.notes", "list")))
+        assertNull(policy.denial(chat))
+    }
+
+    @Test
+    fun dataPolicy_minimalMetadataStillOffersTheFunction() {
+        val limits = AppFunctionDataPolicy(packages = mapOf("com.notes" to DataRule(metadata = MetadataLevel.MINIMAL)))
+        val policy = ToolExposurePolicy(dataPolicy = limits)
+
+        assertNull(policy.denial(notes))
+        assertEquals(MetadataLevel.MINIMAL, policy.metadataLevel(notes))
+        assertEquals(MetadataLevel.FULL, policy.metadataLevel(chat))
+    }
+
+    @Test
+    fun dataPolicy_canSwitchOffTheAgentsOwnTools_andNoOtherTool() {
+        val policy = ToolExposurePolicy(dataPolicy = AppFunctionDataPolicy(disabledInternalTools = setOf("generateImage")))
+        val internal = AgentInternalTools.INTERNAL_TOOL_PACKAGE
+
+        assertEquals(ExclusionReason.DATA_POLICY, policy.denial(ToolRef(internal, "generateImage")))
+        assertNull(policy.denial(ToolRef(internal, "getCurrentLocation")))
+        assertNull(policy.denial(ToolRef("com.example.generateImage", "generateImage")))
+    }
+
+    @Test
+    fun dataPolicy_stillAppliesInAllowlistMode() {
+        val limits = AppFunctionDataPolicy(packages = mapOf("com.notes" to DataRule(metadata = MetadataLevel.NONE)))
+        val policy = ToolExposurePolicy(ToolExposureSettings(ToolExposureMode.ALLOWLIST, setOf("com.notes")), dataPolicy = limits)
+
+        assertEquals(ExclusionReason.DATA_POLICY, policy.denial(notes))
     }
 }

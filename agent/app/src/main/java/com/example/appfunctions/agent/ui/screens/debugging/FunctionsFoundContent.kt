@@ -59,10 +59,11 @@ import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -73,8 +74,10 @@ import androidx.compose.ui.unit.dp
 import com.example.appfunctions.agent.R
 import com.example.appfunctions.agent.domain.appfunction.AppFunctionExceptionFormatter
 import com.example.appfunctions.agent.domain.appfunction.ExecuteAppFunctionResult
+import com.example.appfunctions.agent.ui.common.sensitiveClipEntry
 import com.example.appfunctions.agent.ui.theme.AppFunctionsAgentTheme
 import com.example.appfunctions.agent.ui.theme.GoogleSansCodeFontFamily
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -403,7 +406,8 @@ private fun ExecutionResultDataView(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val clipboardManager = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
     val flatItems = remember(formattedJson) { parseJsonToDisplayItems(formattedJson) }
 
     Column(modifier = modifier) {
@@ -472,7 +476,7 @@ private fun ExecutionResultDataView(
                                 ) {
                                     IconButton(
                                         onClick = {
-                                            clipboardManager.setText(AnnotatedString(displayItem.value))
+                                            scope.launch { clipboard.setClipEntry(sensitiveClipEntry(displayItem.key, displayItem.value)) }
                                             Toast.makeText(
                                                 context,
                                                 context.getString(
@@ -557,7 +561,7 @@ private fun ExecutionResultDataView(
                                         ) {
                                             IconButton(
                                                 onClick = {
-                                                    clipboardManager.setText(AnnotatedString(prop.value))
+                                                    scope.launch { clipboard.setClipEntry(sensitiveClipEntry(prop.key, prop.value)) }
                                                     Toast.makeText(
                                                         context,
                                                         context.getString(

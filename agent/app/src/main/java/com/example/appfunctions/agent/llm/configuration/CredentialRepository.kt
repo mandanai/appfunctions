@@ -24,8 +24,18 @@ import kotlinx.coroutines.flow.map
  * rides along in an object that gets logged or serialized.
  */
 interface CredentialRepository {
-    /** The secret for [ref], or null if none is stored or it can no longer be decrypted. */
+    /** The secret for [ref], or null if none is stored or it can't be decrypted now; see [read] for which. */
     suspend fun get(ref: CredentialRef): Secret?
+
+    /**
+     * Like [get], but says why there is no secret: a repository that can fail to decrypt reports
+     * [CredentialRead.Invalidated] for an entry lost for good and [CredentialRead.Unavailable] for a
+     * failure that may pass, which it never purges.
+     */
+    suspend fun read(ref: CredentialRef): CredentialRead = get(ref)?.let { CredentialRead.Present(it) } ?: CredentialRead.Absent
+
+    /** Whether the entry for [ref] was lost because it could no longer be decrypted, without trying to decrypt anything. */
+    suspend fun isInvalidated(ref: CredentialRef): Boolean = false
 
     suspend fun put(
         ref: CredentialRef,
@@ -45,6 +55,19 @@ interface CredentialRepository {
 
     /** The refs that currently have a stored entry; emits again whenever one is added or removed. */
     fun storedRefs(): Flow<Set<CredentialRef>> = versions().map { it.keys }.distinctUntilChanged()
+}
+
+/** What reading a stored credential came to. */
+sealed interface CredentialRead {
+    data class Present(val secret: Secret) : CredentialRead
+
+    data object Absent : CredentialRead
+
+    /** The entry can never be decrypted again, for instance because the Keystore key was invalidated; it was removed. */
+    data object Invalidated : CredentialRead
+
+    /** Decrypting failed for a reason that may pass, such as a busy Keystore; the entry is kept. */
+    data object Unavailable : CredentialRead
 }
 
 fun CredentialRepository.has(ref: CredentialRef): Flow<Boolean> = storedRefs().map { ref in it }

@@ -59,6 +59,8 @@ sealed class AgentUiState {
         val availableModels: List<ModelChoice> = emptyList(),
         /** The choice for new threads among [availableModels]: the active profile's default model. */
         val defaultModel: ModelChoice? = null,
+        /** A switch of this conversation to another destination, held until the person confirms it. */
+        val pendingModelSwitch: PendingModelSwitch? = null,
     ) : AgentUiState() {
         /**
          * The choice for a new thread: the current thread's model and profile while [availableModels]
@@ -75,11 +77,23 @@ sealed class AgentUiState {
     }
 }
 
+/** Moving a conversation that already has messages to [choice] sends them to [destination]. */
+data class PendingModelSwitch(
+    val choice: ModelChoice,
+    val destination: String,
+)
+
 /** Setup prompt or launch request emitted when starting a Live voice session. */
 sealed class LiveSetupPrompt {
     data class RequestAudioPermission(val targetPackageName: String? = null) : LiveSetupPrompt()
 
     data class SelectDigitalAssistant(val targetPackageName: String? = null) : LiveSetupPrompt()
+
+    /** Voice would go to [destination], not the provider the person is using; it starts only once they agree. */
+    data class ConfirmVoiceDestination(
+        val destination: String,
+        val targetPackageName: String? = null,
+    ) : LiveSetupPrompt()
 
     data class LaunchAssistSession(
         val threadId: String,
@@ -105,6 +119,12 @@ sealed class AgentUiEvent {
     data class OnModelSelected(val choice: ModelChoice) : AgentUiEvent()
 
     data class OnCreateThread(val choice: ModelChoice) : AgentUiEvent()
+
+    data object OnConfirmModelSwitch : AgentUiEvent()
+
+    data object OnDismissModelSwitch : AgentUiEvent()
+
+    data class OnConfirmVoiceDestination(val targetPackageName: String? = null) : AgentUiEvent()
 
     data class OnThreadSelected(val threadId: String) : AgentUiEvent()
 

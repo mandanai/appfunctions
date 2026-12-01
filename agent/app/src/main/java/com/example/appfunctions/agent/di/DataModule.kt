@@ -24,7 +24,9 @@ import androidx.room.Room
 import com.example.appfunctions.agent.BuildConfig
 import com.example.appfunctions.agent.data.AndroidLiveAudioSession
 import com.example.appfunctions.agent.data.AppInteractionSessionRepository
+import com.example.appfunctions.agent.data.AssetBundledDataPolicySource
 import com.example.appfunctions.agent.data.AssetBundledToolPolicySource
+import com.example.appfunctions.agent.data.BundledDataPolicySource
 import com.example.appfunctions.agent.data.BundledToolPolicySource
 import com.example.appfunctions.agent.data.ChatRepository
 import com.example.appfunctions.agent.data.ConversationRepository
@@ -41,6 +43,7 @@ import com.example.appfunctions.agent.data.ResultImageReaderImpl
 import com.example.appfunctions.agent.data.RoomChatRepository
 import com.example.appfunctions.agent.data.RoomConversationRepository
 import com.example.appfunctions.agent.data.RoomToolExecutionJournal
+import com.example.appfunctions.agent.data.SettingsDataPolicySource
 import com.example.appfunctions.agent.data.SettingsRepository
 import com.example.appfunctions.agent.data.ToolExecutionJournal
 import com.example.appfunctions.agent.data.db.AppDatabase
@@ -62,6 +65,7 @@ import com.example.appfunctions.agent.domain.execution.AgentLoopLimitsProvider
 import com.example.appfunctions.agent.domain.execution.ChatConfirmationGate
 import com.example.appfunctions.agent.domain.execution.ConfirmationGate
 import com.example.appfunctions.agent.domain.execution.SettingsAgentLoopLimitsProvider
+import com.example.appfunctions.agent.domain.policy.DataPolicySource
 import com.example.appfunctions.agent.llm.configuration.BuiltInGeminiKey
 import com.example.appfunctions.agent.llm.configuration.CredentialRepository
 import com.example.appfunctions.agent.llm.configuration.DefaultProviderResolver
@@ -119,6 +123,14 @@ abstract class DataModule {
     @Binds
     @Singleton
     abstract fun bindBundledToolPolicySource(impl: AssetBundledToolPolicySource): BundledToolPolicySource
+
+    @Binds
+    @Singleton
+    abstract fun bindBundledDataPolicySource(impl: AssetBundledDataPolicySource): BundledDataPolicySource
+
+    @Binds
+    @Singleton
+    abstract fun bindDataPolicySource(impl: SettingsDataPolicySource): DataPolicySource
 
     @Binds
     @Singleton
@@ -215,10 +227,21 @@ abstract class DataModule {
             return db.toolExecutionDao()
         }
 
+        /**
+         * The client for Gemini, REST and Live. Redirects are never followed: Gemini's key travels in a
+         * header that OkHttp would not strip when a redirect leaves the host.
+         */
         @Provides
         @Singleton
         fun provideHttpClient(): HttpClient {
             return HttpClient(OkHttp) {
+                followRedirects = false
+                engine {
+                    config {
+                        followRedirects(false)
+                        followSslRedirects(false)
+                    }
+                }
                 install(ContentNegotiation) {
                     json(
                         Json {

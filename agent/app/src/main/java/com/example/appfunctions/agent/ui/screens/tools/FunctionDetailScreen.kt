@@ -15,7 +15,6 @@
  */
 package com.example.appfunctions.agent.ui.screens.tools
 
-import android.content.ClipData
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,7 +49,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -68,6 +66,7 @@ import com.example.appfunctions.agent.domain.tools.SchemaType
 import com.example.appfunctions.agent.domain.tools.StrictStatus
 import com.example.appfunctions.agent.domain.tools.ToolPolicy
 import com.example.appfunctions.agent.domain.tools.ToolRef
+import com.example.appfunctions.agent.ui.common.sensitiveClipEntry
 import kotlinx.coroutines.launch
 
 /** What the person does on the function detail screen, so the content can be previewed and tested without a ViewModel. */
@@ -283,7 +282,7 @@ private fun SchemaPreview(
                 )
             }
         }
-        IconButton(onClick = { scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(label, json))) } }) {
+        IconButton(onClick = { scope.launch { clipboard.setClipEntry(sensitiveClipEntry(label, json)) } }) {
             Icon(Icons.Default.ContentCopy, contentDescription = stringResource(R.string.function_detail_copy_schema))
         }
     }

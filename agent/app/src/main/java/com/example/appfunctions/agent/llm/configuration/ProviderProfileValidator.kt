@@ -16,6 +16,7 @@
 package com.example.appfunctions.agent.llm.configuration
 
 import com.example.appfunctions.agent.data.LlmProviderName
+import com.example.appfunctions.agent.llm.security.Redactor
 import com.example.appfunctions.agent.security.BaseUrlValidator
 import com.example.appfunctions.agent.security.TransportPolicy
 
@@ -55,6 +56,9 @@ sealed interface ProfileProblem {
     data class MissingSecretHeader(val name: String) : ProfileProblem
 
     data class ReservedBodyKey(val key: String) : ProfileProblem
+
+    /** The extra body is stored unencrypted, so it may not carry a credential. */
+    data class SensitiveBodyKey(val key: String) : ProfileProblem
 }
 
 sealed interface ProfileValidation {
@@ -69,7 +73,22 @@ val ProfileValidation.isValid: Boolean get() = this is ProfileValidation.Valid
 object ProviderProfileValidator {
     /** Header names that carry credentials; their values would be stored unencrypted as custom headers. */
     val AUTH_LIKE_HEADERS: Set<String> =
-        setOf("authorization", "proxy-authorization", "api-key", "x-api-key", "x-goog-api-key", "cookie", "set-cookie")
+        setOf(
+            "authorization",
+            "proxy-authorization",
+            "api-key",
+            "api_key",
+            "apikey",
+            "x-api-key",
+            "x-goog-api-key",
+            "x-auth-token",
+            "x-access-token",
+            "x-csrf-token",
+            "access_token",
+            "refresh_token",
+            "cookie",
+            "set-cookie",
+        )
 
     /** Headers that govern framing, routing and connection handling; a custom value could corrupt or redirect the request. */
     val TRANSPORT_HEADERS: Set<String> =
@@ -165,6 +184,9 @@ object ProviderProfileValidator {
             missingSecretHeaders.sorted().forEach { problems += ProfileProblem.MissingSecretHeader(it) }
         }
         profile.extraBody?.keys?.filter { it in RESERVED_BODY_KEYS }?.sorted()?.forEach { problems += ProfileProblem.ReservedBodyKey(it) }
+        profile.extraBody?.keys?.filter {
+            Redactor.Default.isSensitiveKey(it)
+        }?.sorted()?.forEach { problems += ProfileProblem.SensitiveBodyKey(it) }
 
         return if (problems.isEmpty()) ProfileValidation.Valid else ProfileValidation.Invalid(problems)
     }

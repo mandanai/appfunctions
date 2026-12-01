@@ -42,14 +42,17 @@ import com.example.appfunctions.agent.domain.execution.ObserveConfirmationsUseCa
 import com.example.appfunctions.agent.domain.execution.ResolveConfirmationUseCase
 import com.example.appfunctions.agent.domain.live.CheckAudioPermissionUseCase
 import com.example.appfunctions.agent.domain.live.CheckVoiceServiceActiveUseCase
-import com.example.appfunctions.agent.domain.liveProviderFor
+import com.example.appfunctions.agent.domain.liveRouteFor
 import com.example.appfunctions.agent.domain.pendingintent.ConsumePendingIntentUseCase
 import com.example.appfunctions.agent.domain.pendingintent.LaunchPendingIntentUseCase
 import com.example.appfunctions.agent.domain.pendingintent.ObserveActivePendingIntentsUseCase
 import com.example.appfunctions.agent.llm.configuration.ProviderProfileRepository
 import com.example.appfunctions.agent.llm.configuration.ProviderResolver
 import com.example.appfunctions.agent.llm.configuration.activeProviderType
+import com.example.appfunctions.agent.llm.configuration.destinationLabel
+import com.example.appfunctions.agent.llm.configuration.endpointKey
 import com.example.appfunctions.agent.llm.core.ModelDiscoveryResult
+import com.example.appfunctions.agent.llm.core.ModelInfo
 import com.example.appfunctions.agent.llm.core.resolveDefaultModel
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
@@ -110,13 +113,29 @@ class AgentDemoViewModel
                 }.collectLatest { (configurations, active) ->
                     val choicesByProfile =
                         configurations.map { configuration ->
+                            val profile = configuration.profile
+                            // Only the profile in use is contacted; another profile's models are not requested until it is activated.
+                            if (profile.id != active.id) {
+                                val configured = profile.modelId?.takeIf { it.isNotBlank() }
+                                return@map profile.id to
+                                    ModelChoices(
+                                        availableModels =
+                                            listOfNotNull(
+                                                configured?.let {
+                                                    ModelChoice(
+                                                        profile,
+                                                        ModelInfo(it).toLlmModel(configuration.providerType),
+                                                    )
+                                                },
+                                            ),
+                                    )
+                            }
                             val provider = llmProviderFactory.create(configuration)
                             val models =
                                 (provider.listModels() as? ModelDiscoveryResult.Success)
                                     ?.models
                                     .orEmpty()
                                     .map { it.toLlmModel(configuration.providerType) }
-                            val profile = configuration.profile
                             profile.id to
                                 ModelChoices(
                                     availableModels = models.map { ModelChoice(profile, it) },
@@ -126,10 +145,8 @@ class AgentDemoViewModel
                     val choices =
                         ModelChoices(
                             availableModels = choicesByProfile.flatMap { it.second.availableModels },
-                            defaultModel =
-                                choicesByProfile
-                                    .sortedByDescending { it.first == active.id }
-                                    .firstNotNullOfOrNull { it.second.defaultModel },
+                            // New threads never default to another profile, even when the active one lists nothing.
+                            defaultModel = choicesByProfile.firstOrNull { it.first == active.id }?.second?.defaultModel,
                         )
                     modelChoices.value = choices
                     val defaultModel = choices.defaultModel
@@ -263,6 +280,7 @@ class AgentDemoViewModel
                                 installedApps = config.installedApps,
                                 availableModels = config.modelChoices.availableModels,
                                 defaultModel = config.modelChoices.defaultModel,
+                                pendingModelSwitch = currentLoadedState?.pendingModelSwitch,
                             )
 
                         if (currentThread == null) {
@@ -333,12 +351,37 @@ class AgentDemoViewModel
                         viewModelScope.launch {
                             val currentThread = currentState.currentThread
                             if (currentThread != null && !currentState.isCurrentThreadLive) {
-                                manageThreadsUseCase.rebindThread(currentThread.threadId, event.choice.profile, event.choice.model)
+                                if (currentState.messages.isNotEmpty() && changesDestination(currentThread, event.choice)) {
+                                    _uiState.value =
+                                        currentState.copy(
+                                            pendingModelSwitch = PendingModelSwitch(event.choice, event.choice.profile.destinationLabel),
+                                        )
+                                } else {
+                                    manageThreadsUseCase.rebindThread(currentThread.threadId, event.choice.profile, event.choice.model)
+                                }
                             } else {
                                 createAndSelectThread(event.choice)
                             }
                         }
                     }
+                }
+                AgentUiEvent.OnConfirmModelSwitch -> {
+                    val loaded = currentState as? AgentUiState.Loaded
+                    val pending = loaded?.pendingModelSwitch
+                    val thread = loaded?.currentThread
+                    if (loaded != null && pending != null && thread != null) {
+                        _uiState.value = loaded.copy(pendingModelSwitch = null)
+                        viewModelScope.launch {
+                            manageThreadsUseCase.rebindThread(thread.threadId, pending.choice.profile, pending.choice.model)
+                        }
+                    }
+                }
+                AgentUiEvent.OnDismissModelSwitch -> {
+                    (currentState as? AgentUiState.Loaded)?.let { _uiState.value = it.copy(pendingModelSwitch = null) }
+                }
+                is AgentUiEvent.OnConfirmVoiceDestination -> {
+                    liveSetupPrompt.value = null
+                    launchNewLiveSession(event.targetPackageName, consented = true)
                 }
                 is AgentUiEvent.OnCreateThread -> {
                     viewModelScope.launch { createAndSelectThread(event.choice) }
@@ -435,7 +478,10 @@ class AgentDemoViewModel
             launchNewLiveSession(targetPackageName)
         }
 
-        private fun launchNewLiveSession(targetPackageName: String?) {
+        private fun launchNewLiveSession(
+            targetPackageName: String?,
+            consented: Boolean = false,
+        ) {
             if (
                 createLiveThreadJob?.isActive == true ||
                 savedStateHandle.get<String?>(KEY_PENDING_LAUNCH_THREAD_ID) != null
@@ -447,13 +493,16 @@ class AgentDemoViewModel
                     val previousThreadId =
                         (_uiState.value as? AgentUiState.Loaded)?.currentThread?.threadId
                     val selectedProvider = profiles.activeProviderType.first()
-                    val liveModel =
-                        llmProviderFactory.liveProviderFor(selectedProvider)?.liveModel
-                            ?: return@launch
+                    val route = llmProviderFactory.liveRouteFor(selectedProvider) ?: return@launch
+                    val liveModel = route.provider.liveModel
                     val liveProfile =
                         providerResolver.readyProfileFor(liveModel.providerName)
                             ?: providerResolver.profileFor(liveModel.providerName)
                             ?: return@launch
+                    if (route.isDetour && !consented) {
+                        liveSetupPrompt.value = LiveSetupPrompt.ConfirmVoiceDestination(liveProfile.destinationLabel, targetPackageName)
+                        return@launch
+                    }
                     val liveThreadId = manageThreadsUseCase.createThread(liveProfile, liveModel)
                     savedStateHandle[KEY_PENDING_LAUNCH_THREAD_ID] = liveThreadId
                     savedStateHandle[KEY_PREVIOUS_THREAD_ID] = previousThreadId
@@ -473,6 +522,15 @@ class AgentDemoViewModel
         private fun clearPendingLaunchThread() {
             savedStateHandle.remove<String?>(KEY_PENDING_LAUNCH_THREAD_ID)
             savedStateHandle.remove<String?>(KEY_PREVIOUS_THREAD_ID)
+        }
+
+        /** Whether [choice] sends [thread]'s messages somewhere other than where it has been going. */
+        private fun changesDestination(
+            thread: ThreadEntity,
+            choice: ModelChoice,
+        ): Boolean {
+            val from = thread.providerSnapshot?.endpointKey ?: return thread.llmModel.providerName != choice.profile.providerType
+            return from != choice.profile.endpointKey
         }
 
         private suspend fun createAndSelectThread(choice: ModelChoice) {

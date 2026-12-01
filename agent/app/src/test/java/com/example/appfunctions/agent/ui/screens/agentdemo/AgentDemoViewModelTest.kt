@@ -250,6 +250,97 @@ class AgentDemoViewModelTest {
             }
         }
 
+    private fun userMessage() = MessageEntity("m1", "thread-1", MessageRole.USER, "hello", 1L, MessageProcessingStatus.PROCESSED)
+
+    @Test
+    fun `switching a conversation with messages to another destination waits for confirmation`() =
+        runTest {
+            val thread = ThreadEntity("thread-1", 1L, testModelFlash, null, geminiProfile)
+            threadsFlow.value = listOf(thread)
+            messagesFlow.value = listOf(userMessage())
+            coEvery { manageThreadsUseCase.rebindThread(any(), any(), any()) } returns Unit
+            viewModel = createViewModel()
+            val gateway = ModelChoice(openAiProfile, openAiModel)
+
+            viewModel.onEvent(AgentUiEvent.OnModelSelected(gateway))
+
+            assertEquals(
+                PendingModelSwitch(gateway, "api.openai.com"),
+                (viewModel.uiState.value as AgentUiState.Loaded).pendingModelSwitch,
+            )
+            coVerify(exactly = 0) { manageThreadsUseCase.rebindThread(any(), any(), any()) }
+
+            viewModel.onEvent(AgentUiEvent.OnConfirmModelSwitch)
+
+            coVerify(exactly = 1) { manageThreadsUseCase.rebindThread("thread-1", openAiProfile, openAiModel) }
+            assertNull((viewModel.uiState.value as AgentUiState.Loaded).pendingModelSwitch)
+        }
+
+    @Test
+    fun `declining a model switch changes nothing`() =
+        runTest {
+            threadsFlow.value = listOf(ThreadEntity("thread-1", 1L, testModelFlash, null, geminiProfile))
+            messagesFlow.value = listOf(userMessage())
+            coEvery { manageThreadsUseCase.rebindThread(any(), any(), any()) } returns Unit
+            viewModel = createViewModel()
+
+            viewModel.onEvent(AgentUiEvent.OnModelSelected(ModelChoice(openAiProfile, openAiModel)))
+            viewModel.onEvent(AgentUiEvent.OnDismissModelSwitch)
+
+            assertNull((viewModel.uiState.value as AgentUiState.Loaded).pendingModelSwitch)
+            coVerify(exactly = 0) { manageThreadsUseCase.rebindThread(any(), any(), any()) }
+        }
+
+    @Test
+    fun `an empty conversation or the same destination switches without asking`() =
+        runTest {
+            threadsFlow.value = listOf(ThreadEntity("thread-1", 1L, testModelFlash, null, geminiProfile))
+            coEvery { manageThreadsUseCase.rebindThread(any(), any(), any()) } returns Unit
+            viewModel = createViewModel()
+
+            viewModel.onEvent(AgentUiEvent.OnModelSelected(ModelChoice(openAiProfile, openAiModel)))
+            coVerify(exactly = 1) { manageThreadsUseCase.rebindThread("thread-1", openAiProfile, openAiModel) }
+
+            messagesFlow.value = listOf(userMessage())
+            viewModel.onEvent(AgentUiEvent.OnModelSelected(ModelChoice(geminiProfile, testModelPro)))
+            coVerify(exactly = 1) { manageThreadsUseCase.rebindThread("thread-1", geminiProfile, testModelPro) }
+        }
+
+    @Test
+    fun `voice on another provider asks first and creates no thread until confirmed`() =
+        runTest {
+            selectedProviderFlow.value = LlmProviderName.OPENAI_COMPATIBLE
+            every { llmProviderFactory.getLiveProvider(LlmProviderName.OPENAI_COMPATIBLE) } returns null
+            every { llmProviderFactory.getLiveProvider(LlmProviderName.GEMINI) } returns liveLlmProvider
+            threadsFlow.value = listOf(ThreadEntity("thread-1", 1L, testModelFlash, null))
+            coEvery { manageThreadsUseCase.createThread(geminiProfile, testModelLive) } coAnswers {
+                threadsFlow.value = listOf(ThreadEntity("thread-live", 3000L, testModelLive, null)) + threadsFlow.value
+                "thread-live"
+            }
+            viewModel = createViewModel()
+
+            viewModel.onEvent(AgentUiEvent.OnStartLiveSession("com.example.chat"))
+
+            assertEquals(
+                LiveSetupPrompt.ConfirmVoiceDestination("Google Gemini", "com.example.chat"),
+                (viewModel.uiState.value as AgentUiState.Loaded).liveSetupPrompt,
+            )
+            coVerify(exactly = 0) { manageThreadsUseCase.createThread(any(), any()) }
+
+            viewModel.onEvent(AgentUiEvent.OnDismissLiveSetupPrompt)
+            assertNull((viewModel.uiState.value as AgentUiState.Loaded).liveSetupPrompt)
+            coVerify(exactly = 0) { manageThreadsUseCase.createThread(any(), any()) }
+
+            viewModel.onEvent(AgentUiEvent.OnStartLiveSession("com.example.chat"))
+            viewModel.onEvent(AgentUiEvent.OnConfirmVoiceDestination("com.example.chat"))
+
+            coVerify(exactly = 1) { manageThreadsUseCase.createThread(geminiProfile, testModelLive) }
+            assertEquals(
+                LiveSetupPrompt.LaunchAssistSession("thread-live", "com.example.chat"),
+                (viewModel.uiState.value as AgentUiState.Loaded).liveSetupPrompt,
+            )
+        }
+
     @Test
     fun `init creates thread when none exists`() =
         runTest {
@@ -625,10 +716,16 @@ class AgentDemoViewModelTest {
     }
 
     @Test
-    fun `availableModels include the models of every configured provider`() =
+    fun `availableModels list the active profile's models and only the configured model of the others`() =
         runTest {
-            openAiProviderListing(openAiModel)
-            configurationsFlow.value = listOf(geminiConfiguration("key"), openAiConfiguration("sk"))
+            val openAi = openAiProviderListing(openAiModel)
+            val configured =
+                ProviderConfiguration.OpenAiCompatible(
+                    openAiProfile.copy(modelId = openAiModel.modelName),
+                    "https://api.openai.com/v1",
+                    Secret("sk"),
+                )
+            configurationsFlow.value = listOf(geminiConfiguration("key"), configured)
             threadsFlow.value = listOf(ThreadEntity("thread-1", 1L, testModelFlash, null))
 
             viewModel = createViewModel()
@@ -637,6 +734,7 @@ class AgentDemoViewModelTest {
                 listOf(testModelFlash, testModelPro, openAiModel),
                 (viewModel.uiState.value as AgentUiState.Loaded).availableModels.map { it.model },
             )
+            coVerify(exactly = 0) { openAi.listModels() }
         }
 
     @Test
@@ -655,8 +753,9 @@ class AgentDemoViewModelTest {
         }
 
     @Test
-    fun `when only the OpenAI provider is configured its model becomes the default for new threads`() =
+    fun `when the active profile is the OpenAI one its model becomes the default for new threads`() =
         runTest {
+            selectedProviderFlow.value = LlmProviderName.OPENAI_COMPATIBLE
             openAiProviderListing(openAiModel)
             configurationsFlow.value = listOf(openAiConfiguration("sk"))
             threadsFlow.value = emptyList()
@@ -665,6 +764,42 @@ class AgentDemoViewModelTest {
             viewModel = createViewModel()
 
             coVerify { manageThreadsUseCase.createThread(openAiProfile, openAiModel) }
+        }
+
+    @Test
+    fun `a new thread never defaults to another profile when the active one is not usable`() =
+        runTest {
+            val openAi = openAiProviderListing(openAiModel)
+            val gateway =
+                ProviderConfiguration.OpenAiCompatible(
+                    openAiProfile.copy(modelId = openAiModel.modelName),
+                    "https://api.openai.com/v1",
+                    Secret("sk"),
+                )
+            // Gemini is active but has no usable configuration, so only the other profile is ready.
+            configurationsFlow.value = listOf(gateway)
+            threadsFlow.value = emptyList()
+
+            viewModel = createViewModel()
+
+            assertNull((viewModel.uiState.value as AgentUiState.Loaded).defaultModel)
+            coVerify(exactly = 0) { manageThreadsUseCase.createThread(any(), any()) }
+            coVerify(exactly = 0) { openAi.listModels() }
+        }
+
+    @Test
+    fun `a gateway that lists no models never hands new threads to Gemini`() =
+        runTest {
+            selectedProviderFlow.value = LlmProviderName.OPENAI_COMPATIBLE
+            val gateway = openAiProviderListing()
+            configurationsFlow.value = listOf(geminiConfiguration("key"), openAiConfiguration("sk"))
+            threadsFlow.value = emptyList()
+
+            viewModel = createViewModel()
+
+            assertNull((viewModel.uiState.value as AgentUiState.Loaded).defaultModel)
+            coVerify(exactly = 0) { manageThreadsUseCase.createThread(any(), any()) }
+            coVerify(exactly = 1) { gateway.listModels() }
         }
 
     @Test
@@ -684,17 +819,15 @@ class AgentDemoViewModelTest {
     @Test
     fun `the same model offered by two profiles stays two separate choices`() =
         runTest {
-            configurationsFlow.value = listOf(geminiConfiguration("key"), ProviderConfiguration.Gemini(workProfile, Secret("work-key")))
+            val work = workProfile.copy(modelId = testModelFlash.modelName)
+            configurationsFlow.value = listOf(geminiConfiguration("key"), ProviderConfiguration.Gemini(work, Secret("work-key")))
             threadsFlow.value = listOf(ThreadEntity("thread-1", 1L, testModelFlash, null, geminiProfile))
 
             viewModel = createViewModel()
 
             val choices = (viewModel.uiState.value as AgentUiState.Loaded).availableModels
-            assertEquals(
-                listOf(geminiProfile, geminiProfile, workProfile, workProfile),
-                choices.map { it.profile },
-            )
-            assertEquals(listOf(testModelFlash, testModelPro, testModelFlash, testModelPro), choices.map { it.model })
+            assertEquals(listOf(geminiProfile, geminiProfile, work), choices.map { it.profile })
+            assertEquals(listOf(testModelFlash, testModelPro, testModelFlash), choices.map { it.model })
         }
 
     @Test

@@ -18,7 +18,6 @@ package com.example.appfunctions.agent.llm.gemini
 import android.util.Log
 import androidx.appfunctions.metadata.AppFunctionComponentsMetadata
 import androidx.appfunctions.metadata.AppFunctionMetadata
-import androidx.appfunctions.metadata.AppFunctionParameterMetadata
 import androidx.appfunctions.metadata.AppFunctionResponseMetadata
 import androidx.appfunctions.metadata.AppFunctionStringTypeMetadata
 import com.example.appfunctions.agent.data.LlmModel
@@ -47,7 +46,6 @@ import io.mockk.every
 import io.mockk.mockkStatic
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -212,12 +210,6 @@ class GeminiProviderImplTest {
         return messages
     }
 
-    /** Returns the request body logged among the debug log [messages]. */
-    private fun loggedRequestBody(messages: List<String>): JsonElement {
-        val prefix = "Gemini Request Body: "
-        return Json.parseToJsonElement(messages.single { it.startsWith(prefix) }.removePrefix(prefix))
-    }
-
     private fun textContent(text: String): JsonObject =
         buildJsonObject {
             put("type", "text")
@@ -283,6 +275,26 @@ class GeminiProviderImplTest {
             assertTrue(response is GeminiInteractionResult.Error)
             val error = response as GeminiInteractionResult.Error
             assertTrue(error.errorMessage.contains("Gemini API error"))
+        }
+
+    @Test
+    fun generateResponse_apiError_capsAndRedactsTheServerBody() =
+        runBlocking {
+            val echoed = "Invalid request ?key=AIzaSyEchoedKey123 Authorization: Bearer tok-abcdefghij " + "x".repeat(2000)
+            val provider = GeminiProviderImpl(createMockHttpClient(HttpStatusCode.BadRequest, echoed), toolRenderer)
+
+            val response =
+                provider.generateResponse(
+                    previousInteractionId = null,
+                    input = GeminiInput.UserMessage("Hi"),
+                    toolSet = ToolSet.NONE,
+                    apiKey = "test_key",
+                    modelName = "test_model",
+                ) as GeminiInteractionResult.Error
+
+            assertFalse(response.errorMessage.contains("AIzaSyEchoedKey123"))
+            assertFalse(response.errorMessage.contains("tok-abcdefghij"))
+            assertTrue(response.errorMessage.length < 700)
         }
 
     @Test
@@ -949,7 +961,7 @@ class GeminiProviderImplTest {
         }
 
     @Test
-    fun generateResponse_toolOutputWithImages_logsRequestBodyWithImageDataLengthInsteadOfData() =
+    fun generateResponse_neverLogsTheRequestBodyOrItsImages() =
         runBlocking {
             val loggedMessages = captureDebugLogs()
             val image = ByteArray(3000) { it.toByte() }
@@ -962,7 +974,7 @@ class GeminiProviderImplTest {
                             ToolOutput(
                                 functionId = "getPhoto",
                                 callId = "call_1",
-                                result = "Found a photo",
+                                result = "private-tool-result-marker",
                                 images = listOf(ToolOutputImage(mimeType = "image/png", data = image)),
                             ),
                         ),
@@ -970,44 +982,13 @@ class GeminiProviderImplTest {
                 )
 
             assertTrue(requestBody.contains(imageData))
-            assertEquals(
-                Json.parseToJsonElement(requestBody.replace(imageData, "<${imageData.length} base64 characters>")),
-                loggedRequestBody(loggedMessages),
-            )
-        }
-
-    @Test
-    fun generateResponse_requestWithoutImages_logsRequestBodyAsSent() =
-        runBlocking {
-            val loggedMessages = captureDebugLogs()
-            val tool =
-                AppFunctionMetadata(
-                    id = "createNote",
-                    packageName = "com.example.notes",
-                    isEnabled = true,
-                    schema = null,
-                    parameters =
-                        listOf(
-                            AppFunctionParameterMetadata(
-                                name = "title",
-                                isRequired = true,
-                                dataType = AppFunctionStringTypeMetadata(isNullable = false),
-                                description = "The title of the note",
-                            ),
-                        ),
-                    response =
-                        AppFunctionResponseMetadata(
-                            valueType = AppFunctionStringTypeMetadata(isNullable = false),
-                            description = "",
-                        ),
-                    components = AppFunctionComponentsMetadata(emptyMap()),
-                    description = "Creates a note",
-                    deprecation = null,
-                )
-
-            val requestBody = sendInput(GeminiInput.UserMessage("Create a note"), tools = listOf(tool))
-
-            assertEquals(Json.parseToJsonElement(requestBody), loggedRequestBody(loggedMessages))
+            assertTrue(requestBody.contains("private-tool-result-marker"))
+            assertTrue(loggedMessages.isNotEmpty())
+            for (message in loggedMessages) {
+                assertFalse(message, message.contains("private-tool-result-marker"))
+                assertFalse(message, message.contains(imageData.take(64)))
+                assertFalse(message, message.startsWith("Gemini Request Body"))
+            }
         }
 
     @Test

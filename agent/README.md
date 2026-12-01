@@ -98,3 +98,9 @@ This script creates a zip file containing the APK, instructions, and a launch sc
 ```bash
 ./bundle.sh --flavor retail --api-key YOUR_API_KEY
 ```
+
+## Security
+
+How credentials, logs, backups, provider consent and the data sent to the model are handled, including the
+limits of those protections, is described in [SECURITY.md](SECURITY.md). Using an enterprise AI Gateway does
+not by itself guarantee confidentiality; your organization's policies still apply.

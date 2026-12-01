@@ -25,6 +25,7 @@ import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveVoice
 data class SettingsUiState(
     val serviceTier: ServiceTier = ServiceTier.STANDARD,
     val progressiveToolDisclosure: Boolean = true,
+    val geminiImagePromptsAllowed: Boolean = false,
     val geminiLiveVoice: GeminiLiveVoice = GeminiLiveVoice.DEFAULT,
     val providers: List<ProviderProfileItem> = emptyList(),
     /** Profiles whose connection is being checked right now. */

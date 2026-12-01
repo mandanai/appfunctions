@@ -30,6 +30,8 @@ import com.example.appfunctions.agent.data.AgentInternalTools.Companion.EXPAND_T
 import com.example.appfunctions.agent.data.AgentInternalTools.Companion.INTERNAL_TOOL_PACKAGE
 import com.example.appfunctions.agent.domain.appfunction.ExecuteAppFunctionResult
 import com.example.appfunctions.agent.domain.appfunction.toSummary
+import com.example.appfunctions.agent.domain.policy.DataPolicySource
+import com.example.appfunctions.agent.domain.policy.MetadataLevel
 import com.example.appfunctions.agent.domain.tools.AppFunctionSchemaMapper
 import com.example.appfunctions.agent.domain.tools.ToolMapping
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -68,6 +70,7 @@ class ToolDiscoveryTools
     constructor(
         @ApplicationContext private val context: Context,
         private val mapper: AppFunctionSchemaMapper,
+        private val dataPolicySource: DataPolicySource = DataPolicySource.OPEN,
     ) {
         /**
          * Builds the tool discovery tools for [apps]. Returns no tools when there are no apps.
@@ -158,6 +161,7 @@ class ToolDiscoveryTools
             functions: List<AppFunctionMetadata>,
         ): ExecuteAppFunctionResult {
             val (label, instructions) = resolveAppInfo(packageMetadata)
+            val limits = dataPolicySource.current()
             val json =
                 buildJsonObject {
                     put(PARAM_PACKAGE_NAME, packageMetadata.packageName)
@@ -170,7 +174,9 @@ class ToolDiscoveryTools
                                 add(
                                     buildJsonObject {
                                         put("function_id", function.id)
-                                        put("description", function.description.toSummary())
+                                        val withheld =
+                                            limits.ruleFor(packageMetadata.packageName, function.id).metadata == MetadataLevel.MINIMAL
+                                        put("description", if (withheld) "" else function.description.toSummary())
                                         (mapper.map(function) as? ToolMapping.Rejected)?.let {
                                             put("available", false)
                                             put("unavailable_reason", it.rejection.summary)
@@ -272,11 +278,12 @@ class ToolDiscoveryTools
                     } catch (e: Exception) {
                         packageName
                     }
+                val withheld = dataPolicySource.current().ruleFor(packageName, "").metadata == MetadataLevel.MINIMAL
                 val instructions =
                     packageMetadata
                         .resolveAppFunctionAppMetadata(context)
                         ?.instructions
-                        ?.takeIf { it.isNotBlank() }
+                        ?.takeIf { it.isNotBlank() && !withheld }
                 label to instructions
             }
 

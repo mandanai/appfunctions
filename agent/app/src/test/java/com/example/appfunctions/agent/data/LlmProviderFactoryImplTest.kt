@@ -24,6 +24,7 @@ import com.example.appfunctions.agent.llm.configuration.Secret
 import com.example.appfunctions.agent.llm.gemini.GeminiChatProvider
 import com.example.appfunctions.agent.llm.openai.OpenAiCompatibleProvider
 import com.example.appfunctions.agent.llm.openai.OpenAiToolRenderer
+import com.example.appfunctions.agent.llm.security.RedactingLlmProvider
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respondOk
@@ -66,9 +67,9 @@ class LlmProviderFactoryImplTest {
             val geminiResult = factory.getProvider(gemini) as ProviderResult.Ready
             val openAiResult = factory.getProvider(openAi) as ProviderResult.Ready
 
-            assertTrue(geminiResult.provider is GeminiChatProvider)
+            assertTrue((geminiResult.provider as RedactingLlmProvider).delegate is GeminiChatProvider)
             assertEquals(geminiConfiguration, geminiResult.configuration)
-            assertTrue(openAiResult.provider is OpenAiCompatibleProvider)
+            assertTrue((openAiResult.provider as RedactingLlmProvider).delegate is OpenAiCompatibleProvider)
         }
 
     @Test

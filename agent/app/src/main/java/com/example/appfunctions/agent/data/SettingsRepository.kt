@@ -16,6 +16,7 @@
 package com.example.appfunctions.agent.data
 
 import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
+import com.example.appfunctions.agent.domain.policy.AppFunctionDataPolicy
 import com.example.appfunctions.agent.domain.tools.ConfirmationRules
 import com.example.appfunctions.agent.domain.tools.ToolExposureMode
 import com.example.appfunctions.agent.domain.tools.ToolExposurePolicy
@@ -43,6 +44,25 @@ interface SettingsRepository {
 
     /** Sets whether progressive disclosure is enabled for tool selection. */
     suspend fun setProgressiveToolDisclosure(enabled: Boolean)
+
+    /**
+     * Whether image prompts may be sent to Google Gemini from a conversation that uses another
+     * provider. Off by default: the image tool is then offered only on Gemini conversations.
+     */
+    val geminiImagePromptsAllowed: Flow<Boolean>
+
+    suspend fun setGeminiImagePromptsAllowed(allowed: Boolean)
+
+    /** The limits on what AppFunctions data reaches the model that are in force: the shipped ones with the person's own added. */
+    val dataPolicy: Flow<AppFunctionDataPolicy>
+
+    /** Only the limits the person added; the shipped ones can be neither read nor changed through this. */
+    val userDataPolicy: Flow<AppFunctionDataPolicy>
+
+    /** The limits shipped with the agent, which [setUserDataPolicy] can add to but never relax. */
+    suspend fun bundledDataPolicy(): AppFunctionDataPolicy
+
+    suspend fun setUserDataPolicy(policy: AppFunctionDataPolicy)
 
     /** Flow of the prebuilt voice selected for Gemini Live sessions. */
     val geminiLiveVoice: Flow<GeminiLiveVoice>
@@ -117,4 +137,4 @@ interface SettingsRepository {
 
 /** The exposure policy as the settings stand now, with the apps disconnected from the agent left out. */
 suspend fun SettingsRepository.currentExposurePolicy(): ToolExposurePolicy =
-    ToolExposurePolicy(toolExposure.first(), disconnectedApps.first())
+    ToolExposurePolicy(toolExposure.first(), disconnectedApps.first(), dataPolicy.first())

@@ -164,6 +164,31 @@ class ProviderProfileValidatorTest {
     }
 
     @Test
+    fun extraBody_cannotCarryACredential() {
+        val body =
+            buildJsonObject {
+                put("top_k", 40)
+                put("api_key", "sk-123456")
+                put("Access_Token", "tok-123456")
+            }
+
+        assertEquals(
+            listOf(ProfileProblem.SensitiveBodyKey("Access_Token"), ProfileProblem.SensitiveBodyKey("api_key")),
+            problems(openAi.copy(extraBody = body)),
+        )
+    }
+
+    @Test
+    fun plainHeaders_withCredentialLikeNames_areRejected() {
+        for (name in listOf("X-Auth-Token", "x-access-token", "api_key", "Refresh_Token", "X-CSRF-Token")) {
+            assertEquals(
+                listOf(ProfileProblem.ReservedHeaderName(name)),
+                problems(openAi.copy(customHeaders = mapOf(name to "v"))),
+            )
+        }
+    }
+
+    @Test
     fun everyAuthStyleButNone_needsACredentialOnAnyHost() {
         listOf(AuthHeader.Bearer, AuthHeader.Named("api-key"), AuthHeader.Custom("x-token", "Token ")).forEach { auth ->
             assertEquals(listOf(ProfileProblem.MissingCredential), problems(openAi.copy(authHeader = auth), hasCredential = false))

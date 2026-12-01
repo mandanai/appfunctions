@@ -22,6 +22,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
+import com.example.appfunctions.agent.domain.policy.AppFunctionDataPolicy
 import com.example.appfunctions.agent.domain.tools.ConfirmationRules
 import com.example.appfunctions.agent.domain.tools.RiskCategory
 import com.example.appfunctions.agent.domain.tools.ToolExposureMode
@@ -44,6 +45,7 @@ class DataStoreSettingsRepository
     @Inject
     constructor(
         private val dataStore: DataStore<Preferences>,
+        private val bundledDataPolicy: BundledDataPolicySource = BundledDataPolicySource.NONE,
     ) : SettingsRepository {
         private object PreferencesKeys {
             val SERVICE_TIER = stringPreferencesKey("service_tier")
@@ -51,6 +53,7 @@ class DataStoreSettingsRepository
             val PINNED_APPS = stringSetPreferencesKey("pinned_apps")
             val DISCONNECTED_APPS = stringSetPreferencesKey("disconnected_apps")
             val PROGRESSIVE_TOOL_DISCLOSURE = booleanPreferencesKey("progressive_tool_disclosure")
+            val GEMINI_IMAGE_PROMPTS_ALLOWED = booleanPreferencesKey("gemini_image_prompts_allowed")
             val TOOL_EXPOSURE_MODE = stringPreferencesKey("tool_exposure_mode")
             val ALLOWED_PACKAGES = stringSetPreferencesKey("tool_exposure_allowed_packages")
             val HIDDEN_FUNCTIONS = stringSetPreferencesKey("tool_exposure_hidden_functions")
@@ -58,6 +61,36 @@ class DataStoreSettingsRepository
             val ALWAYS_ALLOWED_FUNCTIONS = stringSetPreferencesKey("tool_always_allowed_functions")
             val AGENT_LOOP_LIMITS = stringPreferencesKey("agent_loop_limits")
             val CONFIRMATION_RULES = stringPreferencesKey("confirmation_rules")
+            val USER_DATA_POLICY = stringPreferencesKey("user_data_policy")
+        }
+
+        override val userDataPolicy: Flow<AppFunctionDataPolicy> =
+            dataStore.data.map { preferences ->
+                preferences[PreferencesKeys.USER_DATA_POLICY]?.let {
+                    try {
+                        AppFunctionDataPolicy.parse(it)
+                    } catch (e: SerializationException) {
+                        UNREADABLE_USER_POLICY
+                    } catch (e: IllegalArgumentException) {
+                        UNREADABLE_USER_POLICY
+                    }
+                } ?: AppFunctionDataPolicy.OPEN
+            }
+
+        override val dataPolicy: Flow<AppFunctionDataPolicy> =
+            userDataPolicy.map { user -> bundledDataPolicy.policy().stricterWith(user) }
+
+        override suspend fun bundledDataPolicy(): AppFunctionDataPolicy = bundledDataPolicy.policy()
+
+        override suspend fun setUserDataPolicy(policy: AppFunctionDataPolicy) {
+            dataStore.edit { it[PreferencesKeys.USER_DATA_POLICY] = AppFunctionDataPolicy.encode(policy) }
+        }
+
+        override val geminiImagePromptsAllowed: Flow<Boolean> =
+            dataStore.data.map { preferences -> preferences[PreferencesKeys.GEMINI_IMAGE_PROMPTS_ALLOWED] ?: false }
+
+        override suspend fun setGeminiImagePromptsAllowed(allowed: Boolean) {
+            dataStore.edit { preferences -> preferences[PreferencesKeys.GEMINI_IMAGE_PROMPTS_ALLOWED] = allowed }
         }
 
         override val progressiveToolDisclosure: Flow<Boolean> =
@@ -292,3 +325,6 @@ private data class StoredToolPolicy(
             )
     }
 }
+
+/** A stored policy that can't be read limits everything, since the person asked for limits and they must not vanish. */
+private val UNREADABLE_USER_POLICY = AssetBundledDataPolicySource.FAIL_CLOSED

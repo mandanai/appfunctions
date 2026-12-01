@@ -161,6 +161,8 @@ fun LiveVoiceSessionOverlay(
                                     }
                                     LiveOverlayStatus.Error.AudioPermissionRequired ->
                                         stringResource(R.string.live_session_audio_permission_required)
+                                    is LiveOverlayStatus.Error.VoiceDestinationUnconfirmed ->
+                                        stringResource(R.string.live_voice_destination_unconfirmed, status.destination)
                                     is LiveOverlayStatus.Error.SessionFailed -> status.message
                                 }
                             val subtitleColor =

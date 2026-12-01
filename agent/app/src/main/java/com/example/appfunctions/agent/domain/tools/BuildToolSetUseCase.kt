@@ -18,6 +18,7 @@ package com.example.appfunctions.agent.domain.tools
 import android.util.Log
 import androidx.appfunctions.metadata.AppFunctionMetadata
 import com.example.appfunctions.agent.data.AgentInternalTools
+import com.example.appfunctions.agent.domain.policy.MetadataLevel
 import javax.inject.Inject
 
 /** Turns discovered functions into the [ToolSet] a request declares. */
@@ -36,7 +37,7 @@ class BuildToolSetUseCase
             options: ToolSetOptions = ToolSetOptions(),
         ): ToolSet {
             val (permitted, excluded) = partition(tools, options.exposure)
-            val (candidates, rejected) = map(permitted)
+            val (candidates, rejected) = map(permitted, options.exposure)
             val all = ToolRegistry.build(candidates, policy, rejected, excluded)
             val strict = assessStrict(all.declarations, options)
             val budget = options.budget
@@ -64,7 +65,7 @@ class BuildToolSetUseCase
             options: ToolSetOptions = ToolSetOptions(),
         ): ToolSet {
             val (permitted, excluded) = partition(tools.filter { it.toToolRef() !in toolSet.registry }, options.exposure)
-            val (candidates, rejected) = map(permitted)
+            val (candidates, rejected) = map(permitted, options.exposure)
             val withAll = toolSet.registry.append(candidates)
             val added = withAll.declarations.filter { it.ref !in toolSet.registry }
             val newStrict = assessStrict(added, options)
@@ -178,12 +179,26 @@ class BuildToolSetUseCase
             return permitted to excluded
         }
 
-        private fun map(tools: List<AppFunctionMetadata>): Pair<List<ToolCandidate>, List<RejectedTool>> {
+        private fun map(
+            tools: List<AppFunctionMetadata>,
+            exposure: ToolExposurePolicy,
+        ): Pair<List<ToolCandidate>, List<RejectedTool>> {
             val candidates = mutableListOf<ToolCandidate>()
             val rejected = mutableListOf<RejectedTool>()
             for (tool in tools) {
                 when (val mapping = mapper.map(tool, kindOf(tool))) {
-                    is ToolMapping.Mapped -> candidates += mapping.candidate
+                    is ToolMapping.Mapped ->
+                        candidates +=
+                            mapping.candidate.let {
+                                if (exposure.metadataLevel(
+                                        it.ref,
+                                    ) == MetadataLevel.MINIMAL
+                                ) {
+                                    it.withoutDescriptions()
+                                } else {
+                                    it
+                                }
+                            }
                     is ToolMapping.Rejected -> {
                         Log.w(TAG, "Not exposing ${tool.packageName}/${tool.id}: ${mapping.rejection.summary}")
                         rejected += mapping.rejection

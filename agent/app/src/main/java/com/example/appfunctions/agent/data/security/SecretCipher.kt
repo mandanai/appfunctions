@@ -41,6 +41,12 @@ interface SecretCipher {
     ): ByteArray
 }
 
+/** The Keystore key that sealed a blob no longer exists. */
+class SecretKeyMissingException(message: String) : GeneralSecurityException(message)
+
+/** A stored blob is truncated or malformed, so no key could open it. */
+class CorruptSecretException(message: String) : GeneralSecurityException(message)
+
 /** AES-256-GCM under a non-exportable Android Keystore key; a blob is the 12-byte IV followed by the ciphertext. */
 @Singleton
 class KeystoreSecretCipher
@@ -60,8 +66,8 @@ class KeystoreSecretCipher
             blob: ByteArray,
             associatedData: ByteArray,
         ): ByteArray {
-            if (blob.size <= IV_BYTES) throw GeneralSecurityException("Blob too short")
-            val key = existingKey() ?: throw GeneralSecurityException("Key is missing")
+            if (blob.size <= IV_BYTES) throw CorruptSecretException("Blob too short")
+            val key = existingKey() ?: throw SecretKeyMissingException("Key is missing")
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, blob, 0, IV_BYTES))
             cipher.updateAAD(associatedData)

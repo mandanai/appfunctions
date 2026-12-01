@@ -20,6 +20,7 @@ import androidx.appfunctions.metadata.AppFunctionPackageMetadata
 import com.example.appfunctions.agent.data.AgentInternalTools
 import com.example.appfunctions.agent.data.AppFunctionCatalogRepository
 import com.example.appfunctions.agent.data.SettingsRepository
+import com.example.appfunctions.agent.domain.policy.AppFunctionDataPolicy
 import com.example.appfunctions.agent.domain.tools.ToolExposurePolicy
 import com.example.appfunctions.agent.domain.tools.ToolExposureSettings
 import com.example.appfunctions.agent.domain.tools.toToolRef
@@ -41,6 +42,8 @@ import javax.inject.Inject
  *   built for the matching apps, so the model can load app functions on demand.
  * @property exposedOnly If true, only the functions the model may be offered are returned: those
  *   the tool exposure settings allow, of apps that are connected to the agent.
+ * @property allowImageGeneration If false, the image tool is left out even where a Gemini key exists, because its
+ *   prompt would go to Gemini rather than the provider the conversation uses.
  */
 data class GetAppFunctionsParams(
     val targetPackageNames: Set<String>? = null,
@@ -49,6 +52,7 @@ data class GetAppFunctionsParams(
     val includeInternalTools: Boolean = true,
     val progressiveToolDisclosure: Boolean = false,
     val exposedOnly: Boolean = false,
+    val allowImageGeneration: Boolean = true,
 )
 
 /**
@@ -75,8 +79,9 @@ class GetAppFunctionsUseCase
             val disconnectedApps =
                 if (params.isConnected == null && !params.exposedOnly) flowOf(emptySet()) else settingsRepository.disconnectedApps
             val exposure = if (params.exposedOnly) settingsRepository.toolExposure else flowOf(ToolExposureSettings())
-            return combine(catalog.snapshots, disconnectedApps, exposure) { snapshot, disconnected, exposureSettings ->
-                val policy = if (params.exposedOnly) ToolExposurePolicy(exposureSettings, disconnected) else ToolExposurePolicy.OPEN
+            val dataPolicy = if (params.exposedOnly) settingsRepository.dataPolicy else flowOf(AppFunctionDataPolicy.OPEN)
+            return combine(catalog.snapshots, disconnectedApps, exposure, dataPolicy) { snapshot, disconnected, exposureSettings, limits ->
+                val policy = if (params.exposedOnly) ToolExposurePolicy(exposureSettings, disconnected, limits) else ToolExposurePolicy.OPEN
                 snapshot.functions.filter { function ->
                     (params.targetPackageNames == null || function.packageName in params.targetPackageNames) &&
                         (params.isConnected == null || (function.packageName !in disconnected) == params.isConnected) &&
@@ -85,7 +90,7 @@ class GetAppFunctionsUseCase
                 }
             }.map { externalFunctions ->
                 val internalFunctions =
-                    getInternalFunctions(params, agentInternalTools.isImageGenerationAvailable())
+                    getInternalFunctions(params, params.allowImageGeneration && agentInternalTools.isImageGenerationAvailable())
                 val external =
                     externalFunctions
                         .sortedByDescending { it.id.startsWith(it.packageName) }

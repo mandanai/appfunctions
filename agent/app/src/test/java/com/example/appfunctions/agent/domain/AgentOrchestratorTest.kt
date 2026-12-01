@@ -74,6 +74,10 @@ import com.example.appfunctions.agent.domain.execution.ToolCallExecutor
 import com.example.appfunctions.agent.domain.execution.ToolFailureReason
 import com.example.appfunctions.agent.domain.execution.TurnClock
 import com.example.appfunctions.agent.domain.pendingintent.SavePendingIntentUseCase
+import com.example.appfunctions.agent.domain.policy.AppFunctionDataPolicy
+import com.example.appfunctions.agent.domain.policy.DataPolicyFilter
+import com.example.appfunctions.agent.domain.policy.DataRule
+import com.example.appfunctions.agent.domain.policy.ResultLevel
 import com.example.appfunctions.agent.domain.tools.ClassificationSource
 import com.example.appfunctions.agent.domain.tools.ConfirmationRules
 import com.example.appfunctions.agent.domain.tools.ObserveToolPolicyResolverUseCase
@@ -132,6 +136,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -149,6 +154,7 @@ class AgentOrchestratorTest {
     private val conversationRepository = FakeConversationRepository()
     private val manageThreadsUseCase: ManageThreadsUseCase = mockk(relaxed = true)
     private val settingsRepository: SettingsRepository = mockk()
+    private var dataPolicy = AppFunctionDataPolicy.OPEN
     private val llmProviderFactory: LlmProviderFactory = mockk()
     private val providerResolver: ProviderResolver = mockk()
     private val geminiProfile = ProviderProfile.defaultGemini()
@@ -206,6 +212,7 @@ class AgentOrchestratorTest {
                     loadResultImagesUseCase = LoadResultImagesUseCase(resultImageReader),
                     buildToolSetUseCase = buildToolSetUseCase(),
                     toolExecutionJournal = journal,
+                    dataPolicySource = { dataPolicy },
                 ),
             savePendingIntentUseCase = savePendingIntentUseCase,
             loopLimitsProvider = limitsProvider,
@@ -1677,6 +1684,57 @@ class AgentOrchestratorTest {
         }
 
     @Test
+    fun `the image tool is not offered on another provider's conversation unless the person allowed it`() =
+        runTest {
+            val threadId = "thread_1"
+            val thread = createThread(threadId, llmModel = LlmModel(LlmProviderName.OPENAI_COMPATIBLE, "gpt-4o"))
+            val fake = FakeLlmProvider()
+            setupDefaultMocks(threadId, createUserMessage(threadId, "draw a cat"), thread, llmProvider = fake, stubCapabilities = false)
+            coEvery { llmProviderFactory.getProvider(openAiProfile) } returns readyOpenAi(fake)
+            fake.enqueueResponse(textTurn("i1", "ok"))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            verify { getAppFunctionsUseCase(match { !it.allowImageGeneration }) }
+            verify(exactly = 0) { getAppFunctionsUseCase(match { it.allowImageGeneration }) }
+        }
+
+    @Test
+    fun `the image tool is offered on another provider's conversation once the person allows it`() =
+        runTest {
+            val threadId = "thread_1"
+            val thread = createThread(threadId, llmModel = LlmModel(LlmProviderName.OPENAI_COMPATIBLE, "gpt-4o"))
+            val fake = FakeLlmProvider()
+            setupDefaultMocks(threadId, createUserMessage(threadId, "draw a cat"), thread, llmProvider = fake, stubCapabilities = false)
+            every { settingsRepository.geminiImagePromptsAllowed } returns flowOf(true)
+            coEvery { llmProviderFactory.getProvider(openAiProfile) } returns readyOpenAi(fake)
+            fake.enqueueResponse(textTurn("i1", "ok"))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            verify { getAppFunctionsUseCase(match { it.allowImageGeneration }) }
+        }
+
+    @Test
+    fun `the image tool stays available on a Gemini conversation whatever the setting says`() =
+        runTest {
+            val threadId = "thread_1"
+            val fake = FakeLlmProvider()
+            setupDefaultMocks(
+                threadId,
+                createUserMessage(threadId, "draw a cat"),
+                createThread(threadId),
+                llmProvider = fake,
+                stubCapabilities = false,
+            )
+            fake.enqueueResponse(textTurn("i1", "ok"))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            verify { getAppFunctionsUseCase(match { it.allowImageGeneration }) }
+        }
+
+    @Test
     fun `a message processed again is not added to the transcript twice`() =
         runTest {
             val threadId = "thread_1"
@@ -2005,6 +2063,53 @@ class AgentOrchestratorTest {
             assertEquals("true", json["truncated"]!!.jsonPrimitive.content)
             assertEquals(long.length.toString(), json["original_chars"]!!.jsonPrimitive.content)
             assertEquals(long.take(20), json["content_prefix"]!!.jsonPrimitive.content)
+        }
+
+    @Test
+    fun `a result the policy limits to its status is stored and sent as nothing more`() =
+        runTest {
+            dataPolicy = AppFunctionDataPolicy(default = DataRule(results = ResultLevel.STATUS_ONLY))
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1"))))
+            fake.enqueueResponse(textTurn("i2", "done"))
+            stubToolExecution(ExecuteAppFunctionResult.Data(AppFunctionData.EMPTY, """{"title":"private plan"}"""))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(DataPolicyFilter.WITHHELD_RESULT, allToolResults(threadId).single().single().result)
+        }
+
+    @Test
+    fun `a redacting policy removes the named fields before the result is stored or sent`() =
+        runTest {
+            dataPolicy = AppFunctionDataPolicy(default = DataRule(results = ResultLevel.REDACTED, redactFields = setOf("phone")))
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1"))))
+            fake.enqueueResponse(textTurn("i2", "done"))
+            stubToolExecution(ExecuteAppFunctionResult.Data(AppFunctionData.EMPTY, """{"name":"Ann","phone":"555-0100"}"""))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals("""{"name":"Ann"}""", allToolResults(threadId).single().single().result)
+        }
+
+    @Test
+    fun `a status only policy also withholds what a failing app says`() =
+        runTest {
+            dataPolicy = AppFunctionDataPolicy(default = DataRule(results = ResultLevel.STATUS_ONLY))
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1"))))
+            fake.enqueueResponse(textTurn("i2", "done"))
+            stubToolExecution(ExecuteAppFunctionResult.Error(IllegalStateException("the note 'private plan' is locked")))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            val result = allToolResults(threadId).single().single().result
+            assertFalse(result.contains("private plan"))
+            assertEquals(DataPolicyFilter.WITHHELD_ERROR, result)
         }
 
     @Test
@@ -2863,6 +2968,8 @@ class AgentOrchestratorTest {
         every { settingsRepository.pinnedApps } returns flowOf(emptySet())
         coEvery { settingsRepository.progressiveToolDisclosure } returns
             flowOf(progressiveToolDisclosure)
+        every { settingsRepository.geminiImagePromptsAllowed } returns flowOf(false)
+        every { settingsRepository.dataPolicy } returns flowOf(AppFunctionDataPolicy.OPEN)
         coEvery { llmProviderFactory.getProvider(any<ProviderProfile>()) } returns
             if (apiKey != null) {
                 ProviderResult.Ready(llmProvider, ProviderConfiguration.Gemini(geminiProfile, Secret(apiKey)))
