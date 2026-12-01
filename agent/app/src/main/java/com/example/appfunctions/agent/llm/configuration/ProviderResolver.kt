@@ -101,6 +101,7 @@ private fun ProfileProblem.describe(): String =
         ProfileProblem.TopPOutOfRange -> "top P must be above 0 and at most 1"
         ProfileProblem.NonPositiveMaxOutputTokens -> "the output token limit must be positive"
         ProfileProblem.NonPositiveContextWindow -> "the context window must be positive"
+        ProfileProblem.NonPositiveContextBudget -> "the context budget must be positive"
         ProfileProblem.ToolCountLimitOutOfRange -> "the most tools per request is out of range"
         ProfileProblem.ToolMetadataLimitOutOfRange -> "the most characters of tool declarations per request is out of range"
         ProfileProblem.NonPositiveTimeout -> "timeouts must be positive"

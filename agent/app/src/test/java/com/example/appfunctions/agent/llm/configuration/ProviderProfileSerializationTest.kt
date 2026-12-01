@@ -50,6 +50,7 @@ class ProviderProfileSerializationTest {
                 maxOutputTokens = 512,
                 tokenLimitParameter = TokenLimitParameter.MAX_COMPLETION_TOKENS,
                 contextWindowHint = 128_000,
+                contextBudgetTokens = 64_000,
                 timeouts = ProviderTimeouts(1, 2, 3),
                 streaming = true,
                 toolCalling = ToolCallingSettings(ToolCallingMode.DISABLED, parallelToolCalls = false),

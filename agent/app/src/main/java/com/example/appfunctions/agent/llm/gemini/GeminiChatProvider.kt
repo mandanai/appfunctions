@@ -42,6 +42,7 @@ import com.example.appfunctions.agent.llm.core.ProviderOrigin
 import com.example.appfunctions.agent.llm.core.SUPPORTED
 import com.example.appfunctions.agent.llm.core.Support
 import com.example.appfunctions.agent.llm.core.isSupported
+import com.example.appfunctions.agent.llm.mapping.ContextBudget
 import com.example.appfunctions.agent.llm.mapping.restrictTo
 import com.example.appfunctions.agent.llm.mapping.toJsonElement
 import kotlinx.serialization.json.JsonObject
@@ -108,15 +109,22 @@ class GeminiChatProvider(
         val restricted = request.options.restrictTo(capabilitiesFor(request.model))
         restricted.dropped.forEach { Log.w(TAG, "Not sending ${it.parameter}: ${it.reason}") }
 
+        val toolsAllowed = capabilitiesFor(request.model).toolCalling.isSupported
+        val fixedChars =
+            ContextBudget.weightedLength(request.systemInstruction) +
+                if (toolsAllowed) request.toolSet.registry.declarations.sumOf { toolDeclarationSize(it, strict = false) } else 0
         val input =
-            buildInput(request.conversation)
-                ?: return LlmResponse.Failure(LlmError.InvalidRequest("The conversation has no new input to send"))
+            try {
+                buildInput(request.conversation, fixedChars, request.maxContextChars)
+            } catch (e: ContextTooLargeException) {
+                return LlmResponse.Failure(e.error)
+            } ?: return LlmResponse.Failure(LlmError.InvalidRequest("The conversation has no new input to send"))
 
         val response =
             engine.generateResponse(
                 previousInteractionId = input.previousInteractionId,
                 input = input.input,
-                toolSet = if (capabilitiesFor(request.model).toolCalling.isSupported) request.toolSet else ToolSet.NONE,
+                toolSet = if (toolsAllowed) request.toolSet else ToolSet.NONE,
                 apiKey = apiKey,
                 modelName = request.model,
                 serviceTier = restricted.options.serviceTier ?: ServiceTier.STANDARD,
@@ -150,7 +158,11 @@ class GeminiChatProvider(
      * from another provider, or another Gemini profile whose key may belong to a different account,
      * isn't in the server's state for this key, so then the whole history is sent as text.
      */
-    private fun buildInput(conversation: List<ConversationItem>): AnchoredInput? {
+    private fun buildInput(
+        conversation: List<ConversationItem>,
+        fixedChars: Int,
+        maxContextChars: Int?,
+    ): AnchoredInput? {
         val last = conversation.lastOrNull() ?: return null
         val earlier = conversation.dropLast(1)
         val anchorTurn = earlier.lastOrNull { it is ConversationItem.AssistantTurn } as? ConversationItem.AssistantTurn
@@ -175,19 +187,35 @@ class GeminiChatProvider(
                     ),
                 )
             last is ConversationItem.AssistantTurn -> null
-            else -> AnchoredInput(null, GeminiInput.UserMessage(renderAsText(earlier, last)))
+            else -> {
+                val fit = maxContextChars?.let { ContextBudget.fit(earlier + last, fixedChars, it) }
+                if (fit is ContextBudget.Fit.TooLarge) throw ContextTooLargeException(tooLarge(fit))
+                val kept = (fit as? ContextBudget.Fit.Fits)?.conversation ?: (earlier + last)
+                val trimmed = (fit as? ContextBudget.Fit.Fits)?.omitted == true
+                AnchoredInput(null, GeminiInput.UserMessage(renderAsText(kept.dropLast(1), kept.last(), trimmed)))
+            }
         }
     }
+
+    private class ContextTooLargeException(val error: LlmError) : Exception()
+
+    private fun tooLarge(fit: ContextBudget.Fit.TooLarge) =
+        LlmError.InvalidRequest(
+            "The request is about ${fit.neededChars} characters, over the limit of ${fit.maxChars}, " +
+                "even without the earlier conversation. Start a new thread, or raise the context limit.",
+        )
 
     private fun renderAsText(
         earlier: List<ConversationItem>,
         last: ConversationItem,
+        trimmed: Boolean,
     ): String {
         val history = earlier.mapNotNull { it.toTranscriptLine() }
         val newest = last.toTranscriptLine().orEmpty()
         if (history.isEmpty()) return (last as? ConversationItem.UserMessage)?.text ?: newest
         val lastText = (last as? ConversationItem.UserMessage)?.text ?: newest
-        return "Conversation so far:\n${history.joinToString("\n")}\n\nNew message:\n$lastText"
+        val note = if (trimmed) "(Earlier parts of this conversation were left out to fit the context limit.)\n" else ""
+        return "Conversation so far:\n$note${history.joinToString("\n")}\n\nNew message:\n$lastText"
     }
 
     private fun ConversationItem.toTranscriptLine(): String? =

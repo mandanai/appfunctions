@@ -44,6 +44,8 @@ import com.example.appfunctions.agent.domain.execution.AgentLoopLimitsProvider
 import com.example.appfunctions.agent.domain.execution.ConfirmationGate
 import com.example.appfunctions.agent.domain.execution.ToolCallExecutor
 import com.example.appfunctions.agent.domain.execution.ToolExecutionContext
+import com.example.appfunctions.agent.domain.execution.ToolFailureReason
+import com.example.appfunctions.agent.domain.execution.ToolResultEnvelope
 import com.example.appfunctions.agent.domain.execution.TurnClock
 import com.example.appfunctions.agent.domain.execution.TurnLedger
 import com.example.appfunctions.agent.domain.execution.UncertainCalls
@@ -61,6 +63,7 @@ import com.example.appfunctions.agent.llm.configuration.ProviderResolver
 import com.example.appfunctions.agent.llm.configuration.toReasoningEffort
 import com.example.appfunctions.agent.llm.core.AssistantPart
 import com.example.appfunctions.agent.llm.core.ConversationItem
+import com.example.appfunctions.agent.llm.core.FinishReason
 import com.example.appfunctions.agent.llm.core.GenerationOptions
 import com.example.appfunctions.agent.llm.core.GenerationParameter
 import com.example.appfunctions.agent.llm.core.LlmProvider
@@ -413,7 +416,8 @@ class AgentOrchestrator
                         conversation = conversation.toList(),
                         toolSet = activeTools.toolSet,
                         options = options,
-                        maxContextChars = limits.contextCharsFor(profile.contextWindowHint),
+                        maxContextChars =
+                            limits.contextCharsFor(profile.contextWindowHint, profile.contextBudgetTokens, profile.maxOutputTokens),
                     )
                 val response = if (streamResponses) llmProvider.chatStreamed(request) else llmProvider.chat(request)
 
@@ -512,6 +516,9 @@ class AgentOrchestrator
 
                     val textContent = textParts.joinToString("\n") { it.text }
 
+                    if (toolCalls.isNotEmpty() && response.finishReason == FinishReason.LENGTH) {
+                        return haltOnTruncatedCalls(message, turn, textContent, conversation, tracker)
+                    }
                     if (toolCalls.isNotEmpty()) {
                         val batch =
                             toolCallExecutor.execute(toolCalls, context) { interrupted ->
@@ -591,6 +598,42 @@ class AgentOrchestrator
                     HandleResult.Stop
                 }
             }
+        }
+
+        /** A reply cut off at the output limit may hold half-written arguments, so none of its calls run; each is answered as not run. */
+        private suspend fun haltOnTruncatedCalls(
+            message: MessageEntity,
+            turn: ConversationItem.AssistantTurn,
+            textContent: String,
+            conversation: MutableList<ConversationItem>,
+            tracker: TurnTracker,
+        ): HandleResult {
+            val outputs =
+                turn.toolCalls.map { call ->
+                    ToolResultEnvelope.notExecuted(
+                        functionId = call.functionId ?: call.wireName,
+                        callId = call.callId,
+                        reason = ToolFailureReason.TRUNCATED_OUTPUT,
+                        message = "The reply was cut off by the output token limit before this call was complete, so it was not run.",
+                        packageName = call.packageName,
+                    )
+                }
+            persistToolResults(message.threadId, turn, outputs, conversation)
+            if (textContent.isNotEmpty()) {
+                tracker.lastAssistantMessageId =
+                    sendMessageUseCase(
+                        threadId = message.threadId,
+                        role = MessageRole.ASSISTANT,
+                        textContent = textContent,
+                        processingStatus = MessageProcessingStatus.PROCESSED,
+                    )
+            }
+            return HandleResult.Halt(
+                StopReason(
+                    "The reply was cut off by the output token limit while calling functions, so none of those calls ran.",
+                    ChatNotice(ChatNoticeKind.OUTPUT_TRUNCATED),
+                ),
+            )
         }
 
         /** Saves the results of the calls that ran, so a later request doesn't claim they never produced one. */

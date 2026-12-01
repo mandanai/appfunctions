@@ -358,6 +358,39 @@ class GeminiChatProviderTest {
         }
 
     @Test
+    fun `history sent as text is cut to the context limit and says so`() =
+        runTest {
+            val conversation =
+                listOf(
+                    UserMessage("old question ".repeat(20)),
+                    openAi(),
+                    UserMessage("middle question"),
+                    gemini("i1", AssistantPart.Text("middle answer")),
+                    UserMessage("q3"),
+                    openAi(),
+                    UserMessage("latest"),
+                )
+
+            provider().chat(request(conversation).copy(maxContextChars = 100))
+
+            val input = body()["input"]!!.jsonPrimitive.content
+            assertFalse(input.contains("old question"))
+            assertTrue(input.contains("left out to fit the context limit"))
+            assertTrue(input.endsWith("New message:\nlatest"))
+        }
+
+    @Test
+    fun `history sent as text that cannot fit even without earlier turns is a request error`() =
+        runTest {
+            val conversation = listOf(UserMessage("q1"), openAi(), UserMessage("x".repeat(2_000)))
+
+            val response = provider().chat(request(conversation).copy(maxContextChars = 100))
+
+            assertTrue((response as LlmResponse.Failure).error is LlmError.InvalidRequest)
+            assertTrue(captured.isEmpty())
+        }
+
+    @Test
     fun `a conversation that ends with an assistant turn is rejected`() =
         runTest {
             val response = provider().chat(request(listOf(UserMessage("hi"), gemini("i1"))))

@@ -33,9 +33,24 @@ data class AgentLoopLimits(
     val maxConsecutiveRejectedRounds: Int = DEFAULT_MAX_REJECTED_ROUNDS,
     val confirmationTimeoutMillis: Long = DEFAULT_CONFIRMATION_TIMEOUT_MILLIS,
 ) {
-    /** The size limit of one request: the smaller of the setting and what the profile's context window holds. */
-    fun contextCharsFor(contextWindowTokens: Int?): Int =
-        contextWindowTokens?.let { minOf(maxContextChars.toLong(), it.toLong() * CHARS_PER_TOKEN).toInt() } ?: maxContextChars
+    /**
+     * The size limit of one request, in the weighted units of `ContextBudget`. It is the profile's own budget
+     * (or else the setting), cut further to [SAFE_WINDOW_PERCENT] of the context window less room for the reply,
+     * so an advertised window is never taken as space a request may fill.
+     */
+    fun contextCharsFor(
+        contextWindowTokens: Int?,
+        contextBudgetTokens: Int? = null,
+        reservedOutputTokens: Int? = null,
+    ): Int {
+        val cap = contextBudgetTokens?.let { it.toLong() * CHARS_PER_TOKEN } ?: maxContextChars.toLong()
+        val windowChars =
+            contextWindowTokens?.let {
+                val usable = it.toLong() * SAFE_WINDOW_PERCENT / PERCENT - (reservedOutputTokens ?: DEFAULT_OUTPUT_RESERVE_TOKENS)
+                (usable * CHARS_PER_TOKEN).coerceAtLeast(MIN_CONTEXT_CHARS.toLong())
+            }
+        return minOf(cap, windowChars ?: Long.MAX_VALUE).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    }
 
     /** These limits with every value brought within what [LimitField] allows, so a stored or typed value can't disable a safeguard. */
     fun validated(): AgentLoopLimits = LimitField.entries.fold(this) { limits, field -> field.set(limits, field.get(limits)) }
@@ -43,6 +58,10 @@ data class AgentLoopLimits(
     companion object {
         /** Deliberately below the usual four characters a token, so a request is cut early rather than refused. */
         const val CHARS_PER_TOKEN = 3
+        const val SAFE_WINDOW_PERCENT = 75L
+        const val PERCENT = 100L
+        const val DEFAULT_OUTPUT_RESERVE_TOKENS = 4_096
+        const val MIN_CONTEXT_CHARS = 5_000
         const val DEFAULT_MAX_MODEL_ROUNDS = 25
         const val DEFAULT_MAX_TOOL_CALLS = 30
         const val DEFAULT_MAX_TURN_DURATION_MILLIS = 300_000L

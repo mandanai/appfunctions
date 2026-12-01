@@ -41,6 +41,7 @@ enum class FormField {
     TOP_P,
     MAX_OUTPUT_TOKENS,
     CONTEXT_WINDOW,
+    CONTEXT_BUDGET,
     MAX_TOOLS,
     MAX_TOOL_METADATA_CHARS,
     CONNECT_TIMEOUT,
@@ -66,6 +67,7 @@ data class ProviderForm(
     val maxOutputTokens: String = "",
     val tokenLimitParameter: TokenLimitParameter = TokenLimitParameter.AUTO,
     val contextWindow: String = "",
+    val contextBudget: String = "",
     val connectTimeoutSeconds: String = "",
     val readTimeoutSeconds: String = "",
     val requestTimeoutSeconds: String = "",
@@ -183,6 +185,7 @@ fun ProviderProfile.toForm(storedSecretHeaders: Set<String> = emptySet()): Provi
         maxOutputTokens = maxOutputTokens?.toString().orEmpty(),
         tokenLimitParameter = tokenLimitParameter,
         contextWindow = contextWindowHint?.toString().orEmpty(),
+        contextBudget = contextBudgetTokens?.toString().orEmpty(),
         connectTimeoutSeconds = (timeouts.connectMillis / MILLIS_PER_SECOND).toString(),
         readTimeoutSeconds = (timeouts.readMillis / MILLIS_PER_SECOND).toString(),
         requestTimeoutSeconds = (timeouts.requestMillis / MILLIS_PER_SECOND).toString(),
@@ -256,6 +259,7 @@ fun ProviderForm.toProfile(base: ProviderProfile): ParsedForm {
             displayName = displayName.trim(),
             modelId = modelId.trim().ifEmpty { null },
             contextWindowHint = whole(contextWindow, FormField.CONTEXT_WINDOW),
+            contextBudgetTokens = whole(contextBudget, FormField.CONTEXT_BUDGET),
             timeouts =
                 ProviderTimeouts(
                     connectMillis = seconds(connectTimeoutSeconds, FormField.CONNECT_TIMEOUT, ProviderTimeouts.DEFAULT_CONNECT_MILLIS),

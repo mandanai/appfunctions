@@ -655,10 +655,86 @@ class OpenAiCompatibleProviderTest {
             val assistant = messages[2]
             assertEquals("Calling", assistant["content"]!!.jsonPrimitive.content)
             val call = assistant["tool_calls"]!!.jsonArray[0].jsonObject
-            assertEquals("c1", call["id"]!!.jsonPrimitive.content)
+            val sentId = call["id"]!!.jsonPrimitive.content
+            assertTrue("a foreign id is not sent on", sentId != "c1")
             assertEquals("""{"a":1}""", call["function"]!!.jsonObject["arguments"]!!.jsonPrimitive.content)
             assertEquals("tool", messages[3]["role"]!!.jsonPrimitive.content)
-            assertEquals("c1", messages[3]["tool_call_id"]!!.jsonPrimitive.content)
+            assertEquals(sentId, messages[3]["tool_call_id"]!!.jsonPrimitive.content)
+        }
+
+    @Test
+    fun `the calls of a turn from this profile keep their own ids`() =
+        runTest {
+            val own =
+                ConversationItem.AssistantTurn(
+                    parts = listOf(AssistantPart.ToolCall("call_abc", "notes_createNote", "{}", "com.example.notes", "createNote")),
+                    origin =
+                        com.example.appfunctions.agent.llm.core.ProviderOrigin(
+                            LlmProviderName.OPENAI_COMPATIBLE,
+                            "gpt-4o",
+                            buildJsonObject {
+                                put("role", JsonPrimitive("assistant"))
+                                put(
+                                    "tool_calls",
+                                    JsonArray(
+                                        listOf(
+                                            buildJsonObject {
+                                                put("id", JsonPrimitive("call_abc"))
+                                                put("type", JsonPrimitive("function"))
+                                                put(
+                                                    "function",
+                                                    buildJsonObject {
+                                                        put("name", JsonPrimitive("notes_createNote"))
+                                                        put("arguments", JsonPrimitive("{}"))
+                                                    },
+                                                )
+                                            },
+                                        ),
+                                    ),
+                                )
+                            },
+                            profileId = "p1",
+                        ),
+                )
+            val results = ConversationItem.ToolResults(listOf(ToolResult("call_abc", "notes_createNote", "createNote", "done")))
+            provider { json(textCompletion) }.chat(
+                request(conversation = listOf(ConversationItem.UserMessage("hi"), own, results, ConversationItem.UserMessage("next"))),
+            )
+
+            val messages = body()["messages"]!!.jsonArray.map { it.jsonObject }
+            assertEquals("call_abc", messages[2]["tool_calls"]!!.jsonArray[0].jsonObject["id"]!!.jsonPrimitive.content)
+            assertEquals("call_abc", messages[3]["tool_call_id"]!!.jsonPrimitive.content)
+        }
+
+    @Test
+    fun `foreign calls with the same id in two turns are paired with their own results`() =
+        runTest {
+            fun turn() = ConversationItem.AssistantTurn(listOf(AssistantPart.ToolCall("same", "t", "{}", "p", "f")))
+
+            fun result(text: String) = ConversationItem.ToolResults(listOf(ToolResult("same", "t", "f", text)))
+            provider { json(textCompletion) }.chat(
+                request(
+                    conversation =
+                        listOf(
+                            ConversationItem.UserMessage("hi"),
+                            turn(),
+                            result("first"),
+                            turn(),
+                            result("second"),
+                            ConversationItem.UserMessage("next"),
+                        ),
+                ),
+            )
+
+            val messages = body()["messages"]!!.jsonArray.map { it.jsonObject }
+            val calls =
+                messages.filter { it["role"]!!.jsonPrimitive.content == "assistant" }
+                    .map { it["tool_calls"]!!.jsonArray[0].jsonObject["id"]!!.jsonPrimitive.content }
+            val answers =
+                messages.filter { it["role"]!!.jsonPrimitive.content == "tool" }
+                    .map { it["tool_call_id"]!!.jsonPrimitive.content }
+            assertEquals(2, calls.distinct().size)
+            assertEquals(calls, answers)
         }
 
     @Test
@@ -697,7 +773,10 @@ class OpenAiCompatibleProviderTest {
 
             val messages = body()["messages"]!!.jsonArray.map { it.jsonObject }
             assertEquals(listOf("system", "user", "assistant", "tool", "user"), messages.map { it["role"]!!.jsonPrimitive.content })
-            assertEquals("lost", messages[3]["tool_call_id"]!!.jsonPrimitive.content)
+            assertEquals(
+                messages[2]["tool_calls"]!!.jsonArray[0].jsonObject["id"]!!.jsonPrimitive.content,
+                messages[3]["tool_call_id"]!!.jsonPrimitive.content,
+            )
         }
 
     @Test
@@ -984,6 +1063,191 @@ class OpenAiCompatibleProviderTest {
             val events = provider { throw IOException("reset") }.stream(request()).toList()
 
             assertTrue((events.single() as LlmStreamEvent.Failed).error is LlmError.Network)
+        }
+
+    private suspend fun streamEvents(
+        vararg events: String,
+        status: HttpStatusCode = HttpStatusCode.OK,
+    ) = provider { respond(sse(*events), status, headersOf("Content-Type", "text/event-stream")) }.stream(request()).toList()
+
+    private fun List<LlmStreamEvent>.failure(): LlmError = (last() as LlmStreamEvent.Failed).error
+
+    @Test
+    fun `a stream that ends without a finish reason or the done marker fails`() =
+        runTest {
+            val events = streamEvents(delta("""{"content":"par"}"""))
+
+            assertTrue(events.failure() is LlmError.MalformedResponse)
+            assertTrue(events.none { it is LlmStreamEvent.Completed })
+        }
+
+    @Test
+    fun `a stream with a finish reason but no done marker completes`() =
+        runTest {
+            val events = streamEvents(delta("""{"content":"ok"}""", finish = "stop"))
+
+            val done = (events.last() as LlmStreamEvent.Completed).response
+            assertEquals(FinishReason.STOP, done.finishReason)
+        }
+
+    @Test
+    fun `an error object in the stream fails it`() =
+        runTest {
+            val events = streamEvents(delta("""{"content":"a"}"""), """{"error":{"message":"overloaded","code":"503"}}""")
+
+            assertTrue(events.failure() is LlmError.Server)
+            assertTrue(events.none { it is LlmStreamEvent.Completed })
+        }
+
+    @Test
+    fun `an event that is not json fails the stream instead of being skipped`() =
+        runTest {
+            val events = streamEvents(delta("""{"content":"a"}"""), "not json", "[DONE]")
+
+            assertTrue(events.failure() is LlmError.MalformedResponse)
+            assertTrue(events.none { it is LlmStreamEvent.Completed })
+        }
+
+    @Test
+    fun `an empty data line is ignored`() =
+        runTest {
+            val events = streamEvents(delta("""{"content":"a"}""", finish = "stop"), "", "[DONE]")
+
+            assertTrue(events.last() is LlmStreamEvent.Completed)
+        }
+
+    @Test
+    fun `events after the done marker are ignored`() =
+        runTest {
+            val events = streamEvents(delta("""{"content":"a"}""", finish = "stop"), "[DONE]", "not json")
+
+            assertTrue(events.last() is LlmStreamEvent.Completed)
+        }
+
+    @Test
+    fun `a server that ignores stream and answers with json still yields the completion`() =
+        runTest {
+            val create = tool("com.example.notes.NoteFunctions#createNote")
+            val name = aliasOf(create, ToolNamingPolicy.OPENAI_COMPATIBLE)
+            val body =
+                completion(
+                    """{"role":"assistant","content":null,""" +
+                        """"tool_calls":[{"id":"c1","type":"function","function":{"name":"$name","arguments":"{}"}}]}""",
+                    finishReason = "tool_calls",
+                )
+
+            val events = provider { json(body) }.stream(request(tools = listOf(create))).toList()
+
+            val done = (events.single() as LlmStreamEvent.Completed).response
+            assertEquals(listOf("c1"), done.turn.toolCalls.map { it.callId })
+        }
+
+    @Test
+    fun `an error body answering a stream request fails it`() =
+        runTest {
+            val events = provider { json("""{"error":{"message":"bad key"}}""") }.stream(request()).toList()
+
+            assertTrue(events.single() is LlmStreamEvent.Failed)
+        }
+
+    @Test
+    fun `tool call fragments without an index continue the latest call`() =
+        runTest {
+            val events =
+                streamEvents(
+                    delta("""{"tool_calls":[{"id":"c1","type":"function","function":{"name":"f","arguments":"{\"a\""}}]}"""),
+                    delta("""{"tool_calls":[{"function":{"arguments":":1}"}}]}""", finish = "tool_calls"),
+                    "[DONE]",
+                )
+
+            val call = (events.last() as LlmStreamEvent.Completed).response.turn.toolCalls.single()
+            assertEquals("""{"a":1}""", call.rawArguments)
+        }
+
+    @Test
+    fun `parallel calls on the same index with their own ids stay separate`() =
+        runTest {
+            val events =
+                streamEvents(
+                    delta("""{"tool_calls":[{"index":0,"id":"c1","function":{"name":"f","arguments":"{\"a\":"}}]}"""),
+                    delta("""{"tool_calls":[{"index":0,"function":{"arguments":"1}"}}]}"""),
+                    delta(
+                        """{"tool_calls":[{"index":0,"id":"c2","function":{"name":"g","arguments":"{\"b\":2}"}}]}""",
+                        finish = "tool_calls",
+                    ),
+                    "[DONE]",
+                )
+
+            val calls = (events.last() as LlmStreamEvent.Completed).response.turn.toolCalls
+            assertEquals(listOf("c1", "c2"), calls.map { it.callId })
+            assertEquals(listOf("""{"a":1}""", """{"b":2}"""), calls.map { it.rawArguments })
+            assertEquals(2, events.filterIsInstance<LlmStreamEvent.ToolCallDelta>().map { it.index }.distinct().size)
+        }
+
+    @Test
+    fun `an arguments fragment under another id with no name fails the stream`() =
+        runTest {
+            val events =
+                streamEvents(
+                    delta("""{"tool_calls":[{"index":0,"id":"c1","function":{"name":"f","arguments":"{"}}]}"""),
+                    delta("""{"tool_calls":[{"index":0,"id":"other","function":{"arguments":"}"}}]}""", finish = "tool_calls"),
+                    "[DONE]",
+                )
+
+            assertTrue(events.failure() is LlmError.MalformedResponse)
+        }
+
+    @Test
+    fun `a failure after the first event is not retried`() =
+        runTest {
+            var attempts = 0
+            val provider =
+                provider {
+                    attempts++
+                    respond(
+                        sse(delta("""{"content":"a"}""")),
+                        HttpStatusCode.OK,
+                        headersOf("Content-Type", "text/event-stream"),
+                    )
+                }
+
+            val events = provider.stream(request()).toList()
+
+            assertEquals(1, attempts)
+            assertTrue(events.first() is LlmStreamEvent.TextDelta)
+            assertTrue(events.last() is LlmStreamEvent.Failed)
+        }
+
+    @Test
+    fun `a call without a function name is removed from the stored message and the turn`() =
+        runTest {
+            val events =
+                streamEvents(
+                    delta(
+                        """{"tool_calls":[{"index":0,"id":"c1","function":{"arguments":"{}"}},""" +
+                            """{"index":1,"id":"c2","function":{"name":"f","arguments":"{}"}}]}""",
+                        finish = "tool_calls",
+                    ),
+                    "[DONE]",
+                )
+
+            val turn = (events.last() as LlmStreamEvent.Completed).response.turn
+            assertEquals(listOf("c2"), turn.toolCalls.map { it.callId })
+            assertEquals(1, (turn.origin!!.raw["tool_calls"] as JsonArray).size)
+        }
+
+    @Test
+    fun `a message whose calls all lack names keeps no tool calls`() =
+        runTest {
+            val response =
+                provider {
+                    val message = """{"role":"assistant","content":"hi","tool_calls":[{"id":"c1","function":{"arguments":"{}"}}]}"""
+                    json(completion(message, finishReason = "tool_calls"))
+                }.chat(request())
+
+            val turn = (response as LlmResponse.Success).turn
+            assertTrue(turn.toolCalls.isEmpty())
+            assertFalse("tool_calls" in turn.origin!!.raw)
         }
 
     private companion object {

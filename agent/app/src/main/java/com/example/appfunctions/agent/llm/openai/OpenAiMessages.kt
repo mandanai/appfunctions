@@ -33,7 +33,8 @@ private val RESPONSE_ONLY_KEYS = setOf("refusal", "annotations", "audio", "index
 
 /**
  * Renders a neutral transcript as Chat Completions messages; [toolName] maps a call to the name sent
- * for it. Only turns from [profileId] are replayed verbatim, since another profile may be another server.
+ * for it. Only turns from [profileId] are replayed verbatim, since another profile may be another server,
+ * and the calls of any other turn get fresh ids: a foreign id may not be one this server accepts.
  */
 internal fun renderMessages(
     systemInstruction: String,
@@ -43,14 +44,29 @@ internal fun renderMessages(
 ): List<JsonObject> =
     buildList {
         if (systemInstruction.isNotBlank()) add(message("system", systemInstruction))
+        var foreignCalls = 0
+        var turnIds = emptyMap<String, String>()
         for (item in conversation) {
             when (item) {
                 is ConversationItem.UserMessage -> add(message("user", item.text))
-                is ConversationItem.AssistantTurn -> renderAssistant(item, profileId, toolName)?.let(::add)
-                is ConversationItem.ToolResults -> item.results.forEach { add(toolMessage(it)) }
+                is ConversationItem.AssistantTurn -> {
+                    turnIds =
+                        if (item.isFrom(profileId)) {
+                            emptyMap()
+                        } else {
+                            item.toolCalls.associate { it.callId to "$FOREIGN_CALL_ID_PREFIX${foreignCalls++}" }
+                        }
+                    renderAssistant(item, profileId, turnIds, toolName)?.let(::add)
+                }
+                is ConversationItem.ToolResults -> item.results.forEach { add(toolMessage(it, turnIds[it.callId] ?: it.callId)) }
             }
         }
     }
+
+private const val FOREIGN_CALL_ID_PREFIX = "ext_call_"
+
+private fun ConversationItem.AssistantTurn.isFrom(profileId: String): Boolean =
+    origin?.isFrom(LlmProviderName.OPENAI_COMPATIBLE, profileId) == true
 
 private fun message(
     role: String,
@@ -65,10 +81,11 @@ private fun message(
 private fun renderAssistant(
     turn: ConversationItem.AssistantTurn,
     profileId: String,
+    callIds: Map<String, String>,
     toolName: (AssistantPart.ToolCall) -> String,
 ): JsonObject? {
     val origin = turn.origin
-    if (origin != null && origin.isFrom(LlmProviderName.OPENAI_COMPATIBLE, profileId)) {
+    if (origin != null && turn.isFrom(profileId)) {
         return JsonObject(origin.raw.filterNot { (key, value) -> key in RESPONSE_ONLY_KEYS && value.isEmptyValue() })
     }
     val text = turn.parts.filterIsInstance<AssistantPart.Text>().joinToString("\n") { it.text }
@@ -84,7 +101,7 @@ private fun renderAssistant(
                     calls.forEach { call ->
                         add(
                             buildJsonObject {
-                                put("id", call.callId)
+                                put("id", callIds[call.callId] ?: call.callId)
                                 put("type", "function")
                                 put(
                                     "function",
@@ -104,10 +121,13 @@ private fun renderAssistant(
 
 private fun JsonElement.isEmptyValue(): Boolean = this is JsonNull || (this is JsonArray && isEmpty()) || (this is JsonObject && isEmpty())
 
-private fun toolMessage(result: ToolResult): JsonObject =
+private fun toolMessage(
+    result: ToolResult,
+    callId: String,
+): JsonObject =
     buildJsonObject {
         put("role", "tool")
-        put("tool_call_id", result.callId)
+        put("tool_call_id", callId)
         put("content", result.result + result.imageNotes())
     }
 

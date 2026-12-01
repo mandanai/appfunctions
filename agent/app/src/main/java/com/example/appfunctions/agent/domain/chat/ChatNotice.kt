@@ -36,6 +36,9 @@ enum class ChatNoticeKind {
     /** [ChatNotice.args]: how many rounds in a row had every call refused. */
     ALL_CALLS_REFUSED,
 
+    /** The reply was cut off by the output limit while it was calling functions, so none of them ran. */
+    OUTPUT_TRUNCATED,
+
     /** [ChatNotice.args]: the name of the provider that isn't set up. */
     PROVIDER_NOT_CONFIGURED,
     PROVIDER_UNAVAILABLE,
