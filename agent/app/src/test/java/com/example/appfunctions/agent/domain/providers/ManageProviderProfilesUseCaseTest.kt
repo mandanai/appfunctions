@@ -28,8 +28,9 @@ import com.example.appfunctions.agent.llm.configuration.ProfileProblem
 import com.example.appfunctions.agent.llm.configuration.ProviderConfiguration
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.configuration.Secret
-import com.example.appfunctions.agent.llm.core.ConnectionTestResult
+import com.example.appfunctions.agent.llm.configuration.secretHeaderRef
 import com.example.appfunctions.agent.llm.core.LlmError
+import com.example.appfunctions.agent.llm.core.ModelDiscoveryResult
 import com.example.appfunctions.agent.security.TransportPolicy
 import io.mockk.every
 import io.mockk.mockk
@@ -110,6 +111,109 @@ class ManageProviderProfilesUseCaseTest {
         }
 
     @Test
+    fun save_storesReplacedSecretHeadersUnderTheirOwnRefsAndKeepsTheRest() =
+        runTest {
+            val withHeaders = local.copy(secretHeaderNames = setOf("X-Token", "X-Tenant"))
+            credentials.put(withHeaders.secretHeaderRef("X-Tenant"), Secret("tenant-old"))
+
+            useCase().save(withHeaders, headerSecrets = mapOf("X-Token" to SecretEdit.Replace(Secret("token-new"))))
+
+            assertEquals("token-new", credentials.get(withHeaders.secretHeaderRef("X-Token"))?.reveal())
+            assertEquals("tenant-old", credentials.get(withHeaders.secretHeaderRef("X-Tenant"))?.reveal())
+            assertEquals(setOf("X-Token", "X-Tenant"), profiles.get("local")?.secretHeaderNames)
+        }
+
+    @Test
+    fun save_clearsASecretHeaderValue() =
+        runTest {
+            val withHeaders = local.copy(secretHeaderNames = setOf("X-Token"))
+            credentials.put(withHeaders.secretHeaderRef("X-Token"), Secret("token-old"))
+
+            useCase().save(withHeaders, headerSecrets = mapOf("X-Token" to SecretEdit.Clear))
+
+            assertNull(credentials.get(withHeaders.secretHeaderRef("X-Token")))
+        }
+
+    @Test
+    fun save_removesTheValueOfASecretHeaderTheProfileNoLongerLists() =
+        runTest {
+            val before = local.copy(secretHeaderNames = setOf("X-Token", "X-Gone"))
+            profiles.upsert(before)
+            credentials.put(before.secretHeaderRef("X-Token"), Secret("kept"))
+            credentials.put(before.secretHeaderRef("X-Gone"), Secret("orphan"))
+
+            useCase().save(before.copy(secretHeaderNames = setOf("x-token")))
+
+            assertEquals("kept", credentials.get(before.secretHeaderRef("X-Token"))?.reveal())
+            assertNull(credentials.get(before.secretHeaderRef("X-Gone")))
+        }
+
+    @Test
+    fun listModels_usesTypedHeaderSecretsOfAnUnsavedDraft() =
+        runTest {
+            val draft = local.copy(secretHeaderNames = setOf("X-Token"))
+            val configuration = slot<ProviderConfiguration>()
+            val provider = FakeLlmProvider()
+            every { factory.create(capture(configuration)) } returns provider
+
+            useCase().listModels(draft, typedSecret = null, headerSecrets = mapOf("X-Token" to SecretEdit.Replace(Secret("typed"))))
+
+            val openAi = configuration.captured as ProviderConfiguration.OpenAiCompatible
+            assertEquals("typed", openAi.secretHeaders.getValue("X-Token").reveal())
+            assertNull(credentials.get(draft.secretHeaderRef("X-Token")))
+        }
+
+    @Test
+    fun listModels_withASecretHeaderThatHasNoValue_isInvalidAndMakesNoRequest() =
+        runTest {
+            val draft = local.copy(secretHeaderNames = setOf("X-Token"))
+
+            val outcome = useCase().listModels(draft, typedSecret = null)
+
+            assertEquals(ModelListOutcome.Invalid(listOf(ProfileProblem.MissingSecretHeader("X-Token"))), outcome)
+            verify(exactly = 0) { factory.create(any()) }
+        }
+
+    @Test
+    fun observeItems_showsTheLastTestOnlyWhileTheProfileAndItsCredentialsAreAsTested() =
+        runTest {
+            val results = ConnectionTestResultStore()
+            val resolver = DefaultProviderResolver(profiles, credentials, BuiltInGeminiKey(null), devPolicy)
+            val useCase =
+                ManageProviderProfilesUseCase(profiles, credentials, resolver, factory, BuiltInGeminiKey(null), devPolicy, results)
+            profiles.upsert(local)
+            val report = DiagnosticsReport(DiagnosticScope.CHECK, "m", emptyList(), null, ObservedFacts())
+
+            assertNull(useCase.observeItems().first().single { it.profile.id == "local" }.lastTest)
+
+            useCase.recordDiagnostics(local, report, nowMillis = 1_000)
+            val summary = useCase.observeItems().first().single { it.profile.id == "local" }.lastTest
+            assertEquals(ConnectionTestSummary(TestOutcome.PASSED, DiagnosticScope.CHECK, 1_000), summary)
+
+            credentials.put(CredentialRef("local"), Secret("new-key"))
+            assertNull(useCase.observeItems().first().single { it.profile.id == "local" }.lastTest)
+
+            useCase.recordDiagnostics(local, report, nowMillis = 2_000)
+            profiles.upsert(local.copy(modelId = "other"))
+            assertNull(useCase.observeItems().first().single { it.profile.id == "local" }.lastTest)
+        }
+
+    @Test
+    fun deleting_forgetsTheLastTest() =
+        runTest {
+            val results = ConnectionTestResultStore()
+            val resolver = DefaultProviderResolver(profiles, credentials, BuiltInGeminiKey(null), devPolicy)
+            val useCase =
+                ManageProviderProfilesUseCase(profiles, credentials, resolver, factory, BuiltInGeminiKey(null), devPolicy, results)
+            profiles.upsert(local)
+            useCase.recordDiagnostics(local, DiagnosticsReport(DiagnosticScope.CHECK, "m", emptyList(), null, ObservedFacts()))
+
+            useCase.delete("local")
+
+            assertNull(results.summaryFor(local, emptyMap()))
+        }
+
+    @Test
     fun save_withClearCredential_removesItAndDropsTheReference() =
         runTest {
             credentials.put(CredentialRef("local"), Secret("sk-old"))
@@ -174,16 +278,16 @@ class ManageProviderProfilesUseCaseTest {
         }
 
     @Test
-    fun testConnection_ofAnInvalidDraft_makesNoRequest() =
+    fun listModels_ofAnInvalidDraft_makesNoRequest() =
         runTest {
-            val outcome = useCase().testConnection(local.copy(baseUrl = "http://example.com/v1"), typedSecret = null)
+            val outcome = useCase().listModels(local.copy(baseUrl = "http://example.com/v1"), typedSecret = null)
 
-            assertTrue(outcome is ConnectionTestOutcome.Invalid)
+            assertTrue(outcome is ModelListOutcome.Invalid)
             verify(exactly = 0) { factory.create(any()) }
         }
 
     @Test
-    fun testConnection_usesTheTypedSecretInsteadOfTheStoredOne() =
+    fun listModels_usesTheTypedSecretInsteadOfTheStoredOne() =
         runTest {
             credentials.put(CredentialRef("local"), Secret("stored"))
             val configuration = slot<ProviderConfiguration>()
@@ -191,46 +295,46 @@ class ManageProviderProfilesUseCaseTest {
                 factory.create(
                     capture(configuration),
                 )
-            } returns FakeLlmProvider().apply { connectionResult = ConnectionTestResult.Success(42) }
+            } returns FakeLlmProvider()
 
-            val outcome = useCase().testConnection(local, typedSecret = Secret("typed"))
+            val outcome = useCase().listModels(local, typedSecret = Secret("typed"))
 
-            assertEquals(ConnectionTestOutcome.Success(42), outcome)
+            assertEquals(ModelListOutcome.Loaded(emptyList()), outcome)
             assertEquals("typed", configuration.captured.apiKey?.reveal())
             assertEquals("http://localhost:11434/v1", (configuration.captured as ProviderConfiguration.OpenAiCompatible).baseUrl)
             assertEquals("stored", credentials.get(CredentialRef("local"))?.reveal())
         }
 
     @Test
-    fun testConnection_fallsBackToTheStoredSecret() =
+    fun listModels_fallsBackToTheStoredSecret() =
         runTest {
             credentials.put(geminiRef, Secret("stored-gemini"))
             val configuration = slot<ProviderConfiguration>()
             every { factory.create(capture(configuration)) } returns FakeLlmProvider()
 
-            useCase().testConnection(ProviderProfile.defaultGemini(), typedSecret = null)
+            useCase().listModels(ProviderProfile.defaultGemini(), typedSecret = null)
 
             assertTrue(configuration.captured is ProviderConfiguration.Gemini)
             assertEquals("stored-gemini", configuration.captured.apiKey?.reveal())
         }
 
     @Test
-    fun testConnection_ofGeminiWithoutAnyKey_isInvalidForWantingACredential() =
+    fun listModels_ofGeminiWithoutAnyKey_isInvalidForWantingACredential() =
         runTest {
-            val outcome = useCase().testConnection(ProviderProfile.defaultGemini(), typedSecret = null)
+            val outcome = useCase().listModels(ProviderProfile.defaultGemini(), typedSecret = null)
 
-            assertEquals(ConnectionTestOutcome.Invalid(listOf(ProfileProblem.MissingCredential)), outcome)
+            assertEquals(ModelListOutcome.Invalid(listOf(ProfileProblem.MissingCredential)), outcome)
         }
 
     @Test
-    fun testConnection_reportsAServerFailure() =
+    fun listModels_reportsAServerFailure() =
         runTest {
-            val provider = FakeLlmProvider().apply { connectionResult = ConnectionTestResult.Failure(LlmError.Authentication("bad key")) }
+            val provider = FakeLlmProvider().apply { modelsResult = ModelDiscoveryResult.Failure(LlmError.Authentication("bad key")) }
             every { factory.create(any()) } returns provider
 
-            val outcome = useCase().testConnection(local, typedSecret = null)
+            val outcome = useCase().listModels(local, typedSecret = null)
 
-            assertEquals(ConnectionTestOutcome.Failed(LlmError.Authentication("bad key")), outcome)
+            assertEquals(ModelListOutcome.Failed(LlmError.Authentication("bad key")), outcome)
         }
 
     @Test

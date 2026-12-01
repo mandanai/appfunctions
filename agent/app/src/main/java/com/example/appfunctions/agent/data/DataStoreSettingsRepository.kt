@@ -55,6 +55,7 @@ class DataStoreSettingsRepository
             val ALLOWED_PACKAGES = stringSetPreferencesKey("tool_exposure_allowed_packages")
             val HIDDEN_FUNCTIONS = stringSetPreferencesKey("tool_exposure_hidden_functions")
             val TOOL_POLICIES = stringPreferencesKey("tool_policies")
+            val ALWAYS_ALLOWED_FUNCTIONS = stringSetPreferencesKey("tool_always_allowed_functions")
             val AGENT_LOOP_LIMITS = stringPreferencesKey("agent_loop_limits")
             val CONFIRMATION_RULES = stringPreferencesKey("confirmation_rules")
         }
@@ -184,7 +185,23 @@ class DataStoreSettingsRepository
         }
 
         override val toolPolicies: Flow<ToolPolicySettings> =
-            dataStore.data.map { preferences -> ToolPolicySettings(decodePolicies(preferences[PreferencesKeys.TOOL_POLICIES])) }
+            dataStore.data.map { preferences ->
+                ToolPolicySettings(
+                    overrides = decodePolicies(preferences[PreferencesKeys.TOOL_POLICIES]),
+                    alwaysAllowed =
+                        preferences[PreferencesKeys.ALWAYS_ALLOWED_FUNCTIONS].orEmpty().mapNotNullTo(mutableSetOf(), ToolRef::fromKey),
+                )
+            }
+
+        override suspend fun setToolAlwaysAllowed(
+            function: ToolRef,
+            allowed: Boolean,
+        ) {
+            dataStore.edit { preferences ->
+                val current = preferences[PreferencesKeys.ALWAYS_ALLOWED_FUNCTIONS] ?: emptySet()
+                preferences[PreferencesKeys.ALWAYS_ALLOWED_FUNCTIONS] = if (allowed) current + function.key else current - function.key
+            }
+        }
 
         override suspend fun setToolPolicy(
             function: ToolRef,

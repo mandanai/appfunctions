@@ -121,4 +121,6 @@ data class ToolResult(
     val status: ToolOutcome = ToolOutcome.SUCCEEDED,
     val reason: String? = null,
     @Transient val images: List<ToolOutputImage> = emptyList(),
+    /** How long running the call took; null for a call that was never run, or one saved before this was recorded. */
+    val durationMillis: Long? = null,
 )

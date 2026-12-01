@@ -65,6 +65,8 @@ class FakeLlmProvider : LlmProvider {
     var responseToReturn: LlmResponse = LlmResponse.Failure(LlmError.MalformedResponse("Default fake error"))
     private val enqueuedResponses = mutableListOf<LlmResponse>()
     var connectionResult: ConnectionTestResult = ConnectionTestResult.Success(0)
+    var modelsResult: ModelDiscoveryResult = ModelDiscoveryResult.Success(emptyList())
+    var listModelsCalls = 0
     val requests = mutableListOf<LlmRequest>()
     val streamRequests = mutableListOf<LlmRequest>()
 
@@ -90,5 +92,8 @@ class FakeLlmProvider : LlmProvider {
 
     override suspend fun testConnection(): ConnectionTestResult = connectionResult
 
-    override suspend fun listModels(): ModelDiscoveryResult = ModelDiscoveryResult.Success(emptyList())
+    override suspend fun listModels(): ModelDiscoveryResult {
+        listModelsCalls++
+        return modelsResult
+    }
 }

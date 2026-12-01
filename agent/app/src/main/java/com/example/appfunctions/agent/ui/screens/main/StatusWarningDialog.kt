@@ -50,13 +50,13 @@ fun StatusWarningDialog(
             if (isError) {
                 Icon(
                     Icons.Default.Error,
-                    contentDescription = "Error",
+                    contentDescription = stringResource(R.string.debugging_error),
                     tint = MaterialTheme.colorScheme.error,
                 )
             } else {
                 Icon(
                     Icons.Default.Info,
-                    contentDescription = "Info",
+                    contentDescription = stringResource(R.string.status_dialog_info),
                     tint = MaterialTheme.colorScheme.primary,
                 )
             }

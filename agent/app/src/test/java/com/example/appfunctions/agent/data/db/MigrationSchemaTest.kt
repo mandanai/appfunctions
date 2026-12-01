@@ -233,4 +233,40 @@ class MigrationSchemaTest {
         assertEquals(1, count("messages"))
         assertEquals(1, count("messages WHERE confirmationId IS NULL"))
     }
+
+    private fun migrateTo8() {
+        MIGRATION_4_5.migrate(db)
+        MIGRATION_5_6.migrate(db)
+        MIGRATION_6_7.migrate(db)
+        MIGRATION_7_8.migrate(db)
+    }
+
+    @Test
+    fun `migrating 8 to 9 produces exactly the exported version 9 schema`() {
+        migrateTo8()
+        MIGRATION_8_9.migrate(db)
+
+        assertEquals(expectedSchema(9), schema())
+    }
+
+    @Test
+    fun `migrating 8 to 9 keeps messages and leaves the new columns empty`() {
+        db.execSQL("INSERT INTO threads (threadId, createdAt, llmModel) VALUES ('t1', 1, '{}')")
+        db.execSQL(
+            "INSERT INTO messages (messageId, threadId, role, textContent, timestamp, processingStatus, attachments) " +
+                "VALUES ('m1', 't1', 'ASSISTANT', 'Stopped.', 1, 'PROCESSED', '[]')",
+        )
+        migrateTo8()
+
+        MIGRATION_8_9.migrate(db)
+
+        assertEquals(1, count("messages"))
+        val emptyColumns =
+            listOf("noticeKind", "noticeArgs", "durationMillis", "promptTokens", "completionTokens", "totalTokens", "confirmationDecision")
+        emptyColumns.forEach { assertEquals(it, 1, count("messages WHERE $it IS NULL")) }
+        db.query("SELECT textContent FROM messages WHERE messageId = 'm1'").use {
+            it.moveToFirst()
+            assertEquals("Stopped.", it.getString(0))
+        }
+    }
 }

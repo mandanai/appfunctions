@@ -15,7 +15,10 @@
  */
 package com.example.appfunctions.agent.domain.execution
 
+import android.util.Log
 import com.example.appfunctions.agent.data.ConfirmationRepository
+import com.example.appfunctions.agent.data.SettingsRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import javax.inject.Inject
@@ -40,4 +43,37 @@ class ResolveConfirmationUseCase
             confirmationId: String,
             decision: ConfirmationDecision,
         ): Boolean = confirmations.resolve(confirmationId, decision)
+    }
+
+/** Approves a waiting call and stops asking about its function from now on. */
+class AllowToolAlwaysUseCase
+    @Inject
+    constructor(
+        private val confirmations: ConfirmationRepository,
+        private val settingsRepository: SettingsRepository,
+    ) {
+        /**
+         * Only a [ConfirmationReason.POLICY] request can be always-allowed; a repeat of a call with an unknown outcome
+         * is always asked. Returns whether the grant was saved; the call is approved either way once it is waiting.
+         */
+        suspend operator fun invoke(confirmationId: String): Boolean {
+            val request = confirmations.pending.value[confirmationId] ?: return false
+            if (request.reason != ConfirmationReason.POLICY) return false
+            val saved =
+                try {
+                    settingsRepository.setToolAlwaysAllowed(request.ref, true)
+                    true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "Could not save the always-allow for ${request.ref.key}", e)
+                    false
+                }
+            confirmations.resolve(confirmationId, ConfirmationDecision.CONFIRMED)
+            return saved
+        }
+
+        private companion object {
+            const val TAG = "AllowToolAlways"
+        }
     }

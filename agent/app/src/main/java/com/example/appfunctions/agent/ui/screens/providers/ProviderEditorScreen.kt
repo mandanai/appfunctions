@@ -15,7 +15,10 @@
  */
 package com.example.appfunctions.agent.ui.screens.providers
 
+import android.view.WindowManager
+import androidx.activity.compose.LocalActivity
 import androidx.annotation.StringRes
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +35,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -54,10 +61,12 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,15 +75,19 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.appfunctions.agent.R
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.domain.providers.CredentialState
+import com.example.appfunctions.agent.domain.providers.DiagnosticScope
 import com.example.appfunctions.agent.llm.configuration.ProfileProblem
 import com.example.appfunctions.agent.llm.configuration.ReasoningEffortSetting
 import com.example.appfunctions.agent.llm.configuration.TokenLimitParameter
@@ -88,8 +101,11 @@ data class ProviderEditorActions(
     val onReplaceCredential: () -> Unit = {},
     val onClearCredential: () -> Unit = {},
     val onKeepCredential: () -> Unit = {},
+    val onToggleRevealApiKey: () -> Unit = {},
+    val onToggleRevealHeader: (Long) -> Unit = {},
+    val onLoadModels: () -> Unit = {},
     val onSave: () -> Unit = {},
-    val onTestConnection: () -> Unit = {},
+    val onRunDiagnostics: (DiagnosticScope) -> Unit = {},
     val onDuplicate: () -> Unit = {},
     val onDelete: () -> Unit = {},
 )
@@ -109,6 +125,8 @@ fun ProviderEditorScreen(
         }
         viewModel.onExitHandled()
     }
+    HideFromScreenCapture()
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { viewModel.onHideSecrets() }
     ProviderEditorContent(
         state = state,
         actions =
@@ -118,8 +136,11 @@ fun ProviderEditorScreen(
                 onReplaceCredential = viewModel::onReplaceCredential,
                 onClearCredential = viewModel::onClearCredential,
                 onKeepCredential = viewModel::onKeepCredential,
+                onToggleRevealApiKey = viewModel::onToggleRevealApiKey,
+                onToggleRevealHeader = viewModel::onToggleRevealHeader,
+                onLoadModels = viewModel::loadModels,
                 onSave = viewModel::save,
-                onTestConnection = viewModel::testConnection,
+                onRunDiagnostics = viewModel::runDiagnostics,
                 onDuplicate = viewModel::duplicate,
                 onDelete = viewModel::delete,
             ),
@@ -127,11 +148,23 @@ fun ProviderEditorScreen(
     )
 }
 
+/** Keeps the editor out of screenshots, screen recordings and the recents thumbnail while it is shown. */
+@Composable
+private fun HideFromScreenCapture() {
+    val window = LocalActivity.current?.window
+    DisposableEffect(window) {
+        val alreadySecure = window != null && (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+        if (!alreadySecure) window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose { if (!alreadySecure) window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+    }
+}
+
 @Composable
 fun ProviderEditorContent(
     state: ProviderEditorUiState,
     actions: ProviderEditorActions,
     onBack: () -> Unit,
+    advancedInitiallyExpanded: Boolean = false,
 ) {
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -177,7 +210,7 @@ fun ProviderEditorContent(
                             .imePadding()
                             .verticalScroll(rememberScrollState())
                             .padding(horizontal = 16.dp),
-                ) { EditorSections(state, actions) }
+                ) { EditorSections(state, actions, advancedInitiallyExpanded) }
         }
     }
 }
@@ -186,6 +219,7 @@ fun ProviderEditorContent(
 private fun EditorSections(
     state: ProviderEditorUiState,
     actions: ProviderEditorActions,
+    advancedInitiallyExpanded: Boolean,
 ) {
     val form = state.form
     val openAi = state.providerType == LlmProviderName.OPENAI_COMPATIBLE
@@ -195,6 +229,7 @@ private fun EditorSections(
 
     SectionTitle(R.string.provider_section_general)
     EditorTextField(form.displayName, { update { copy(displayName = it) } }, R.string.provider_field_name, errors.of(ProblemTarget.NAME))
+    ProviderTypeRow(state.providerType)
     if (openAi) {
         EditorTextField(
             form.baseUrl,
@@ -204,12 +239,13 @@ private fun EditorSections(
             KeyboardType.Uri,
         )
     }
-    if (openAi && state.cleartextAvailable) {
-        SwitchRow(R.string.provider_allow_cleartext, R.string.provider_allow_cleartext_description, form.allowCleartextHttp) {
-            update { copy(allowCleartextHttp = it) }
-        }
-    }
-    EditorTextField(form.modelId, { update { copy(modelId = it) } }, R.string.provider_field_model)
+    ModelField(
+        value = form.modelId,
+        onValueChange = { update { copy(modelId = it) } },
+        modelList = state.modelList,
+        onLoadModels = actions.onLoadModels,
+        showLoadButton = true,
+    )
 
     val sendsCredential = !openAi || form.authStyle != AuthStyle.NONE
     SectionTitle(R.string.provider_section_credential)
@@ -266,25 +302,9 @@ private fun EditorSections(
         )
     }
 
-    if (openAi) {
-        SectionTitle(R.string.provider_section_advanced)
-        EditorTextField(
-            form.customHeaders,
-            { update { copy(customHeaders = it) } },
-            R.string.provider_custom_headers,
-            errors.of(ProblemTarget.CUSTOM_HEADERS, FormField.CUSTOM_HEADERS, R.string.provider_problem_headers_format),
-            multiline = true,
-        )
-        EditorTextField(
-            form.extraBody,
-            { update { copy(extraBody = it) } },
-            R.string.provider_extra_body,
-            errors.of(ProblemTarget.EXTRA_BODY, FormField.EXTRA_BODY, R.string.provider_problem_extra_body_format),
-            multiline = true,
-        )
-    }
+    AdvancedHttpSection(state, errors, actions, advancedInitiallyExpanded, ::update)
 
-    TestConnection(state.connectionTest, actions.onTestConnection)
+    DiagnosticsSection(state.connectionTest, actions.onRunDiagnostics)
     ProfileActions(state, actions)
 }
 
@@ -362,14 +382,62 @@ private fun ConnectionSection(
     openAi: Boolean,
     update: (ProviderForm.() -> ProviderForm) -> Unit,
 ) {
-    val wholeNumber = R.string.provider_problem_whole_number
     EditorTextField(
         form.contextWindow,
         { update { copy(contextWindow = it) } },
         R.string.provider_context_window,
-        errors.of(ProblemTarget.CONTEXT_WINDOW, FormField.CONTEXT_WINDOW, wholeNumber),
+        errors.of(ProblemTarget.CONTEXT_WINDOW, FormField.CONTEXT_WINDOW, R.string.provider_problem_whole_number),
         KeyboardType.Number,
     )
+    if (openAi) {
+        SwitchRow(R.string.provider_streaming, R.string.provider_streaming_description, form.streaming) { update { copy(streaming = it) } }
+    }
+}
+
+/** Timeouts and the request details most profiles never touch, folded away unless they hold a problem. */
+@Composable
+private fun AdvancedHttpSection(
+    state: ProviderEditorUiState,
+    errors: EditorErrors,
+    actions: ProviderEditorActions,
+    initiallyExpanded: Boolean,
+    update: (ProviderForm.() -> ProviderForm) -> Unit,
+) {
+    val form = state.form
+    val openAi = state.providerType == LlmProviderName.OPENAI_COMPATIBLE
+    val wholeNumber = R.string.provider_problem_whole_number
+    val timeoutErrors =
+        listOf(FormField.CONNECT_TIMEOUT, FormField.READ_TIMEOUT, FormField.REQUEST_TIMEOUT).any { it in state.formErrors } ||
+            state.problems.any {
+                it.target(
+                    form,
+                ) in setOf(ProblemTarget.TIMEOUTS, ProblemTarget.CUSTOM_HEADERS, ProblemTarget.EXTRA_BODY)
+            } ||
+            FormField.CUSTOM_HEADERS in state.formErrors ||
+            FormField.EXTRA_BODY in state.formErrors
+    var expandedByUser by rememberSaveable { mutableStateOf(initiallyExpanded) }
+    val expanded = expandedByUser || timeoutErrors
+
+    val stateText = stringResource(if (expanded) R.string.state_expanded else R.string.state_collapsed)
+    ListItem(
+        headlineContent = { Text(stringResource(R.string.provider_advanced_http), style = MaterialTheme.typography.titleMedium) },
+        supportingContent = {
+            Text(
+                text = stringResource(R.string.provider_advanced_http_description),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        trailingContent = { Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null) },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        modifier =
+            Modifier
+                .padding(top = 12.dp)
+                .semantics { stateDescription = stateText }
+                .clickable(role = Role.Button) { expandedByUser = !expanded },
+    )
+    if (!expanded) return
+
     EditorTextField(
         form.connectTimeoutSeconds,
         { update { copy(connectTimeoutSeconds = it) } },
@@ -391,9 +459,39 @@ private fun ConnectionSection(
         errors.of(ProblemTarget.TIMEOUTS, FormField.REQUEST_TIMEOUT, wholeNumber),
         KeyboardType.Number,
     )
-    if (openAi) {
-        SwitchRow(R.string.provider_streaming, R.string.provider_streaming_description, form.streaming) { update { copy(streaming = it) } }
+    if (!openAi) return
+
+    if (state.cleartextAvailable) {
+        SwitchRow(R.string.provider_allow_cleartext, R.string.provider_allow_cleartext_description, form.allowCleartextHttp) {
+            update { copy(allowCleartextHttp = it) }
+        }
     }
+    HeaderRowsEditor(
+        rows = form.headers,
+        revealed = state.revealedHeaders,
+        errors = errors.of(ProblemTarget.CUSTOM_HEADERS, FormField.CUSTOM_HEADERS, R.string.provider_problem_headers_format),
+        actions =
+            HeaderRowsActions(
+                onChange = { rows -> update { copy(headers = rows) } },
+                onToggleReveal = actions.onToggleRevealHeader,
+            ),
+    )
+    EditorTextField(
+        form.extraBody,
+        { update { copy(extraBody = it) } },
+        R.string.provider_extra_body,
+        errors.of(ProblemTarget.EXTRA_BODY, FormField.EXTRA_BODY, R.string.provider_problem_extra_body_format),
+        multiline = true,
+    )
+}
+
+@Composable
+private fun ProviderTypeRow(type: LlmProviderName) {
+    ListItem(
+        overlineContent = { Text(stringResource(R.string.provider_field_type), style = MaterialTheme.typography.labelMedium) },
+        headlineContent = { Text(stringResource(type.labelRes()), style = MaterialTheme.typography.bodyLarge) },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+    )
 }
 
 /** The messages to show under a field: validator problems filed under [ProblemTarget]s and the form's own parse errors. */
@@ -447,6 +545,8 @@ private fun CredentialSection(
                 label = if (requiredKey) R.string.provider_credential_input else R.string.provider_credential_input_optional,
                 errors = errors,
                 secret = true,
+                reveal = state.revealApiKey,
+                onToggleReveal = actions.onToggleRevealApiKey,
             )
             if (hasStored) {
                 TextButton(onClick = actions.onKeepCredential) { Text(stringResource(R.string.provider_credential_keep)) }
@@ -458,33 +558,6 @@ private fun CredentialSection(
             Text(text = error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
     }
-}
-
-@Composable
-private fun TestConnection(
-    test: ConnectionTestUiState,
-    onTest: () -> Unit,
-) {
-    OutlinedButton(
-        onClick = onTest,
-        enabled = test != ConnectionTestUiState.Testing,
-        modifier = Modifier.padding(top = 16.dp),
-    ) {
-        Text(stringResource(if (test == ConnectionTestUiState.Testing) R.string.provider_testing else R.string.provider_test_connection))
-    }
-    val (text, isError) =
-        when (test) {
-            ConnectionTestUiState.Idle, ConnectionTestUiState.Testing -> return
-            is ConnectionTestUiState.Success -> stringResource(R.string.provider_test_success, test.latencyMillis) to false
-            ConnectionTestUiState.Invalid -> stringResource(R.string.provider_test_invalid) to true
-            is ConnectionTestUiState.Failure -> stringResource(R.string.provider_test_failure, test.message) to true
-        }
-    Text(
-        text = text,
-        style = MaterialTheme.typography.bodySmall,
-        color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(top = 4.dp),
-    )
 }
 
 @Composable
@@ -520,7 +593,7 @@ private fun ProfileActions(
 }
 
 @Composable
-private fun SectionTitle(
+internal fun SectionTitle(
     @StringRes title: Int,
 ) {
     Text(
@@ -532,7 +605,7 @@ private fun SectionTitle(
 }
 
 @Composable
-private fun StatusText(
+internal fun StatusText(
     @StringRes text: Int,
 ) {
     Text(
@@ -566,7 +639,7 @@ private fun SwitchRow(
 }
 
 @Composable
-private fun EditorTextField(
+internal fun EditorTextField(
     value: String,
     onValueChange: (String) -> Unit,
     @StringRes label: Int,
@@ -574,6 +647,8 @@ private fun EditorTextField(
     keyboardType: KeyboardType = KeyboardType.Text,
     secret: Boolean = false,
     multiline: Boolean = false,
+    reveal: Boolean = false,
+    onToggleReveal: (() -> Unit)? = null,
 ) {
     OutlinedTextField(
         value = value,
@@ -584,8 +659,28 @@ private fun EditorTextField(
         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
         singleLine = !multiline,
         minLines = if (multiline) 3 else 1,
-        keyboardOptions = KeyboardOptions(keyboardType = if (secret) KeyboardType.Password else keyboardType),
-        visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+        keyboardOptions =
+            KeyboardOptions(
+                keyboardType = if (secret) KeyboardType.Password else keyboardType,
+                autoCorrectEnabled = !secret,
+            ),
+        visualTransformation = if (secret && !reveal) PasswordVisualTransformation() else VisualTransformation.None,
+        trailingIcon =
+            if (secret && onToggleReveal != null) {
+                {
+                    IconButton(onClick = onToggleReveal) {
+                        Icon(
+                            imageVector = if (reveal) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription =
+                                stringResource(
+                                    if (reveal) R.string.provider_secret_hide else R.string.provider_secret_show,
+                                ),
+                        )
+                    }
+                }
+            } else {
+                null
+            },
         shape = if (multiline) RoundedCornerShape(24.dp) else CircleShape,
     )
 }
@@ -657,6 +752,8 @@ private fun ProfileProblem.target(form: ProviderForm): ProblemTarget =
         is ProfileProblem.InvalidHeaderName -> headerTarget(name, form)
         is ProfileProblem.ReservedHeaderName -> headerTarget(name, form)
         is ProfileProblem.InvalidHeaderValue -> headerTarget(name, form)
+        is ProfileProblem.HeaderDefinedTwice -> ProblemTarget.CUSTOM_HEADERS
+        is ProfileProblem.MissingSecretHeader -> ProblemTarget.CUSTOM_HEADERS
         is ProfileProblem.ReservedBodyKey -> ProblemTarget.EXTRA_BODY
     }
 
@@ -694,6 +791,8 @@ private fun ProfileProblem.message(): String =
         is ProfileProblem.InvalidHeaderName -> stringResource(R.string.provider_problem_header_name, name)
         is ProfileProblem.ReservedHeaderName -> stringResource(R.string.provider_problem_header_reserved, name)
         is ProfileProblem.InvalidHeaderValue -> stringResource(R.string.provider_problem_header_value, name)
+        is ProfileProblem.HeaderDefinedTwice -> stringResource(R.string.provider_problem_header_duplicate, name)
+        is ProfileProblem.MissingSecretHeader -> stringResource(R.string.provider_problem_secret_header_missing, name)
         is ProfileProblem.ReservedBodyKey -> stringResource(R.string.provider_problem_body_reserved, key)
     }
 

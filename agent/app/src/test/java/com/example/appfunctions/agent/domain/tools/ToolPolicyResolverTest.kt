@@ -28,7 +28,8 @@ class ToolPolicyResolverTest {
         user: Map<ToolRef, ToolPolicy> = emptyMap(),
         bundled: Map<ToolRef, ToolPolicy> = emptyMap(),
         rules: ConfirmationRules = ConfirmationRules(),
-    ) = ToolPolicyResolver(ToolPolicySettings(user), bundled, rules)
+        alwaysAllowed: Set<ToolRef> = emptySet(),
+    ) = ToolPolicyResolver(ToolPolicySettings(user, alwaysAllowed), bundled, rules)
 
     @Test
     fun anUnclassifiedFunctionIsUnknownSequentialAndAskedAbout() {
@@ -128,5 +129,57 @@ class ToolPolicyResolverTest {
             assertFalse(resolved.needsConfirmation)
             assertFalse(resolved.runsInParallel)
         }
+    }
+
+    @Test
+    fun askedByRule_isSeparateFromTheFunctionsOwnFlag() {
+        val ref = ToolRef("com.notes", "create")
+        val own = ToolPolicyResolver(ToolPolicySettings(mapOf(ref to ToolPolicy(RiskCategory.READ_ONLY, requiresConfirmation = true))))
+        val rule = ToolPolicyResolver(ToolPolicySettings(mapOf(ref to ToolPolicy(RiskCategory.DESTRUCTIVE))))
+
+        val byOwnFlag = own.resolve(ref, ToolKind.APP_FUNCTION)
+        assertEquals(true, byOwnFlag.needsConfirmation)
+        assertEquals(false, byOwnFlag.askedByRule)
+
+        val byRule = rule.resolve(ref, ToolKind.APP_FUNCTION)
+        assertEquals(true, byRule.needsConfirmation)
+        assertEquals(true, byRule.askedByRule)
+    }
+
+    @Test
+    fun anAlwaysAllowedFunctionIsNotAskedAboutWhateverItsRisk() {
+        RiskCategory.entries.forEach { risk ->
+            val resolved = resolver(user = mapOf(ref to ToolPolicy(risk)), alwaysAllowed = setOf(ref)).resolve(ref, ToolKind.APP_FUNCTION)
+
+            assertFalse(risk.name, resolved.needsConfirmation)
+            assertTrue(risk.name, resolved.alwaysAllowed)
+        }
+    }
+
+    @Test
+    fun anAlwaysAllowedFunctionKeepsBeingAskedByRuleSoTheChoiceCanBeShownAndRevoked() {
+        val resolved = resolver(alwaysAllowed = setOf(ref)).resolve(ref, ToolKind.APP_FUNCTION)
+
+        assertTrue(resolved.askedByRule)
+        assertFalse(resolved.needsConfirmation)
+    }
+
+    @Test
+    fun anAlwaysAllowedFunctionOnlyCoversItself() {
+        val resolver = resolver(alwaysAllowed = setOf(ref))
+
+        assertTrue(resolver.resolve(other, ToolKind.APP_FUNCTION).needsConfirmation)
+        assertFalse(resolver.resolve(other, ToolKind.APP_FUNCTION).alwaysAllowed)
+    }
+
+    @Test
+    fun anAlwaysAllowedConfirmationFlagDoesNotAsk() {
+        val resolved =
+            resolver(
+                user = mapOf(ref to ToolPolicy(RiskCategory.READ_ONLY, requiresConfirmation = true)),
+                alwaysAllowed = setOf(ref),
+            ).resolve(ref, ToolKind.APP_FUNCTION)
+
+        assertFalse(resolved.needsConfirmation)
     }
 }

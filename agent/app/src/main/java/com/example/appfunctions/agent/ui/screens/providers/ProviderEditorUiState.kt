@@ -17,20 +17,38 @@ package com.example.appfunctions.agent.ui.screens.providers
 
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.domain.providers.CredentialState
+import com.example.appfunctions.agent.domain.providers.DiagnosticScope
+import com.example.appfunctions.agent.domain.providers.DiagnosticsReport
 import com.example.appfunctions.agent.llm.configuration.ProfileProblem
+import com.example.appfunctions.agent.llm.core.LlmError
 
 /** Progress and outcome of testing the profile being edited against its server. */
 sealed interface ConnectionTestUiState {
     data object Idle : ConnectionTestUiState
 
-    data object Testing : ConnectionTestUiState
-
-    data class Success(val latencyMillis: Long) : ConnectionTestUiState
+    data class Running(val scope: DiagnosticScope) : ConnectionTestUiState
 
     /** The draft has problems, so no request was made. */
     data object Invalid : ConnectionTestUiState
 
-    data class Failure(val message: String) : ConnectionTestUiState
+    data class Done(val report: DiagnosticsReport) : ConnectionTestUiState
+}
+
+/** The models the server offered for the profile being edited; loaded only when the person asks. */
+sealed interface ModelListUiState {
+    data object Idle : ModelListUiState
+
+    data object Loading : ModelListUiState
+
+    data class Loaded(val models: List<String>) : ModelListUiState
+
+    /** The server has no model listing, so the ID has to be typed. */
+    data object Unsupported : ModelListUiState
+
+    /** The draft has problems, so no request was made. */
+    data object Invalid : ModelListUiState
+
+    data class Failed(val error: LlmError) : ModelListUiState
 }
 
 /**
@@ -70,5 +88,8 @@ data class ProviderEditorUiState(
     val canSave: Boolean = false,
     val isSaving: Boolean = false,
     val connectionTest: ConnectionTestUiState = ConnectionTestUiState.Idle,
+    val modelList: ModelListUiState = ModelListUiState.Idle,
+    val revealApiKey: Boolean = false,
+    val revealedHeaders: Set<Long> = emptySet(),
     val exit: EditorExit? = null,
 )

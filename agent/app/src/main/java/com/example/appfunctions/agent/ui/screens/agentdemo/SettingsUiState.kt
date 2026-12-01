@@ -27,6 +27,8 @@ data class SettingsUiState(
     val progressiveToolDisclosure: Boolean = true,
     val geminiLiveVoice: GeminiLiveVoice = GeminiLiveVoice.DEFAULT,
     val providers: List<ProviderProfileItem> = emptyList(),
+    /** Profiles whose connection is being checked right now. */
+    val checkingProviders: Set<String> = emptySet(),
     val agentLoopLimits: AgentLoopLimits = AgentLoopLimits(),
     val confirmationRules: ConfirmationRules = ConfirmationRules(),
 )

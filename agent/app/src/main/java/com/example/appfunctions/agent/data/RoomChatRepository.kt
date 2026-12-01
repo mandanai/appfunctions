@@ -46,6 +46,23 @@ class RoomChatRepository
             chatDao.updateMessageStatus(messageId, status)
         }
 
+        override suspend fun updateMessageStats(
+            messageId: String,
+            durationMillis: Long?,
+            promptTokens: Int?,
+            completionTokens: Int?,
+            totalTokens: Int?,
+        ) {
+            chatDao.updateMessageStats(messageId, durationMillis, promptTokens, completionTokens, totalTokens)
+        }
+
+        override suspend fun updateConfirmationDecision(
+            confirmationId: String,
+            decision: String,
+        ) {
+            chatDao.updateConfirmationDecision(confirmationId, decision)
+        }
+
         override suspend fun createThread(thread: ThreadEntity) {
             chatDao.insertThread(thread)
         }

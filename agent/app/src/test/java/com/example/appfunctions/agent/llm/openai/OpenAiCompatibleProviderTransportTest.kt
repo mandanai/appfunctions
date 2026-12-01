@@ -37,6 +37,7 @@ import com.example.appfunctions.agent.llm.core.LlmError
 import com.example.appfunctions.agent.llm.core.LlmRequest
 import com.example.appfunctions.agent.llm.core.LlmResponse
 import com.example.appfunctions.agent.llm.core.LlmStreamEvent
+import com.example.appfunctions.agent.llm.core.ModelProbeResult
 import com.example.appfunctions.agent.llm.core.NetworkFailureKind
 import com.example.appfunctions.agent.llm.transport.RetryPolicy
 import io.ktor.client.HttpClient
@@ -97,6 +98,7 @@ class OpenAiCompatibleProviderTransportTest {
         baseUrl: String = URL,
         apiKey: String? = "sk-test",
         policy: RetryPolicy = RetryPolicy(),
+        secretHeaders: Map<String, String> = emptyMap(),
         customize: (ProviderProfile) -> ProviderProfile = { it },
         handler: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData,
     ): OpenAiCompatibleProvider {
@@ -121,7 +123,7 @@ class OpenAiCompatibleProviderTransportTest {
                 ),
             )
         return OpenAiCompatibleProvider(
-            ProviderConfiguration.OpenAiCompatible(profile, baseUrl, apiKey?.let(::Secret)),
+            ProviderConfiguration.OpenAiCompatible(profile, baseUrl, apiKey?.let(::Secret), secretHeaders.mapValues { Secret(it.value) }),
             client,
             OpenAiToolRenderer(),
             retryPolicy = policy,
@@ -239,6 +241,41 @@ class OpenAiCompatibleProviderTransportTest {
         }
 
     @Test
+    fun `secret headers are sent, including credential-like names`() =
+        runTest {
+            val secrets = mapOf("X-Api-Key" to "header-secret-1", "X-Tenant" to "header-secret-2")
+            provider(secretHeaders = secrets) { json(ok) }.chat(request())
+
+            val sent = captured.single().headers
+            assertEquals("header-secret-1", sent["X-Api-Key"])
+            assertEquals("header-secret-2", sent["X-Tenant"])
+            assertEquals("Bearer sk-test", sent["Authorization"])
+        }
+
+    @Test
+    fun `a secret header cannot replace the credential or a transport header`() =
+        runTest {
+            val secrets = mapOf("Authorization" to "stolen", "Host" to "evil.example", "X-Split" to "a\r\nX-Injected: 1")
+            provider(secretHeaders = secrets) { json(ok) }.chat(request())
+
+            val sent = captured.single().headers
+            assertEquals("Bearer sk-test", sent["Authorization"])
+            listOf("Host", "X-Split", "X-Injected").forEach { assertNull(it, sent[it]) }
+        }
+
+    @Test
+    fun `a dropped secret header is logged by name only`() =
+        runTest {
+            val messages = mutableListOf<String>()
+            every { Log.w(any<String>(), capture(messages)) } returns 0
+
+            provider(secretHeaders = mapOf("Host" to "never-log-this-value")) { json(ok) }.chat(request())
+
+            assertTrue(messages.any { it.contains("Host") })
+            assertTrue(messages.none { it.contains("never-log-this-value") })
+        }
+
+    @Test
     fun `a stored key with control characters is reported and nothing is sent`() =
         runTest {
             val provider = provider(apiKey = "sk-\nbad") { json(ok) }
@@ -320,6 +357,60 @@ class OpenAiCompatibleProviderTransportTest {
                 }.errorOf()
             assertTrue(error is LlmError.RateLimited)
             assertEquals(1, captured.size)
+        }
+
+    @Test
+    fun `an exhausted quota is flagged, and a plain rate limit is not`() =
+        runTest {
+            val quota =
+                provider {
+                    json("""{"error":{"code":"insufficient_quota","message":"billing"}}""", HttpStatusCode.TooManyRequests)
+                }.errorOf()
+            assertTrue((quota as LlmError.RateLimited).quotaExhausted)
+
+            val plain = provider { json("""{"error":{"message":"slow down"}}""", HttpStatusCode.TooManyRequests) }.errorOf()
+            assertFalse((plain as LlmError.RateLimited).quotaExhausted)
+        }
+
+    @Test
+    fun `a probe is never retried while a chat is`() =
+        runTest {
+            provider { json("""{"error":{"message":"busy"}}""", HttpStatusCode.ServiceUnavailable) }.chat(request())
+            assertEquals(3, captured.size)
+
+            captured.clear()
+            waits.clear()
+            val response = provider { json("""{"error":{"message":"busy"}}""", HttpStatusCode.ServiceUnavailable) }.probe(request())
+
+            assertTrue((response as LlmResponse.Failure).error is LlmError.Server)
+            assertEquals(1, captured.size)
+            assertTrue(waits.isEmpty())
+        }
+
+    @Test
+    fun `a probe of the model list reports what the server lists and nothing the profile adds`() =
+        runTest {
+            val models = """{"data":[{"id":"b"},{"id":"a"}]}"""
+            val result = provider(customize = { it.copy(modelId = "mine") }) { json(models) }.probeModels()
+
+            assertEquals(ModelProbeResult.Listed(listOf("a", "b")), result)
+            assertEquals(1, captured.size)
+        }
+
+    @Test
+    fun `a server with no model list is reported as not listing, even when the profile names a model`() =
+        runTest {
+            val notFound = provider(customize = { it.copy(modelId = "mine") }) { json("""{"error":"nope"}""", HttpStatusCode.NotFound) }
+
+            assertEquals(ModelProbeResult.NotListed, notFound.probeModels())
+        }
+
+    @Test
+    fun `a failing model list probe reports the error`() =
+        runTest {
+            val result = provider { json("""{"error":{"message":"bad key"}}""", HttpStatusCode.Unauthorized) }.probeModels()
+
+            assertTrue((result as ModelProbeResult.Failure).error is LlmError.Authentication)
         }
 
     @Test

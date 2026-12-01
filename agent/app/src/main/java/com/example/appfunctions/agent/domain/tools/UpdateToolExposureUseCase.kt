@@ -43,6 +43,34 @@ class UpdateToolExposureUseCase
             policy: ToolPolicy,
         ) = settingsRepository.setToolPolicy(function, policy.normalized())
 
+        /**
+         * Applies an [ExecutionMode] to [function]. Allowing it only lifts the function's own confirmation flag, and nothing is
+         * written when it was not set, so a bundled classification is not turned into an override. Asking or blocking it ends an
+         * always-allow, and asks by setting the flag only when neither a rule nor the flag already does.
+         */
+        suspend fun setExecutionMode(
+            function: InspectedFunction,
+            mode: ExecutionMode,
+        ) {
+            val ref = function.ref
+            val current = function.policy
+            when (mode) {
+                ExecutionMode.BLOCK -> {
+                    setFunctionHidden(ref, hidden = true)
+                    if (function.alwaysAllowed) settingsRepository.setToolAlwaysAllowed(ref, false)
+                }
+                ExecutionMode.ALLOW -> {
+                    setFunctionHidden(ref, hidden = false)
+                    if (current.requiresConfirmation) setPolicy(ref, current.copy(requiresConfirmation = false))
+                }
+                ExecutionMode.ASK -> {
+                    setFunctionHidden(ref, hidden = false)
+                    if (function.alwaysAllowed) settingsRepository.setToolAlwaysAllowed(ref, false)
+                    if (!function.askedByRule && !current.requiresConfirmation) setPolicy(ref, current.copy(requiresConfirmation = true))
+                }
+            }
+        }
+
         /** Drops the person's classification of [function], so the bundled one, or none, applies again. */
         suspend fun clearPolicy(function: ToolRef) = settingsRepository.clearToolPolicy(function)
 

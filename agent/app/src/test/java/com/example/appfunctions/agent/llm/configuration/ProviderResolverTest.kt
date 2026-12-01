@@ -53,6 +53,38 @@ class ProviderResolverTest {
     )
 
     @Test
+    fun secretHeaders_areLoadedIntoTheConfiguration() =
+        runTest {
+            val profile = openAi().copy(secretHeaderNames = setOf("X-Token"))
+            credentials.put(profile.secretHeaderRef("X-Token"), Secret("header-value"))
+
+            val result = resolver().resolve(profile)
+
+            val configuration = (result as ProviderResolution.Ready).configuration as ProviderConfiguration.OpenAiCompatible
+            assertEquals("header-value", configuration.secretHeaders.getValue("X-Token").reveal())
+            assertFalse(configuration.toString().contains("header-value"))
+            assertFalse(configuration.profile.toString().contains("header-value"))
+        }
+
+    @Test
+    fun secretHeaderWithoutAStoredValue_isCredentialMissing() =
+        runTest {
+            val profile = openAi().copy(secretHeaderNames = setOf("X-Token"), authHeader = AuthHeader.None)
+
+            val result = resolver().resolve(profile)
+
+            assertTrue(result is ProviderResolution.CredentialMissing)
+        }
+
+    @Test
+    fun profileToString_neverPrintsCustomHeaderValues() {
+        val profile = openAi().copy(customHeaders = mapOf("X-Org" to "acme-secret-ish"))
+
+        assertFalse(profile.toString().contains("acme-secret-ish"))
+        assertTrue(profile.toString().contains("X-Org"))
+    }
+
+    @Test
     fun gemini_withStoredCredential_isReady() =
         runTest {
             credentials.put(geminiRef, Secret("gem-key"))

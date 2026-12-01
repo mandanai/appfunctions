@@ -20,8 +20,11 @@ import androidx.compose.ui.tooling.preview.Preview
 import com.android.tools.screenshot.PreviewTest
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.ServiceTier
+import com.example.appfunctions.agent.domain.providers.ConnectionTestSummary
+import com.example.appfunctions.agent.domain.providers.DiagnosticScope
 import com.example.appfunctions.agent.domain.providers.ProfileStatus
 import com.example.appfunctions.agent.domain.providers.ProviderProfileItem
+import com.example.appfunctions.agent.domain.providers.TestOutcome
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.gemini.live.GeminiLiveVoice
 
@@ -76,11 +79,23 @@ fun SettingsScreenProvidersScreenshotPreview() {
     SettingsWithProviders(
         listOf(
             ProviderProfileItem(previewGemini, ProfileStatus.CREDENTIAL_MISSING, isActive = false),
-            ProviderProfileItem(previewLocal, ProfileStatus.READY, isActive = true),
+            ProviderProfileItem(
+                previewLocal,
+                ProfileStatus.READY,
+                isActive = true,
+                lastTest = ConnectionTestSummary(TestOutcome.PASSED, DiagnosticScope.FULL, completedAtMillis = 0),
+            ),
+            ProviderProfileItem(
+                previewLocal.copy(id = "slow", displayName = "Gateway", modelId = "gpt-x"),
+                ProfileStatus.READY,
+                isActive = false,
+                lastTest = ConnectionTestSummary(TestOutcome.WARNING, DiagnosticScope.CHECK, completedAtMillis = 0),
+            ),
             ProviderProfileItem(
                 previewLocal.copy(id = "broken", displayName = "Staging server", baseUrl = "http://example.com/v1", modelId = null),
                 ProfileStatus.INCOMPLETE,
                 isActive = false,
+                lastTest = ConnectionTestSummary(TestOutcome.FAILED, DiagnosticScope.CHECK, completedAtMillis = 0),
             ),
         ),
     )

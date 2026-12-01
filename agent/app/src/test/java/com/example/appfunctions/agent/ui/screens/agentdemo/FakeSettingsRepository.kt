@@ -110,12 +110,22 @@ class FakeSettingsRepository : SettingsRepository {
         function: ToolRef,
         policy: ToolPolicy,
     ) {
-        val current = _toolPolicies.value.overrides
-        _toolPolicies.value = ToolPolicySettings(current + (function to policy))
+        val current = _toolPolicies.value
+        _toolPolicies.value = current.copy(overrides = current.overrides + (function to policy))
     }
 
     override suspend fun clearToolPolicy(function: ToolRef) {
-        _toolPolicies.value = ToolPolicySettings(_toolPolicies.value.overrides - function)
+        val current = _toolPolicies.value
+        _toolPolicies.value = current.copy(overrides = current.overrides - function)
+    }
+
+    override suspend fun setToolAlwaysAllowed(
+        function: ToolRef,
+        allowed: Boolean,
+    ) {
+        val current = _toolPolicies.value
+        _toolPolicies.value =
+            current.copy(alwaysAllowed = if (allowed) current.alwaysAllowed + function else current.alwaysAllowed - function)
     }
 
     private val _confirmationRules = MutableStateFlow(ConfirmationRules())

@@ -28,6 +28,7 @@ import com.example.appfunctions.agent.llm.configuration.CredentialRef
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.configuration.ProviderProfileJson
 import com.example.appfunctions.agent.llm.configuration.Secret
+import com.example.appfunctions.agent.llm.configuration.secretHeaderRef
 import com.example.appfunctions.agent.security.TransportPolicy
 import io.mockk.every
 import io.mockk.mockkStatic
@@ -147,6 +148,20 @@ class DataStoreProviderProfileRepositoryTest {
 
             assertNull(repository.get("p1"))
             assertNull(credentials.get(CredentialRef("p1")))
+        }
+
+    @Test
+    fun delete_alsoRemovesTheValuesOfItsSecretHeaders() =
+        runTest {
+            val profile = openAiProfile().copy(secretHeaderNames = setOf("X-Token", "X-Tenant"))
+            repository.upsert(profile)
+            credentials.put(profile.secretHeaderRef("X-Token"), Secret("a"))
+            credentials.put(profile.secretHeaderRef("X-Tenant"), Secret("b"))
+
+            assertTrue(repository.delete("p1"))
+
+            assertNull(credentials.get(profile.secretHeaderRef("X-Token")))
+            assertNull(credentials.get(profile.secretHeaderRef("X-Tenant")))
         }
 
     @Test

@@ -31,7 +31,7 @@ import com.example.appfunctions.agent.data.db.entities.ToolExecutionEntity
 
 @Database(
     entities = [ThreadEntity::class, MessageEntity::class, ConversationItemEntity::class, ToolExecutionEntity::class],
-    version = 8,
+    version = 9,
     exportSchema = true,
 )
 @TypeConverters(MessageAttachmentConverter::class, LlmModelConverter::class, ProviderProfileConverter::class)

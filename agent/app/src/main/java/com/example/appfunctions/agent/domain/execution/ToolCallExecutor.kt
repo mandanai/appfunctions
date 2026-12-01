@@ -70,6 +70,8 @@ class ToolExecutionContext(
     val ledger: TurnLedger,
     val policies: ToolPolicyResolver = ToolPolicyResolver.DEFAULT,
     val confirmationGate: ConfirmationGate? = null,
+    /** Whether the person has always allowed a function since [policies] was resolved, so a grant given mid-turn applies at once. */
+    val alwaysAllowed: suspend (ToolRef) -> Boolean = { false },
     val clock: TurnClock = TurnClock(),
     /** Whether a call that returns an action for the user ends the batch; a voice session carries on instead. */
     val stopsAfterPendingIntent: Boolean = true,
@@ -125,7 +127,10 @@ private class Performed(
     val discovery: ExecuteAppFunctionResult.ToolsDiscovered? = null,
     val pendingIntent: PendingIntent? = null,
     val journalOpen: Boolean = false,
-)
+) {
+    /** How long [ToolCallExecutor] took to run the call, set once it has. */
+    var durationMillis: Long? = null
+}
 
 /** Validates, runs and records the tool calls of one assistant message, whichever provider made them. */
 class ToolCallExecutor
@@ -310,6 +315,7 @@ class ToolCallExecutor
                     )
                     return false
                 }
+                if (reason == ConfirmationReason.POLICY && context.alwaysAllowed(prepared.ref)) return true
                 val gate = context.confirmationGate
                 val decision =
                     if (gate == null) {
@@ -516,8 +522,13 @@ class ToolCallExecutor
                 )
             }
 
-            /** Runs one prepared call. It touches no shared state, so calls that may run together can. */
+            /** Runs one prepared call and times it. It touches no shared state, so calls that may run together can. */
             private suspend fun perform(prepared: Prepared): Performed {
+                val started = context.clock.nowMillis()
+                return performCall(prepared).also { it.durationMillis = context.clock.nowMillis() - started }
+            }
+
+            private suspend fun performCall(prepared: Prepared): Performed {
                 val toolCall = prepared.toolCall
                 val matchingTool = prepared.declaration.source
                 val sideEffecting = prepared.policy.isSideEffecting
@@ -671,11 +682,17 @@ class ToolCallExecutor
                 }
                 val data = performed.data
                 val discovery = performed.discovery
+
+                fun ToolOutput.timed() = if (durationMillis == null) copy(durationMillis = performed.durationMillis) else this
                 when {
                     data != null -> {
                         val resultImages = loadResultImagesUseCase(matchingTool, data)
                         val content = capped(data.formattedJson + resultImages.skipped.toNotes())
-                        emit(ToolOutput(toolCall.functionId, toolCall.callId, content, resultImages.images), prepared.key, sideEffecting)
+                        emit(
+                            ToolOutput(toolCall.functionId, toolCall.callId, content, resultImages.images).timed(),
+                            prepared.key,
+                            sideEffecting,
+                        )
                         data.toAttachment()?.let(attachments::add)
                     }
                     discovery != null -> {
@@ -688,13 +705,13 @@ class ToolCallExecutor
                                 toolCall.functionId,
                                 toolCall.callId,
                                 ToolDiscoveryTools.withBudgetShortfall(discovery.formattedJson, leftOut.map { it.id }),
-                            ),
+                            ).timed(),
                             prepared.key,
                             sideEffecting,
                         )
                         discoveredTools.addAll(declared)
                     }
-                    else -> emit(checkNotNull(performed.output), prepared.key, sideEffecting)
+                    else -> emit(checkNotNull(performed.output).timed(), prepared.key, sideEffecting)
                 }
                 performed.pendingIntent?.let { pendingActions += PendingAction(toolCall.callId, it) }
                 if (performed.journalOpen) finishJournal(toolCall.callId, sideEffecting)

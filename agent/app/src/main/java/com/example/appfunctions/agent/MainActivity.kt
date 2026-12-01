@@ -58,15 +58,19 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import androidx.navigation.navDeepLink
+import com.example.appfunctions.agent.domain.tools.ToolRef
 import com.example.appfunctions.agent.ui.screens.agentdemo.AgentDemoScreen
 import com.example.appfunctions.agent.ui.screens.agentdemo.ConnectedAppsScreen
 import com.example.appfunctions.agent.ui.screens.agentdemo.SettingsScreen
 import com.example.appfunctions.agent.ui.screens.debugging.DebuggingScreen
+import com.example.appfunctions.agent.ui.screens.debugging.DebuggingViewModel
 import com.example.appfunctions.agent.ui.screens.main.AppStatus
 import com.example.appfunctions.agent.ui.screens.main.MainViewModel
 import com.example.appfunctions.agent.ui.screens.main.StatusWarningDialog
 import com.example.appfunctions.agent.ui.screens.providers.ProviderEditorScreen
 import com.example.appfunctions.agent.ui.screens.providers.ProviderEditorViewModel
+import com.example.appfunctions.agent.ui.screens.tools.FunctionDetailScreen
+import com.example.appfunctions.agent.ui.screens.tools.FunctionDetailViewModel
 import com.example.appfunctions.agent.ui.screens.tools.ToolExposureScreen
 import com.example.appfunctions.agent.ui.theme.AppFunctionsAgentTheme
 import dagger.hilt.android.AndroidEntryPoint
@@ -114,9 +118,25 @@ class MainActivity : ComponentActivity() {
         const val DEEPLINK_URI_PATTERN =
             "$DEEPLINK_SCHEME://$DEEPLINK_HOST_CHAT?$ARG_THREAD_ID={$ARG_THREAD_ID}"
         const val EXTRA_INSTRUMENTATION_ERROR = "EXTRA_INSTRUMENTATION_ERROR"
+        const val ROUTE_DEBUGGING =
+            "debugging?${DebuggingViewModel.ARG_PACKAGE}={${DebuggingViewModel.ARG_PACKAGE}}" +
+                "&${DebuggingViewModel.ARG_FUNCTION}={${DebuggingViewModel.ARG_FUNCTION}}"
+        const val ROUTE_FUNCTION_DETAIL =
+            "settings/tools/function?${FunctionDetailViewModel.ARG_PACKAGE}={${FunctionDetailViewModel.ARG_PACKAGE}}" +
+                "&${FunctionDetailViewModel.ARG_FUNCTION}={${FunctionDetailViewModel.ARG_FUNCTION}}"
         const val ROUTE_PROVIDER_EDITOR =
             "settings/provider?${ProviderEditorViewModel.ARG_PROFILE_ID}={${ProviderEditorViewModel.ARG_PROFILE_ID}}" +
                 "&${ProviderEditorViewModel.ARG_NEW_TYPE}={${ProviderEditorViewModel.ARG_NEW_TYPE}}"
+
+        /** The route that opens the Debugging tab on [function], expanded and ready to run by hand. */
+        fun debuggingRoute(function: ToolRef): String =
+            "debugging?${DebuggingViewModel.ARG_PACKAGE}=${Uri.encode(function.packageName)}" +
+                "&${DebuggingViewModel.ARG_FUNCTION}=${Uri.encode(function.functionId)}"
+
+        /** The route that opens the details of [function]; ids such as `AppFunctions#send` hold a `#`, so they are encoded. */
+        fun functionDetailRoute(function: ToolRef): String =
+            "settings/tools/function?${FunctionDetailViewModel.ARG_PACKAGE}=${Uri.encode(function.packageName)}" +
+                "&${FunctionDetailViewModel.ARG_FUNCTION}=${Uri.encode(function.functionId)}"
 
         /** The route that opens the profile editor on an existing [profileId], or on a new profile of [newType]. */
         fun providerEditorRoute(
@@ -250,10 +270,25 @@ fun MainScreen(
     ) { innerPadding ->
         NavHost(
             navController = navController,
-            startDestination = "debugging",
+            startDestination = MainActivity.ROUTE_DEBUGGING,
             modifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding),
         ) {
-            composable("debugging") { DebuggingScreen() }
+            composable(
+                route = MainActivity.ROUTE_DEBUGGING,
+                arguments =
+                    listOf(
+                        navArgument(DebuggingViewModel.ARG_PACKAGE) {
+                            type = NavType.StringType
+                            nullable = true
+                            defaultValue = null
+                        },
+                        navArgument(DebuggingViewModel.ARG_FUNCTION) {
+                            type = NavType.StringType
+                            nullable = true
+                            defaultValue = null
+                        },
+                    ),
+            ) { DebuggingScreen() }
             composable(
                 route = MainActivity.ROUTE_AGENT_DEMO,
                 arguments =
@@ -306,7 +341,28 @@ fun MainScreen(
                 ConnectedAppsScreen(onBack = { navController.popBackStack() })
             }
             composable("tool_exposure") {
-                ToolExposureScreen(onBack = { navController.popBackStack() })
+                ToolExposureScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenFunction = { navController.navigate(MainActivity.functionDetailRoute(it)) },
+                )
+            }
+            composable(
+                route = MainActivity.ROUTE_FUNCTION_DETAIL,
+                arguments =
+                    listOf(
+                        navArgument(FunctionDetailViewModel.ARG_PACKAGE) { type = NavType.StringType },
+                        navArgument(FunctionDetailViewModel.ARG_FUNCTION) { type = NavType.StringType },
+                    ),
+            ) {
+                FunctionDetailScreen(
+                    onBack = { navController.popBackStack() },
+                    onTestFunction = { function ->
+                        navController.navigate(MainActivity.debuggingRoute(function)) {
+                            popUpTo(navController.graph.findStartDestination().id) { inclusive = true }
+                            launchSingleTop = true
+                        }
+                    },
+                )
             }
         }
     }

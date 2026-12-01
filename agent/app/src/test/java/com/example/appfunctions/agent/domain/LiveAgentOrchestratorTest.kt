@@ -216,6 +216,7 @@ class LiveAgentOrchestratorTest {
                     role = MessageRole.ASSISTANT,
                     textContent = message,
                     processingStatus = MessageProcessingStatus.FAILED,
+                    notice = any(),
                 )
             }
         }
@@ -247,6 +248,7 @@ class LiveAgentOrchestratorTest {
                     role = MessageRole.ASSISTANT,
                     textContent = MISSING_CREDENTIAL,
                     processingStatus = MessageProcessingStatus.FAILED,
+                    notice = any(),
                 )
             }
         }
@@ -395,6 +397,7 @@ class LiveAgentOrchestratorTest {
                 events.add("teardown1_flush_begin")
                 allowTeardown1Finish.await()
                 events.add("teardown1_flush_end")
+                "message-id"
             }
 
             val ch1 = Channel<LiveLlmEvent>(Channel.UNLIMITED)
@@ -628,6 +631,7 @@ class LiveAgentOrchestratorTest {
                     textContent =
                         "Live session error: WebSocket closed by server (code=1011): Internal error",
                     processingStatus = MessageProcessingStatus.FAILED,
+                    notice = any(),
                 )
             }
         }
@@ -751,6 +755,7 @@ class LiveAgentOrchestratorTest {
                     role = MessageRole.ASSISTANT,
                     textContent = "Launched makeCall (com.example.notes)",
                     processingStatus = MessageProcessingStatus.PROCESSED,
+                    notice = any(),
                 )
             }
             coVerify {
@@ -881,6 +886,7 @@ class LiveAgentOrchestratorTest {
                     textContent =
                         "Failed to launch makeCall (com.example.chat): PendingIntent canceled",
                     processingStatus = MessageProcessingStatus.FAILED,
+                    notice = any(),
                 )
             }
             val outputs = fakeSession.sentToolOutputs.single()

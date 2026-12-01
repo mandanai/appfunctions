@@ -69,6 +69,8 @@ import com.example.appfunctions.agent.R
 import com.example.appfunctions.agent.domain.tools.ClassificationSource
 import com.example.appfunctions.agent.domain.tools.ConfirmationRules
 import com.example.appfunctions.agent.domain.tools.ExclusionReason
+import com.example.appfunctions.agent.domain.tools.ExecutionMode
+import com.example.appfunctions.agent.domain.tools.FunctionFilter
 import com.example.appfunctions.agent.domain.tools.InspectedApp
 import com.example.appfunctions.agent.domain.tools.InspectedFunction
 import com.example.appfunctions.agent.domain.tools.RiskCategory
@@ -86,6 +88,7 @@ import java.util.Date
 @Composable
 fun ToolExposureScreen(
     onBack: () -> Unit,
+    onOpenFunction: (ToolRef) -> Unit = {},
     viewModel: ToolExposureViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -100,6 +103,10 @@ fun ToolExposureScreen(
         onProfileSelected = viewModel::onProfileSelected,
         onToggleExpanded = viewModel::onToggleExpanded,
         onRefresh = viewModel::onRefresh,
+        onQueryChange = viewModel::onQueryChange,
+        onFilterChange = viewModel::onFilterChange,
+        onExecutionModeChange = viewModel::onExecutionModeChange,
+        onOpenFunction = onOpenFunction,
     )
 }
 
@@ -117,6 +124,10 @@ fun ToolExposureScreenContent(
     onToggleExpanded: (ToolRef) -> Unit,
     onRefresh: () -> Unit,
     formatTime: (Long) -> String = ::deviceTime,
+    onQueryChange: (String) -> Unit = {},
+    onFilterChange: (FunctionFilter) -> Unit = {},
+    onExecutionModeChange: (InspectedFunction, ExecutionMode) -> Unit = { _, _ -> },
+    onOpenFunction: (ToolRef) -> Unit = {},
 ) {
     val inspection = uiState.inspection
     Scaffold(
@@ -151,10 +162,15 @@ fun ToolExposureScreenContent(
             }
             item(key = "preview") { PreviewSection(inspection, onProfileSelected) }
             item(key = "refresh") { RefreshRow(inspection, uiState.isRefreshing, formatTime, onRefresh) }
+            item(key = "search") { SearchAndFilter(uiState.query, uiState.filter, onQueryChange, onFilterChange) }
             if (inspection.isLoaded && inspection.apps.isEmpty()) {
                 item(key = "empty") { Text(stringResource(R.string.tool_exposure_empty), style = MaterialTheme.typography.bodyMedium) }
+            } else if (uiState.isFiltering && uiState.visibleApps.isEmpty()) {
+                item(
+                    key = "no-match",
+                ) { Text(stringResource(R.string.tool_search_no_results), style = MaterialTheme.typography.bodyMedium) }
             }
-            items(inspection.apps, key = { it.packageName }) { app ->
+            items(uiState.visibleApps, key = { it.packageName }) { app ->
                 AppSection(
                     app = app,
                     allowlistMode = inspection.settings.mode == ToolExposureMode.ALLOWLIST,
@@ -164,6 +180,8 @@ fun ToolExposureScreenContent(
                     onPolicyChange = onPolicyChange,
                     onPolicyClear = onPolicyClear,
                     onToggleExpanded = onToggleExpanded,
+                    onExecutionModeChange = onExecutionModeChange,
+                    onOpenFunction = onOpenFunction,
                 )
             }
         }
@@ -302,6 +320,8 @@ private fun AppSection(
     onPolicyChange: (ToolRef, ToolPolicy) -> Unit,
     onPolicyClear: (ToolRef) -> Unit,
     onToggleExpanded: (ToolRef) -> Unit,
+    onExecutionModeChange: (InspectedFunction, ExecutionMode) -> Unit,
+    onOpenFunction: (ToolRef) -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -339,6 +359,8 @@ private fun AppSection(
                 onPolicyClear = { onPolicyClear(function.ref) },
                 canSetPolicy = !app.isAgentTools,
                 onToggleExpanded = { onToggleExpanded(function.ref) },
+                onExecutionModeChange = { onExecutionModeChange(function, it) },
+                onOpenFunction = { onOpenFunction(function.ref) },
             )
         }
     }
@@ -354,6 +376,8 @@ private fun FunctionRow(
     onPolicyClear: () -> Unit,
     canSetPolicy: Boolean,
     onToggleExpanded: () -> Unit,
+    onExecutionModeChange: (ExecutionMode) -> Unit,
+    onOpenFunction: () -> Unit,
 ) {
     val detailsLabel = stringResource(if (isExpanded) R.string.tool_exposure_hide_details else R.string.tool_exposure_show_details)
     val offerLabel = "${stringResource(R.string.tool_exposure_offer)} ${function.ref.functionId.substringAfterLast('#')}"
@@ -379,23 +403,28 @@ private fun FunctionRow(
             }
         }
         if (isExpanded) {
-            if (canSetPolicy) PolicyControls(function, onPolicyChange, onPolicyClear)
+            if (canSetPolicy) PolicyControls(function, onPolicyChange, onPolicyClear, onExecutionModeChange)
             FunctionDetails(function)
+            TextButton(onClick = onOpenFunction, modifier = Modifier.padding(start = 8.dp)) {
+                Text(stringResource(R.string.tool_exposure_inspect))
+            }
         }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PolicyControls(
+internal fun PolicyControls(
     function: InspectedFunction,
     onPolicyChange: (ToolPolicy) -> Unit,
     onPolicyClear: () -> Unit,
+    onExecutionModeChange: (ExecutionMode) -> Unit,
 ) {
     val policy = function.policy
     val readOnly = policy.risk == RiskCategory.READ_ONLY
     Column(modifier = Modifier.fillMaxWidth().padding(start = 8.dp, top = 4.dp)) {
         SubHeading(R.string.tool_policy_heading)
+        ExecutionModeControl(function, onExecutionModeChange)
         Text(stringResource(R.string.tool_policy_risk), style = MaterialTheme.typography.bodyMedium)
         Caption(stringResource(R.string.tool_policy_risk_hint))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -423,9 +452,6 @@ private fun PolicyControls(
         )
         PolicySwitch(R.string.tool_policy_parallel, R.string.tool_policy_parallel_hint, policy.parallelSafe, readOnly) {
             onPolicyChange(policy.copy(parallelSafe = it))
-        }
-        PolicySwitch(R.string.tool_policy_confirm, R.string.tool_policy_confirm_hint, policy.requiresConfirmation, true) {
-            onPolicyChange(policy.copy(requiresConfirmation = it))
         }
         if (function.keyParameters.isNotEmpty()) {
             Text(stringResource(R.string.tool_policy_idempotency), style = MaterialTheme.typography.bodyMedium)
@@ -501,7 +527,7 @@ private fun FunctionDetails(function: InspectedFunction) {
 }
 
 @Composable
-private fun Caption(
+internal fun Caption(
     text: String,
     color: Color = Color.Unspecified,
 ) {
@@ -509,7 +535,7 @@ private fun Caption(
 }
 
 @Composable
-private fun SubHeading(
+internal fun SubHeading(
     @StringRes text: Int,
 ) {
     Text(stringResource(text), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
@@ -519,7 +545,7 @@ private fun SubHeading(
 private fun ToolAvailability.canBeOffered(): Boolean = this !is ToolAvailability.SystemDisabled && this !is ToolAvailability.Rejected
 
 @Composable
-private fun ToolAvailability.label(): String =
+internal fun ToolAvailability.label(): String =
     when (this) {
         ToolAvailability.Exposed -> stringResource(R.string.tool_exposure_status_exposed)
         is ToolAvailability.Excluded ->
@@ -536,7 +562,7 @@ private fun ToolAvailability.label(): String =
     }
 
 @Composable
-private fun ToolAvailability.color(): Color =
+internal fun ToolAvailability.color(): Color =
     when (this) {
         ToolAvailability.Exposed -> MaterialTheme.colorScheme.primary
         is ToolAvailability.Rejected -> MaterialTheme.colorScheme.error

@@ -21,6 +21,7 @@ import com.example.appfunctions.agent.data.db.entities.ThreadEntity
 import com.example.appfunctions.agent.domain.AgentStatus
 import com.example.appfunctions.agent.domain.LiveAgentStatus
 import com.example.appfunctions.agent.domain.appfunction.AppInfo
+import com.example.appfunctions.agent.domain.chat.ToolCallRecord
 import com.example.appfunctions.agent.domain.execution.ConfirmationDecision
 import com.example.appfunctions.agent.domain.execution.ConfirmationState
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
@@ -43,6 +44,10 @@ sealed class AgentUiState {
         val currentThread: ThreadEntity? = null,
         val isCurrentThreadLive: Boolean = false,
         val messages: List<MessageEntity> = emptyList(),
+        /** The tool calls made in this thread, shown among the messages in the order they happened. */
+        val toolCalls: List<ToolCallRecord> = emptyList(),
+        val timeline: List<ChatItemUi> = buildTimeline(messages, toolCalls),
+        /** What the agent is doing on [currentThread] only; another thread's turn doesn't show here. */
         val status: AgentStatus = AgentStatus.Idle,
         val liveStatus: LiveAgentStatus? = null,
         val isAnotherThreadLiveBusy: Boolean = false,
@@ -109,6 +114,8 @@ sealed class AgentUiEvent {
         val confirmationId: String,
         val decision: ConfirmationDecision,
     ) : AgentUiEvent()
+
+    data class OnAllowAlwaysConfirmation(val confirmationId: String) : AgentUiEvent()
 
     data object OnStopAgent : AgentUiEvent()
 

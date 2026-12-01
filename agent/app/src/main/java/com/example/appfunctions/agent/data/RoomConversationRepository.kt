@@ -17,6 +17,8 @@ package com.example.appfunctions.agent.data
 
 import com.example.appfunctions.agent.data.db.dao.ConversationDao
 import com.example.appfunctions.agent.llm.core.ConversationItem
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.Json
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -33,6 +35,11 @@ class RoomConversationRepository
                 classDiscriminator = "kind"
                 ignoreUnknownKeys = true
                 encodeDefaults = true
+            }
+
+        override fun observe(threadId: String): Flow<List<TimedConversationItem>> =
+            conversationDao.observeItems(threadId).map { entities ->
+                entities.map { TimedConversationItem(it.createdAt, json.decodeFromString<ConversationItem>(it.payload)) }
             }
 
         override suspend fun getItems(threadId: String): List<ConversationItem> =

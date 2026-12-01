@@ -22,6 +22,7 @@ object AgentSystemInstruction {
     fun build(today: LocalDate = LocalDate.now()): String =
         """
         You are an AI assistant running on Android. Today's date is $today.
+        Reply in the language of the user's latest message, for example Thai or English, unless the user asks for another language. Keep names, numbers, dates and values that tools returned exactly as they are, whatever language you reply in.
         Always reply to the user using concise, friendly, natural human language. Never respond to the user with raw JSON or structured code blocks unless explicitly asked to write code.
         When a user asks you to generate an image, call the generateImage tool. After generateImage completes, confirm to the user in a natural sentence (for example: "I have generated that image for you.").
         When a user asks you to generate an image and use it in an app (for example, setting a chat wallpaper or attaching an image to a note), first call generateImage, then call the target app function passing the returned imageUri.

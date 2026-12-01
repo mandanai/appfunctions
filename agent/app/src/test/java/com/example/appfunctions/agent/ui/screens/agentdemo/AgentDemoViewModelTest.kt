@@ -36,7 +36,11 @@ import com.example.appfunctions.agent.domain.appfunction.GetAppFunctionsUseCase
 import com.example.appfunctions.agent.domain.appfunction.GetInstalledAppsUseCase
 import com.example.appfunctions.agent.domain.chat.GetChatHistoryUseCase
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
+import com.example.appfunctions.agent.domain.chat.ObserveToolCallsUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
+import com.example.appfunctions.agent.domain.chat.ToolCallRecord
+import com.example.appfunctions.agent.domain.chat.ToolCallState
+import com.example.appfunctions.agent.domain.execution.AllowToolAlwaysUseCase
 import com.example.appfunctions.agent.domain.execution.ConfirmationState
 import com.example.appfunctions.agent.domain.execution.ObserveConfirmationsUseCase
 import com.example.appfunctions.agent.domain.execution.ResolveConfirmationUseCase
@@ -97,6 +101,7 @@ class AgentDemoViewModelTest {
     private lateinit var observeActivePendingIntentsUseCase: ObserveActivePendingIntentsUseCase
     private val observeConfirmationsUseCase: ObserveConfirmationsUseCase = mockk()
     private val resolveConfirmationUseCase: ResolveConfirmationUseCase = mockk(relaxed = true)
+    private val allowToolAlwaysUseCase: AllowToolAlwaysUseCase = mockk(relaxed = true)
     private lateinit var launchPendingIntentUseCase: LaunchPendingIntentUseCase
     private lateinit var consumePendingIntentUseCase: ConsumePendingIntentUseCase
     private lateinit var getInstalledAppsUseCase: GetInstalledAppsUseCase
@@ -122,6 +127,9 @@ class AgentDemoViewModelTest {
     private val configurationsFlow =
         MutableStateFlow<List<ProviderConfiguration>>(listOf(geminiConfiguration("test-api-key")))
     private val agentStatusFlow = MutableStateFlow<AgentStatus>(AgentStatus.Idle)
+    private val statusByThread = mutableMapOf<String, MutableStateFlow<AgentStatus>>()
+    private val toolCallsFlow = MutableStateFlow<List<ToolCallRecord>>(emptyList())
+    private lateinit var observeToolCallsUseCase: ObserveToolCallsUseCase
     private val activeLiveSessionFlow = MutableStateFlow<ActiveLiveSession?>(null)
     private val messagesFlow = MutableStateFlow<List<MessageEntity>>(emptyList())
     private val activePendingActionIdsFlow = MutableStateFlow<Set<String>>(emptySet())
@@ -167,6 +175,9 @@ class AgentDemoViewModelTest {
         every { llmProviderFactory.getLiveProvider(any()) } returns liveLlmProvider
         every { liveLlmProvider.liveModel } returns testModelLive
         every { agentOrchestrator.status } returns agentStatusFlow
+        every { agentOrchestrator.statusOf(any()) } answers { statusByThread[firstArg()] ?: agentStatusFlow }
+        observeToolCallsUseCase = mockk()
+        every { observeToolCallsUseCase(any()) } returns toolCallsFlow
         every { liveAgentOrchestrator.activeSession } returns activeLiveSessionFlow
         every { checkAudioPermissionUseCase() } returns true
         every { checkVoiceServiceActiveUseCase() } returns true
@@ -211,6 +222,8 @@ class AgentDemoViewModelTest {
             getAppFunctionsUseCase,
             observeConfirmationsUseCase,
             resolveConfirmationUseCase,
+            allowToolAlwaysUseCase,
+            observeToolCallsUseCase,
         ).also { viewModelStore.put("AgentDemoViewModel", it) }
 
     @Test
@@ -297,7 +310,7 @@ class AgentDemoViewModelTest {
 
             viewModel = createViewModel()
 
-            coEvery { sendMessageUseCase(any(), any(), any(), any()) } returns Unit
+            coEvery { sendMessageUseCase(any(), any(), any(), any()) } returns "message-id"
 
             viewModel.onEvent(AgentUiEvent.OnSendMessage("Hello"))
 
@@ -738,5 +751,80 @@ class AgentDemoViewModelTest {
             val state = viewModel.uiState.value as AgentUiState.Loaded
             assertEquals(false, state.isCurrentThreadLive)
             assertEquals(openAiModel, state.currentThread?.llmModel)
+        }
+
+    private fun thread(id: String) = ThreadEntity(id, System.currentTimeMillis(), testModelFlash, null)
+
+    private fun record(
+        id: String,
+        at: Long,
+        state: ToolCallState = ToolCallState.SUCCEEDED,
+    ) = ToolCallRecord(id, "chat_send", "AppFunctions#send", "com.example.chat", "{}", state, "ok", null, 120, 0, at)
+
+    @Test
+    fun `the status shown is the status of the current thread only`() =
+        runTest {
+            val busy = MutableStateFlow<AgentStatus>(AgentStatus.Thinking)
+            statusByThread["thread-2"] = busy
+            threadsFlow.value = listOf(thread("thread-1"), thread("thread-2"))
+            savedStateHandle[MainActivity.ARG_THREAD_ID] = "thread-1"
+            viewModel = createViewModel()
+
+            assertEquals(AgentStatus.Idle, (viewModel.uiState.value as AgentUiState.Loaded).status)
+
+            savedStateHandle[MainActivity.ARG_THREAD_ID] = "thread-2"
+            assertEquals(AgentStatus.Thinking, (viewModel.uiState.value as AgentUiState.Loaded).status)
+
+            busy.value = AgentStatus.Idle
+            assertEquals(AgentStatus.Idle, (viewModel.uiState.value as AgentUiState.Loaded).status)
+        }
+
+    @Test
+    fun `tool calls are shown among the messages in the order they happened`() =
+        runTest {
+            threadsFlow.value = listOf(thread("thread-1"))
+            savedStateHandle[MainActivity.ARG_THREAD_ID] = "thread-1"
+            viewModel = createViewModel()
+
+            fun message(
+                id: String,
+                at: Long,
+                role: MessageRole,
+            ) = MessageEntity(id, "thread-1", role, id, at, MessageProcessingStatus.PROCESSED)
+
+            messagesFlow.value = listOf(message("question", 1, MessageRole.USER), message("answer", 30, MessageRole.ASSISTANT))
+            toolCallsFlow.value = listOf(record("c1", 10), record("c2", 20))
+
+            val timeline = (viewModel.uiState.value as AgentUiState.Loaded).timeline
+            assertEquals(listOf("m:question", "t:c1", "t:c2", "m:answer"), timeline.map { it.key })
+        }
+
+    @Test
+    fun `a tool call that gets its result updates the card in place`() =
+        runTest {
+            threadsFlow.value = listOf(thread("thread-1"))
+            savedStateHandle[MainActivity.ARG_THREAD_ID] = "thread-1"
+            viewModel = createViewModel()
+
+            toolCallsFlow.value = listOf(record("c1", 10, ToolCallState.PENDING))
+            val pending = (viewModel.uiState.value as AgentUiState.Loaded).timeline.single() as ChatItemUi.ToolCall
+            assertEquals(ToolCallState.PENDING, pending.record.state)
+
+            toolCallsFlow.value = listOf(record("c1", 10, ToolCallState.SUCCEEDED))
+            val done = (viewModel.uiState.value as AgentUiState.Loaded).timeline.single() as ChatItemUi.ToolCall
+            assertEquals(ToolCallState.SUCCEEDED, done.record.state)
+        }
+
+    @Test
+    fun `OnAllowAlwaysConfirmation asks the use case to approve the call and remember the function`() =
+        runTest {
+            configurationsFlow.value = listOf(geminiConfiguration("key"))
+            threadsFlow.value = listOf(ThreadEntity("thread-1", 1L, testModelFlash, null, geminiProfile))
+            savedStateHandle[MainActivity.ARG_THREAD_ID] = "thread-1"
+            viewModel = createViewModel()
+
+            viewModel.onEvent(AgentUiEvent.OnAllowAlwaysConfirmation("confirmation-1"))
+
+            coVerify(exactly = 1) { allowToolAlwaysUseCase("confirmation-1") }
         }
 }

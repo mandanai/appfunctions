@@ -15,12 +15,22 @@
  */
 package com.example.appfunctions.agent.ui.screens.tools
 
+import com.example.appfunctions.agent.domain.tools.FunctionFilter
+import com.example.appfunctions.agent.domain.tools.InspectedApp
 import com.example.appfunctions.agent.domain.tools.ToolInspection
 import com.example.appfunctions.agent.domain.tools.ToolRef
 
-/** What the tool exposure screen shows; [expanded] are the functions whose details are open. */
+/**
+ * What the tool exposure screen shows; [expanded] are the functions whose details are open, and [visibleApps]
+ * the apps and functions that match [query] and [filter].
+ */
 data class ToolExposureUiState(
     val inspection: ToolInspection = ToolInspection(),
     val expanded: Set<ToolRef> = emptySet(),
     val isRefreshing: Boolean = false,
-)
+    val query: String = "",
+    val filter: FunctionFilter = FunctionFilter.ALL,
+    val visibleApps: List<InspectedApp> = inspection.apps,
+) {
+    val isFiltering: Boolean get() = query.isNotBlank() || filter != FunctionFilter.ALL
+}

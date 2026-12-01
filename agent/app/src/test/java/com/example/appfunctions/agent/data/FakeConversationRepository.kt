@@ -16,9 +16,16 @@
 package com.example.appfunctions.agent.data
 
 import com.example.appfunctions.agent.llm.core.ConversationItem
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
 
 class FakeConversationRepository : ConversationRepository {
     private val items = mutableMapOf<String, MutableList<ConversationItem>>()
+    private val changes = MutableStateFlow(0)
+
+    override fun observe(threadId: String): Flow<List<TimedConversationItem>> =
+        changes.map { items[threadId].orEmpty().mapIndexed { index, item -> TimedConversationItem(index.toLong(), item) } }
 
     override suspend fun getItems(threadId: String): List<ConversationItem> = items[threadId].orEmpty().toList()
 
@@ -27,5 +34,6 @@ class FakeConversationRepository : ConversationRepository {
         items: List<ConversationItem>,
     ) {
         this.items.getOrPut(threadId) { mutableListOf() } += items
+        changes.value = changes.value + 1
     }
 }

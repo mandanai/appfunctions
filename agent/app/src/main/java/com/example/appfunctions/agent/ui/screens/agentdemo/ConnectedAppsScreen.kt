@@ -15,6 +15,7 @@
  */
 package com.example.appfunctions.agent.ui.screens.agentdemo
 
+import android.graphics.drawable.Drawable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Icon
@@ -42,6 +44,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -63,6 +68,7 @@ fun ConnectedAppsScreen(
         onToggleApp = { packageName, connected ->
             viewModel.setAppConnected(packageName, connected)
         },
+        onShowAllInstalledChange = viewModel::setShowAllInstalled,
     )
 }
 
@@ -72,6 +78,7 @@ fun ConnectedAppsScreenContent(
     uiState: ConnectedAppsUiState,
     onBack: () -> Unit,
     onToggleApp: (String, Boolean) -> Unit,
+    onShowAllInstalledChange: (Boolean) -> Unit = {},
 ) {
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -83,8 +90,8 @@ fun ConnectedAppsScreenContent(
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    modifier = Modifier.clickable { onBack() },
+                    contentDescription = stringResource(R.string.connected_apps_back),
+                    modifier = Modifier.clickable(role = Role.Button) { onBack() },
                 )
                 Spacer(modifier = Modifier.width(16.dp))
                 Text(
@@ -99,23 +106,40 @@ fun ConnectedAppsScreenContent(
                 Modifier.fillMaxSize().padding(paddingValues).padding(horizontal = 24.dp),
         ) {
             LazyColumn {
+                item(key = "show-all") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp)
+                                .toggleable(value = uiState.showAllInstalled, role = Role.Switch, onValueChange = onShowAllInstalledChange),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.connected_apps_show_all), style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                text = stringResource(R.string.connected_apps_show_all_description),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(16.dp))
+                        Switch(checked = uiState.showAllInstalled, onCheckedChange = null)
+                    }
+                }
                 items(
                     items = uiState.connectedApps,
                     key = { app -> app.packageName },
                 ) { app ->
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp)
+                                .toggleable(value = app.isConnected, role = Role.Switch) { onToggleApp(app.packageName, it) },
                     ) {
-                        if (app.icon != null) {
-                            Image(
-                                painter = rememberAsyncImagePainter(app.icon),
-                                contentDescription = null,
-                                modifier = Modifier.size(40.dp),
-                            )
-                        } else {
-                            Box(modifier = Modifier.size(40.dp).background(Color.Gray))
-                        }
+                        AppIcon(app.icon)
                         Spacer(modifier = Modifier.width(16.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -130,16 +154,44 @@ fun ConnectedAppsScreenContent(
                                 )
                             }
                         }
-                        Switch(
-                            checked = app.isConnected,
-                            onCheckedChange = { connected ->
-                                onToggleApp(app.packageName, connected)
-                            },
+                        Switch(checked = app.isConnected, onCheckedChange = null)
+                    }
+                }
+                if (uiState.showAllInstalled) {
+                    item(key = "without-title") {
+                        Text(
+                            text = stringResource(R.string.connected_apps_without_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(top = 16.dp, bottom = 4.dp).semantics { heading() },
                         )
+                    }
+                    items(items = uiState.otherApps, key = { app -> "other:${app.packageName}" }) { app ->
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                            AppIcon(app.icon)
+                            Spacer(modifier = Modifier.width(16.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(text = app.label, style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    text = "${app.packageName} · ${stringResource(R.string.connected_apps_none)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AppIcon(icon: Drawable?) {
+    if (icon != null) {
+        Image(painter = rememberAsyncImagePainter(icon), contentDescription = null, modifier = Modifier.size(40.dp))
+    } else {
+        Box(modifier = Modifier.size(40.dp).background(MaterialTheme.colorScheme.surfaceVariant))
     }
 }
 

@@ -16,10 +16,13 @@
 package com.example.appfunctions.agent.ui.screens.agentdemo
 
 import androidx.lifecycle.ViewModel
+import com.example.appfunctions.agent.domain.appfunction.AppInfo
 import com.example.appfunctions.agent.domain.appfunction.ConnectedAppInfo
 import com.example.appfunctions.agent.domain.appfunction.GetConnectedAppsUseCase
+import com.example.appfunctions.agent.domain.appfunction.GetInstalledAppsUseCase
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -38,6 +41,7 @@ import org.junit.Test
 class ConnectedAppsViewModelTest {
     private lateinit var viewModel: ConnectedAppsViewModel
     private val mockGetConnectedAppsUseCase: GetConnectedAppsUseCase = mockk()
+    private val mockGetInstalledAppsUseCase: GetInstalledAppsUseCase = mockk()
     private lateinit var fakeRepository: FakeSettingsRepository
     private val testDispatcher = UnconfinedTestDispatcher()
 
@@ -46,7 +50,8 @@ class ConnectedAppsViewModelTest {
         Dispatchers.setMain(testDispatcher)
         fakeRepository = FakeSettingsRepository()
         every { mockGetConnectedAppsUseCase() } returns flowOf(emptyList())
-        viewModel = ConnectedAppsViewModel(mockGetConnectedAppsUseCase, fakeRepository)
+        every { mockGetInstalledAppsUseCase() } returns emptyList()
+        viewModel = ConnectedAppsViewModel(mockGetConnectedAppsUseCase, fakeRepository, mockGetInstalledAppsUseCase)
     }
 
     @After
@@ -68,7 +73,7 @@ class ConnectedAppsViewModelTest {
             every { mockGetConnectedAppsUseCase() } returns flowOf(appInfoList)
 
             // Recreate ViewModel to collect new flow
-            viewModel = ConnectedAppsViewModel(mockGetConnectedAppsUseCase, fakeRepository)
+            viewModel = ConnectedAppsViewModel(mockGetConnectedAppsUseCase, fakeRepository, mockGetInstalledAppsUseCase)
 
             val job = backgroundScope.launch { viewModel.uiState.collect {} }
             testScheduler.advanceUntilIdle()
@@ -86,6 +91,30 @@ class ConnectedAppsViewModelTest {
 
             val disconnectedApps = fakeRepository.disconnectedApps.first()
             assertEquals(setOf("test.package"), disconnectedApps)
+        }
+
+    @Test
+    fun installedAppsWithoutFunctions_areOnlyListedWhenAskedFor() =
+        runTest {
+            val connected = listOf(ConnectedAppInfo("com.example.chat", "Chat", null, true))
+            every { mockGetConnectedAppsUseCase() } returns flowOf(connected)
+            every { mockGetInstalledAppsUseCase() } returns
+                listOf(AppInfo("com.example.chat", "Chat", null), AppInfo("com.example.clock", "Clock", null))
+            viewModel = ConnectedAppsViewModel(mockGetConnectedAppsUseCase, fakeRepository, mockGetInstalledAppsUseCase)
+            val job = backgroundScope.launch { viewModel.uiState.collect {} }
+
+            assertEquals(emptyList<AppInfo>(), viewModel.uiState.first { !it.showAllInstalled }.otherApps)
+            verify(exactly = 0) { mockGetInstalledAppsUseCase() }
+
+            viewModel.setShowAllInstalled(true)
+            val shown = viewModel.uiState.first { it.showAllInstalled }
+
+            assertEquals(listOf("com.example.clock"), shown.otherApps.map { it.packageName })
+            assertEquals(connected, shown.connectedApps)
+
+            viewModel.setShowAllInstalled(false)
+            assertEquals(emptyList<AppInfo>(), viewModel.uiState.first { !it.showAllInstalled }.otherApps)
+            job.cancel()
         }
 
     private fun ViewModel.clearForTest() {

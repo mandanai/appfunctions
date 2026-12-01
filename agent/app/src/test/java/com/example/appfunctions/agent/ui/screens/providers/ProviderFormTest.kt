@@ -16,7 +16,9 @@
 package com.example.appfunctions.agent.ui.screens.providers
 
 import com.example.appfunctions.agent.data.LlmProviderName
+import com.example.appfunctions.agent.domain.providers.SecretEdit
 import com.example.appfunctions.agent.llm.configuration.AuthHeader
+import com.example.appfunctions.agent.llm.configuration.ProfileProblem
 import com.example.appfunctions.agent.llm.configuration.ProviderProfile
 import com.example.appfunctions.agent.llm.configuration.ProviderTimeouts
 import com.example.appfunctions.agent.llm.configuration.ReasoningEffortSetting
@@ -26,7 +28,9 @@ import com.example.appfunctions.agent.llm.configuration.ToolCallingSettings
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProviderFormTest {
@@ -120,19 +124,121 @@ class ProviderFormTest {
     }
 
     @Test
-    fun customHeaders_areParsedOnePerLineSplittingAtTheFirstColon() {
-        val form = openAi.toForm().copy(customHeaders = "X-Org: acme\n\n  X-Url :https://a.example:8080 \n")
+    fun headerRows_becomePlainHeadersAndSecretHeaderNames() {
+        val form =
+            openAi.toForm().copy(
+                headers =
+                    listOf(
+                        HeaderRow(key = 1, name = " X-Org ", value = " acme "),
+                        HeaderRow(key = 2, name = "", value = ""),
+                        HeaderRow(key = 3, name = "X-Token", secret = true),
+                    ),
+            )
 
         val parsed = form.toProfile(openAi)
 
-        assertEquals(mapOf("X-Org" to "acme", "X-Url" to "https://a.example:8080"), parsed.profile.customHeaders)
+        assertEquals(mapOf("X-Org" to "acme"), parsed.profile.customHeaders)
+        assertEquals(setOf("X-Token"), parsed.profile.secretHeaderNames)
         assertEquals(emptySet<FormField>(), parsed.errors)
     }
 
     @Test
-    fun aHeaderLineWithoutAName_isAnError() {
-        assertEquals(setOf(FormField.CUSTOM_HEADERS), openAi.toForm().copy(customHeaders = "no colon here").toProfile(openAi).errors)
-        assertEquals(setOf(FormField.CUSTOM_HEADERS), openAi.toForm().copy(customHeaders = ": value").toProfile(openAi).errors)
+    fun aHeaderRowWithAValueButNoName_isAnError() {
+        val form = openAi.toForm().copy(headers = listOf(HeaderRow(key = 1, name = " ", value = "v")))
+
+        assertEquals(setOf(FormField.CUSTOM_HEADERS), form.toProfile(openAi).errors)
+    }
+
+    @Test
+    fun aRepeatedHeaderName_isAnErrorEvenAcrossPlainAndSecretRows() {
+        val plainTwice = listOf(HeaderRow(1, "X-A", "1"), HeaderRow(2, "x-a", "2"))
+        val plainAndSecret = listOf(HeaderRow(1, "X-A", "1"), HeaderRow(2, "x-a", secret = true))
+
+        assertEquals(setOf(FormField.CUSTOM_HEADERS), openAi.toForm().copy(headers = plainTwice).toProfile(openAi).errors)
+        assertEquals(setOf(FormField.CUSTOM_HEADERS), openAi.toForm().copy(headers = plainAndSecret).toProfile(openAi).errors)
+    }
+
+    @Test
+    fun aCredentialLikeHeaderName_makesTheRowSecretAndStaysSecret() {
+        val row = HeaderRow(key = 1).renamed("X-Api-Key")
+
+        assertTrue(row.secret)
+        assertTrue(row.renamed("X-Org").secret)
+        assertFalse(HeaderRow(key = 1).renamed("X-Org").secret)
+    }
+
+    @Test
+    fun switchingARowBetweenPlainAndSecret_dropsWhatWasTyped() {
+        val row = HeaderRow(key = 1, name = "X-Org", value = "acme")
+
+        assertEquals("", row.withSecret(true).value)
+        assertEquals(row, row.withSecret(false))
+    }
+
+    @Test
+    fun theProfilesHeadersLoadAsRows_andStoredSecretsOnlyKnowTheirName() {
+        val profile = openAi.copy(customHeaders = mapOf("X-Org" to "acme"), secretHeaderNames = setOf("X-Token", "X-Other"))
+
+        val rows = profile.toForm(storedSecretHeaders = setOf("X-Token")).headers
+
+        assertEquals(listOf("X-Org", "X-Token", "X-Other"), rows.map { it.name })
+        assertEquals(listOf(false, true, true), rows.map { it.secret })
+        assertEquals(listOf("acme", "", ""), rows.map { it.value })
+        assertEquals(listOf(null, "X-Token", null), rows.map { it.storedAs })
+        assertEquals(setOf(1L, 2L, 3L), rows.map { it.key }.toSet())
+    }
+
+    @Test
+    fun headerSecretEdits_replaceKeepOrClearBySecretRow() {
+        val form =
+            openAi.toForm().copy(
+                headers =
+                    listOf(
+                        HeaderRow(1, "X-Org", "plain"),
+                        HeaderRow(2, "X-New", " typed ", secret = true),
+                        HeaderRow(3, "X-Stored", secret = true, storedAs = "X-Stored"),
+                        HeaderRow(4, "X-Gone", secret = true, storedAs = "X-Gone", cleared = true),
+                    ),
+            )
+
+        val edits = form.headerSecretEdits()
+
+        assertEquals(setOf("X-New", "X-Stored", "X-Gone"), edits.keys)
+        assertEquals("typed", (edits.getValue("X-New") as SecretEdit.Replace).secret.reveal())
+        assertEquals(SecretEdit.Keep, edits.getValue("X-Stored"))
+        assertEquals(SecretEdit.Clear, edits.getValue("X-Gone"))
+    }
+
+    @Test
+    fun aSecretRowIsMissingItsValueUnlessSomethingIsTypedOrStoredUnderItsName() {
+        val form =
+            openAi.toForm().copy(
+                headers =
+                    listOf(
+                        HeaderRow(1, "X-Empty", secret = true),
+                        HeaderRow(2, "X-Typed", "v", secret = true),
+                        HeaderRow(3, "X-Stored", secret = true, storedAs = "x-stored"),
+                        HeaderRow(4, "X-Renamed", secret = true, storedAs = "X-Old"),
+                        HeaderRow(5, "X-Cleared", secret = true, storedAs = "X-Cleared", cleared = true),
+                    ),
+            )
+
+        assertEquals(listOf("X-Empty", "X-Renamed", "X-Cleared"), form.missingSecretHeaders())
+    }
+
+    @Test
+    fun aTypedSecretValueThatCannotBeSent_isReportedByName() {
+        val form = openAi.toForm().copy(headers = listOf(HeaderRow(1, "X-Token", "a\nb", secret = true)))
+
+        assertEquals(listOf(ProfileProblem.InvalidHeaderValue("X-Token")), form.secretHeaderValueProblems())
+    }
+
+    @Test
+    fun aTypedSecretNeverAppearsWhenTheFormIsPrinted() {
+        val form = openAi.toForm().copy(headers = listOf(HeaderRow(1, "X-Token", "header-secret-value", secret = true)))
+
+        assertFalse(form.toString().contains("header-secret-value"))
+        assertFalse(form.serverIdentity().toString().contains("header-secret-value"))
     }
 
     @Test
@@ -159,7 +265,7 @@ class ProviderFormTest {
                 baseUrl = "https://evil.example",
                 temperature = "1.5",
                 streaming = true,
-                customHeaders = "X: y",
+                headers = listOf(HeaderRow(1, "X", "y")),
                 extraBody = """{"a":1}""",
             )
 

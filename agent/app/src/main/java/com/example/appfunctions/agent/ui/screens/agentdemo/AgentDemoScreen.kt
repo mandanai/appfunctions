@@ -108,6 +108,13 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
@@ -136,17 +143,23 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.appfunctions.agent.R
+import com.example.appfunctions.agent.data.AgentInternalTools
 import com.example.appfunctions.agent.data.db.entities.MessageEntity
 import com.example.appfunctions.agent.data.db.entities.MessageProcessingStatus
 import com.example.appfunctions.agent.data.db.entities.MessageRole
 import com.example.appfunctions.agent.data.db.entities.ThreadEntity
 import com.example.appfunctions.agent.domain.AgentStatus
 import com.example.appfunctions.agent.domain.appfunction.AppInfo
+import com.example.appfunctions.agent.domain.chat.TurnStats
+import com.example.appfunctions.agent.domain.chat.notice
 import com.example.appfunctions.agent.domain.execution.ConfirmationDecision
+import com.example.appfunctions.agent.domain.execution.ConfirmationReason
 import com.example.appfunctions.agent.domain.execution.ConfirmationState
+import com.example.appfunctions.agent.ui.common.toUiText
 import com.example.appfunctions.agent.ui.components.ToolConfirmationDialog
 import com.example.appfunctions.agent.ui.screens.debugging.LazyExposedDropdownMenu
 import com.example.appfunctions.agent.ui.screens.main.StatusWarningDialog
+import com.example.appfunctions.agent.ui.screens.providers.labelRes
 import com.example.appfunctions.agent.ui.theme.AppFunctionsAgentTheme
 import com.example.appfunctions.agent.voice.AgentVoiceInteractionSession
 import com.mikepenz.markdown.m3.Markdown
@@ -360,7 +373,8 @@ private fun LiveSetupPromptDialogPreview() {
 
 @Composable
 fun AgentDemoLoadingScreen() {
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    val loading = stringResource(R.string.agent_demo_loading)
+    Box(modifier = Modifier.fillMaxSize().semantics { contentDescription = loading }, contentAlignment = Alignment.Center) {
         CircularProgressIndicator()
     }
 }
@@ -394,6 +408,12 @@ fun AgentDemoLoadedScreen(
                 confirmationId = confirmationId,
                 request = request,
                 onAnswer = { decision -> onEvent(AgentUiEvent.OnAnswerConfirmation(confirmationId, decision)) },
+                onAllowAlways =
+                    if (request.reason == ConfirmationReason.POLICY) {
+                        { onEvent(AgentUiEvent.OnAllowAlwaysConfirmation(confirmationId)) }
+                    } else {
+                        null
+                    },
             )
         }
 
@@ -445,7 +465,7 @@ fun AgentDemoLoadedScreen(
                     enabled = newThreadModel != null,
                     modifier = Modifier.padding(horizontal = 8.dp),
                 ) {
-                    Icon(imageVector = Icons.Default.Add, contentDescription = "Create Thread")
+                    Icon(imageVector = Icons.Default.Add, contentDescription = stringResource(R.string.agent_demo_new_thread))
                 }
             }
         },
@@ -519,17 +539,26 @@ fun AgentDemoLoadedScreen(
                         }
 
                         items(
-                            items = uiState.messages.reversed(),
-                            key = { message -> message.messageId },
-                        ) { message ->
-                            MessageBubble(
-                                message = message,
-                                isValidAction =
-                                    message.pendingIntentId in uiState.activePendingActionIds,
-                                installedApps = uiState.installedApps,
-                                onConfirmAction = { onEvent(AgentUiEvent.OnConfirmAction(it)) },
-                                confirmations = uiState.confirmations,
-                            )
+                            items = uiState.timeline.reversed(),
+                            key = { item -> item.key },
+                        ) { item ->
+                            when (item) {
+                                is ChatItemUi.Message ->
+                                    MessageBubble(
+                                        message = item.message,
+                                        isValidAction =
+                                            item.message.pendingIntentId in uiState.activePendingActionIds,
+                                        installedApps = uiState.installedApps,
+                                        onConfirmAction = { onEvent(AgentUiEvent.OnConfirmAction(it)) },
+                                        confirmations = uiState.confirmations,
+                                    )
+                                is ChatItemUi.ToolCall ->
+                                    ToolCallCard(
+                                        record = item.record,
+                                        appLabel = appLabelFor(item.record.packageName, uiState.installedApps),
+                                        agentBusy = uiState.status != AgentStatus.Idle,
+                                    )
+                            }
                         }
                     }
                 }
@@ -602,16 +631,7 @@ fun AgentDemoLoadedScreen(
                         }
                     }
 
-                val appMentionRegex =
-                    remember(uiState.installedApps) {
-                        if (uiState.installedApps.isNotEmpty()) {
-                            val appLabelsPattern =
-                                uiState.installedApps.joinToString("|") { Regex.escape(it.label) }
-                            Regex("@($appLabelsPattern)\\b", RegexOption.IGNORE_CASE)
-                        } else {
-                            null
-                        }
-                    }
+                val appMentionRegex = remember(uiState.installedApps) { mentionRegex(uiState.installedApps.map { it.label }) }
 
                 // Input area
                 Box(modifier = Modifier.fillMaxWidth()) {
@@ -821,7 +841,7 @@ fun ModelDropdown(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onMenuClick) {
-                    Icon(imageVector = Icons.Default.Menu, contentDescription = "Menu")
+                    Icon(imageVector = Icons.Default.Menu, contentDescription = stringResource(R.string.agent_demo_menu))
                 }
                 Row(
                     modifier =
@@ -837,11 +857,11 @@ fun ModelDropdown(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text =
-                                currentThread?.providerSnapshot?.let {
+                                currentThread?.let {
                                     stringResource(
                                         R.string.agent_demo_title_with_profile,
                                         stringResource(R.string.agent_demo_title),
-                                        it.displayName,
+                                        it.providerSnapshot?.displayName ?: stringResource(it.llmModel.providerName.labelRes()),
                                     )
                                 } ?: stringResource(R.string.agent_demo_title),
                             style = MaterialTheme.typography.labelMedium,
@@ -872,9 +892,9 @@ fun ModelDropdown(
             choicesByProfile.forEach { (profile, choices) ->
                 item(key = "header_${profile.id}") {
                     Text(
-                        "--- ${profile.displayName} ---",
+                        profile.displayName,
                         color = MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp).semantics { heading() },
                         style = MaterialTheme.typography.labelLarge,
                     )
                 }
@@ -942,14 +962,13 @@ fun MessageBubble(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                         }
+                        val notice = message.notice()
                         val contentText =
-                            if (
-                                message.textContent.isEmpty() &&
-                                message.pendingIntentId != null
-                            ) {
-                                stringResource(R.string.agent_demo_action_confirmation_needed)
-                            } else {
-                                message.textContent
+                            when {
+                                notice != null -> notice.toUiText().resolve()
+                                message.textContent.isEmpty() && message.pendingIntentId != null ->
+                                    stringResource(R.string.agent_demo_action_confirmation_needed)
+                                else -> message.textContent
                             }
 
                         if (message.role != MessageRole.USER) {
@@ -976,16 +995,8 @@ fun MessageBubble(
                                     density,
                                 ) {
                                     val map = mutableMapOf<String, InlineTextContent>()
-                                    if (installedApps.isNotEmpty() && contentText.contains("@")) {
-                                        val appLabelsPattern =
-                                            installedApps.joinToString(
-                                                "|",
-                                            ) { Regex.escape(it.label) }
-                                        val regex =
-                                            Regex(
-                                                "@($appLabelsPattern)\\b",
-                                                RegexOption.IGNORE_CASE,
-                                            )
+                                    val regex = mentionRegex(installedApps.map { it.label })
+                                    if (regex != null && contentText.contains("@")) {
                                         regex.findAll(contentText).forEachIndexed { index, match ->
                                             val id = "chip_$index"
                                             val appName = match.value
@@ -1057,6 +1068,7 @@ fun MessageBubble(
                     ConfirmationActions(
                         confirmationId = message.confirmationId,
                         confirmations = confirmations,
+                        savedDecision = message.confirmationDecision,
                     )
                 }
 
@@ -1085,12 +1097,14 @@ fun MessageBubble(
         }
 
         if (message.role != MessageRole.USER) {
+            val stats = TurnStats(message.durationMillis, message.promptTokens, message.completionTokens, message.totalTokens)
+            if (message.durationMillis != null || stats.hasTokens) TurnFooter(stats)
             message.attachments.forEach { attachment ->
                 if (attachment.mimeType.startsWith("image/", ignoreCase = true)) {
                     Spacer(modifier = Modifier.height(6.dp))
                     AsyncImage(
                         model = attachment.uri,
-                        contentDescription = "Generated Image",
+                        contentDescription = stringResource(R.string.agent_demo_generated_image),
                         modifier =
                             Modifier
                                 .fillMaxWidth(0.85f)
@@ -1108,8 +1122,11 @@ fun MessageBubble(
 private fun ConfirmationActions(
     confirmationId: String,
     confirmations: ConfirmationState,
+    savedDecision: String?,
 ) {
     Spacer(modifier = Modifier.padding(vertical = 8.dp))
+    // This process's answer first; after a restart only what was saved with the message is known.
+    val decision = confirmations.decisions[confirmationId] ?: ConfirmationDecision.entries.firstOrNull { it.name == savedDecision }
     if (confirmationId in confirmations.pending) {
         Text(
             text = stringResource(R.string.confirmation_dialog_waiting),
@@ -1120,7 +1137,7 @@ private fun ConfirmationActions(
         Text(
             text =
                 stringResource(
-                    when (confirmations.decisions[confirmationId]) {
+                    when (decision) {
                         ConfirmationDecision.CONFIRMED -> R.string.agent_demo_confirmation_allowed
                         ConfirmationDecision.DENIED -> R.string.agent_demo_confirmation_denied
                         ConfirmationDecision.EXPIRED, null -> R.string.agent_demo_confirmation_expired
@@ -1198,7 +1215,8 @@ private fun ProgressStatusRow(text: String) {
         modifier =
             Modifier
                 .fillMaxWidth()
-                .padding(vertical = 8.dp),
+                .padding(vertical = 8.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CircularProgressIndicator(modifier = Modifier.size(24.dp))
@@ -1246,7 +1264,7 @@ private fun AppStatusCard(
         shadowElevation = 2.dp,
     ) {
         Row(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.padding(12.dp).semantics { liveRegion = LiveRegionMode.Polite },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             appIcons.forEach { icon ->
@@ -1290,7 +1308,7 @@ fun ChatHistorySidePanel(
             text = stringResource(R.string.agent_demo_chat_history),
             style = MaterialTheme.typography.titleLarge,
             color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(bottom = 16.dp),
+            modifier = Modifier.padding(bottom = 16.dp).semantics { heading() },
         )
 
         LazyColumn(modifier = Modifier.fillMaxSize()) {
@@ -1317,7 +1335,8 @@ fun ChatHistorySidePanel(
                         Modifier
                             .fillMaxWidth()
                             .padding(vertical = 4.dp)
-                            .clickable {
+                            .semantics { selected = isSelected }
+                            .clickable(role = Role.Button) {
                                 onEvent(AgentUiEvent.OnThreadSelected(thread.threadId))
                             },
                     shape = MaterialTheme.shapes.medium,
@@ -1331,7 +1350,7 @@ fun ChatHistorySidePanel(
                             color = textColor,
                         )
                         Text(
-                            text = "ID: ${thread.threadId.take(8)}",
+                            text = stringResource(R.string.agent_demo_thread_id, thread.threadId.take(THREAD_ID_PREVIEW_LENGTH)),
                             style = MaterialTheme.typography.bodySmall,
                             color = textColor.copy(alpha = 0.7f),
                         )
@@ -1346,13 +1365,7 @@ class InlineAppScopingVisualTransformation(
     private val installedApps: List<AppInfo>,
     private val chipTextColor: Color,
 ) : VisualTransformation {
-    private val regex: Regex? =
-        if (installedApps.isNotEmpty()) {
-            val appLabelsPattern = installedApps.joinToString("|") { Regex.escape(it.label) }
-            Regex("@($appLabelsPattern)\\b", RegexOption.IGNORE_CASE)
-        } else {
-            null
-        }
+    private val regex: Regex? = mentionRegex(installedApps.map { it.label })
 
     override fun filter(text: AnnotatedString): TransformedText {
         val rawText = text.text
@@ -1395,8 +1408,7 @@ fun formatMessageText(
     if (installedApps.isEmpty() || !text.contains("@")) {
         return AnnotatedString(text)
     }
-    val appLabelsPattern = installedApps.joinToString("|") { Regex.escape(it.label) }
-    val regex = Regex("@($appLabelsPattern)\\b", RegexOption.IGNORE_CASE)
+    val regex = mentionRegex(installedApps.map { it.label }) ?: return AnnotatedString(text)
     val matches = regex.findAll(text)
 
     return buildAnnotatedString {
@@ -1414,3 +1426,17 @@ fun formatMessageText(
         }
     }
 }
+
+private const val THREAD_ID_PREVIEW_LENGTH = 8
+
+/** The name of the app that owns [packageName], from the apps the agent knows; the agent's own tools have no app. */
+@Composable
+private fun appLabelFor(
+    packageName: String?,
+    installedApps: List<AppInfo>,
+): String =
+    when (packageName) {
+        null -> ""
+        AgentInternalTools.INTERNAL_TOOL_PACKAGE -> stringResource(R.string.tool_exposure_agent_tools)
+        else -> installedApps.firstOrNull { it.packageName == packageName }?.label ?: packageName
+    }

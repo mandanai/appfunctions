@@ -15,7 +15,15 @@
  */
 package com.example.appfunctions.agent.ui.screens.agentdemo
 
+import com.example.appfunctions.agent.domain.appfunction.AppInfo
 import com.example.appfunctions.agent.domain.appfunction.ConnectedAppInfo
 
-/** UI State for the Connected Apps screen. */
-data class ConnectedAppsUiState(val connectedApps: List<ConnectedAppInfo> = emptyList())
+/**
+ * UI State for the Connected Apps screen. [otherApps] are installed apps that offer no AppFunctions, listed only
+ * while [showAllInstalled] is on, for reference.
+ */
+data class ConnectedAppsUiState(
+    val connectedApps: List<ConnectedAppInfo> = emptyList(),
+    val showAllInstalled: Boolean = false,
+    val otherApps: List<AppInfo> = emptyList(),
+)

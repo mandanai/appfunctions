@@ -103,6 +103,12 @@ interface SettingsRepository {
     /** Drops the person's classification of [function], so the bundled one, or none, applies again. */
     suspend fun clearToolPolicy(function: ToolRef)
 
+    /** Stops asking before calls to [function] run when [allowed], whatever its risk; asks again when not. */
+    suspend fun setToolAlwaysAllowed(
+        function: ToolRef,
+        allowed: Boolean,
+    )
+
     /** Flow of which risk categories are asked about before a call runs. */
     val confirmationRules: Flow<ConfirmationRules>
 

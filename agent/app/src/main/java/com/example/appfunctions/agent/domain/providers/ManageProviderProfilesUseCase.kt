@@ -29,8 +29,9 @@ import com.example.appfunctions.agent.llm.configuration.ProviderResolution
 import com.example.appfunctions.agent.llm.configuration.ProviderResolver
 import com.example.appfunctions.agent.llm.configuration.Secret
 import com.example.appfunctions.agent.llm.configuration.effectiveCredentialRef
-import com.example.appfunctions.agent.llm.core.ConnectionTestResult
+import com.example.appfunctions.agent.llm.configuration.secretHeaderRef
 import com.example.appfunctions.agent.llm.core.LlmError
+import com.example.appfunctions.agent.llm.core.ModelDiscoveryResult
 import com.example.appfunctions.agent.security.BaseUrlValidator
 import com.example.appfunctions.agent.security.TransportPolicy
 import kotlinx.coroutines.flow.Flow
@@ -47,18 +48,29 @@ data class ProviderProfileItem(
     val profile: ProviderProfile,
     val status: ProfileStatus,
     val isActive: Boolean,
+    /** How the last test of this profile went, while the profile and its credentials are still as tested. */
+    val lastTest: ConnectionTestSummary? = null,
 )
 
 /** Where a profile's credential comes from; the credential itself is never exposed to the UI. */
 enum class CredentialState { NONE, STORED, PROVIDED_BY_BUILD }
 
-sealed interface ConnectionTestOutcome {
-    data class Success(val latencyMillis: Long) : ConnectionTestOutcome
+sealed interface ModelListOutcome {
+    data class Loaded(val models: List<String>) : ModelListOutcome
 
-    /** The draft can't be tested until these are fixed. */
-    data class Invalid(val problems: List<ProfileProblem>) : ConnectionTestOutcome
+    /** The server has no model listing, so the model ID has to be typed. */
+    data object Unsupported : ModelListOutcome
 
-    data class Failed(val error: LlmError) : ConnectionTestOutcome
+    data class Invalid(val problems: List<ProfileProblem>) : ModelListOutcome
+
+    data class Failed(val error: LlmError) : ModelListOutcome
+}
+
+/** A draft checked and turned into something a provider can be built from, or the reasons it can't be. */
+internal sealed interface PreparedProvider {
+    data class Ready(val configuration: ProviderConfiguration) : PreparedProvider
+
+    data class Invalid(val problems: List<ProfileProblem>) : PreparedProvider
 }
 
 /** Everything the provider screens do with profiles and their credentials. */
@@ -71,13 +83,21 @@ class ManageProviderProfilesUseCase
         private val providerFactory: LlmProviderFactory,
         private val builtInGeminiKey: BuiltInGeminiKey,
         private val transportPolicy: TransportPolicy = TransportPolicy(),
+        private val testResults: ConnectionTestResultStore = ConnectionTestResultStore(),
     ) {
         val cleartextAvailable: Boolean get() = transportPolicy.cleartextAvailable
 
         /** Every profile with its current status; emits again when a profile, the active choice or a credential changes. */
         fun observeItems(): Flow<List<ProviderProfileItem>> =
-            combine(profiles.profiles, profiles.activeProfile, credentials.versions()) { all, active, _ ->
-                all.map { ProviderProfileItem(it, statusOf(it), isActive = it.id == active.id) }
+            combine(profiles.profiles, profiles.activeProfile, credentials.versions(), testResults.changes) { all, active, versions, _ ->
+                all.map {
+                    ProviderProfileItem(
+                        it,
+                        statusOf(it),
+                        isActive = it.id == active.id,
+                        lastTest = testResults.summaryFor(it, versions),
+                    )
+                }
             }.distinctUntilChanged()
 
         suspend fun get(id: String): ProviderProfile? = profiles.get(id)
@@ -113,7 +133,9 @@ class ManageProviderProfilesUseCase
             profile: ProviderProfile,
             newSecret: Secret? = null,
             clearCredential: Boolean = false,
+            headerSecrets: Map<String, SecretEdit> = emptyMap(),
         ) {
+            storeHeaderSecrets(profile, headerSecrets)
             val ref = profile.effectiveCredentialRef
             val toSave =
                 when {
@@ -130,9 +152,40 @@ class ManageProviderProfilesUseCase
             profiles.upsert(toSave)
         }
 
+        /** Applies [edits] to the profile's secret headers, and removes the values of headers the profile no longer lists. */
+        private suspend fun storeHeaderSecrets(
+            profile: ProviderProfile,
+            edits: Map<String, SecretEdit>,
+        ) {
+            profile.secretHeaderNames.forEach { name ->
+                val ref = profile.secretHeaderRef(name)
+                when (val edit = edits[name] ?: SecretEdit.Keep) {
+                    SecretEdit.Keep -> Unit
+                    is SecretEdit.Replace -> credentials.put(ref, edit.secret)
+                    SecretEdit.Clear -> credentials.delete(ref)
+                }
+            }
+            val kept = profile.secretHeaderNames.map { it.lowercase() }.toSet()
+            profiles.get(profile.id)?.secretHeaderNames.orEmpty()
+                .filter { it.lowercase() !in kept }
+                .forEach { credentials.delete(profile.secretHeaderRef(it)) }
+        }
+
         suspend fun duplicate(id: String): ProviderProfile? = profiles.duplicate(id)
 
-        suspend fun delete(id: String): Boolean = profiles.delete(id)
+        suspend fun delete(id: String): Boolean {
+            testResults.forget(id)
+            return profiles.delete(id)
+        }
+
+        /** Remembers how [report]'s test of [profile] went, for the profile list, until the profile or its credentials change. */
+        suspend fun recordDiagnostics(
+            profile: ProviderProfile,
+            report: DiagnosticsReport,
+            nowMillis: Long = System.currentTimeMillis(),
+        ) {
+            testResults.record(profile, credentials.versions().first(), ConnectionTestSummary(report.outcome(), report.scope, nowMillis))
+        }
 
         suspend fun setActive(id: String) = profiles.setActive(id)
 
@@ -140,20 +193,44 @@ class ManageProviderProfilesUseCase
 
         suspend fun clearAllCredentials() = credentials.clearAll()
 
-        /** Tests [draft] against its server without saving anything; a [typedSecret] is used instead of the stored one. */
-        suspend fun testConnection(
+        /** Asks the server of [draft] which models it offers, with typed secrets used instead of stored ones. */
+        suspend fun listModels(
             draft: ProviderProfile,
             typedSecret: Secret?,
-        ): ConnectionTestOutcome {
+            headerSecrets: Map<String, SecretEdit> = emptyMap(),
+        ): ModelListOutcome =
+            when (val prepared = prepare(draft, typedSecret, headerSecrets)) {
+                is PreparedProvider.Invalid -> ModelListOutcome.Invalid(prepared.problems)
+                is PreparedProvider.Ready ->
+                    when (val result = providerFactory.create(prepared.configuration).listModels()) {
+                        is ModelDiscoveryResult.Success -> ModelListOutcome.Loaded(result.models.map { it.id })
+                        is ModelDiscoveryResult.Unsupported -> ModelListOutcome.Unsupported
+                        is ModelDiscoveryResult.Failure -> ModelListOutcome.Failed(result.error)
+                    }
+            }
+
+        /** The names of [profile]'s secret headers that have a stored value; the values themselves are never exposed. */
+        suspend fun storedSecretHeaders(profile: ProviderProfile): Set<String> =
+            profile.secretHeaderNames.filter { credentials.get(profile.secretHeaderRef(it)) != null }.toSet()
+
+        /** Validates [draft] and turns it into a configuration, with typed secrets taking the place of stored ones. */
+        internal suspend fun prepare(
+            draft: ProviderProfile,
+            typedSecret: Secret?,
+            headerSecrets: Map<String, SecretEdit>,
+        ): PreparedProvider {
             val secret = typedSecret ?: resolver.credentialFor(draft)
+            val headerValues = headerSecretValues(draft, headerSecrets)
+            val missingHeaders = draft.secretHeaderNames.filterNot { it in headerValues }
             (
                 ProviderProfileValidator.validate(
                     draft,
                     hasCredential = secret != null,
                     policy = transportPolicy,
+                    missingSecretHeaders = missingHeaders,
                 ) as? ProfileValidation.Invalid
             )?.let {
-                return ConnectionTestOutcome.Invalid(it.problems)
+                return PreparedProvider.Invalid(it.problems)
             }
             val configuration =
                 when (draft.providerType) {
@@ -164,14 +241,25 @@ class ManageProviderProfilesUseCase
                                 draft.baseUrl.orEmpty(),
                                 allowCleartext = transportPolicy.cleartextAvailable && draft.allowCleartextHttp,
                             ) as BaseUrlValidator.Result.Valid
-                        ProviderConfiguration.OpenAiCompatible(draft, url.normalizedUrl, secret)
+                        ProviderConfiguration.OpenAiCompatible(draft, url.normalizedUrl, secret, headerValues)
                     }
                 }
-            return when (val result = providerFactory.create(configuration).testConnection()) {
-                is ConnectionTestResult.Success -> ConnectionTestOutcome.Success(result.latencyMillis)
-                is ConnectionTestResult.Failure -> ConnectionTestOutcome.Failed(result.error)
-            }
+            return PreparedProvider.Ready(configuration)
         }
+
+        private suspend fun headerSecretValues(
+            draft: ProviderProfile,
+            edits: Map<String, SecretEdit>,
+        ): Map<String, Secret> =
+            draft.secretHeaderNames.mapNotNull { name ->
+                val value =
+                    when (val edit = edits[name] ?: SecretEdit.Keep) {
+                        is SecretEdit.Replace -> edit.secret
+                        SecretEdit.Keep -> credentials.get(draft.secretHeaderRef(name))
+                        SecretEdit.Clear -> null
+                    }
+                value?.let { name to it }
+            }.toMap()
 
         private suspend fun statusOf(profile: ProviderProfile): ProfileStatus =
             when (resolver.resolve(profile)) {

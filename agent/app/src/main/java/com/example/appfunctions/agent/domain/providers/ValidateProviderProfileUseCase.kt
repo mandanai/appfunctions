@@ -35,11 +35,13 @@ class ValidateProviderProfileUseCase
         /**
          * @param hasNewCredential a credential was typed and will be stored on save
          * @param clearCredential the stored credential will be removed on save
+         * @param missingSecretHeaders the draft's secret headers that will have no value once it is saved
          */
         suspend operator fun invoke(
             draft: ProviderProfile,
             hasNewCredential: Boolean,
             clearCredential: Boolean,
+            missingSecretHeaders: Collection<String> = emptyList(),
         ): ProfileValidation {
             val hasStored = resolver.credentialFor(draft) != null
             val otherNames = profiles.profiles.first().filter { it.id != draft.id }.map { it.displayName }
@@ -48,6 +50,7 @@ class ValidateProviderProfileUseCase
                 hasNewCredential || (hasStored && !clearCredential),
                 otherNames,
                 transportPolicy,
+                missingSecretHeaders,
             )
         }
     }

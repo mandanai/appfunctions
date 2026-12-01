@@ -211,10 +211,11 @@ class ObserveToolExposureUseCase
                                 else -> StrictStatus.Ineligible(violations.firstOrNull()?.let { "${it.path}: ${it.message}" }.orEmpty())
                             },
                         rejected = null,
+                        declaration = shown,
                     )
             }
             for (rejection in everything.registry.rejected) {
-                result[rejection.ref] = Detail(null, null, null, emptyList(), StrictStatus.NotRequested, rejection.summary)
+                result[rejection.ref] = Detail(null, null, null, emptyList(), StrictStatus.NotRequested, rejection.summary, null)
             }
             return result
         }
@@ -226,6 +227,7 @@ class ObserveToolExposureUseCase
             val warnings: List<String>,
             val strict: StrictStatus,
             val rejected: String?,
+            val declaration: ToolDeclaration?,
         )
 
         private fun Group.toApp(
@@ -268,6 +270,9 @@ class ObserveToolExposureUseCase
                             policy = resolved.policy,
                             classification = resolved.source,
                             needsConfirmation = resolved.needsConfirmation,
+                            askedByRule = resolved.askedByRule,
+                            alwaysAllowed = resolved.alwaysAllowed,
+                            declaration = detail?.declaration,
                             keyParameters =
                                 function.parameters.filter { it.dataType is AppFunctionStringTypeMetadata }.map { it.name },
                         )

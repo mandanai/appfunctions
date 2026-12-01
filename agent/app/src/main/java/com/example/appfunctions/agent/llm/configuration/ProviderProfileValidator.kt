@@ -50,6 +50,10 @@ sealed interface ProfileProblem {
 
     data class InvalidHeaderValue(val name: String) : ProfileProblem
 
+    data class HeaderDefinedTwice(val name: String) : ProfileProblem
+
+    data class MissingSecretHeader(val name: String) : ProfileProblem
+
     data class ReservedBodyKey(val key: String) : ProfileProblem
 }
 
@@ -113,12 +117,14 @@ object ProviderProfileValidator {
     /**
      * @param hasCredential whether a usable credential exists for the profile, including any built-in fallback
      * @param otherProfileNames names of the other saved profiles, for the uniqueness check
+     * @param missingSecretHeaders the profile's secret headers that have no stored value
      */
     fun validate(
         profile: ProviderProfile,
         hasCredential: Boolean,
         otherProfileNames: Collection<String> = emptyList(),
         policy: TransportPolicy = TransportPolicy(),
+        missingSecretHeaders: Collection<String> = emptyList(),
     ): ProfileValidation {
         val problems = mutableListOf<ProfileProblem>()
         val name = profile.displayName.trim()
@@ -154,6 +160,10 @@ object ProviderProfileValidator {
         }
 
         validateHeaders(profile, problems)
+        if (profile.providerType == LlmProviderName.OPENAI_COMPATIBLE) {
+            validateSecretHeaders(profile, problems)
+            missingSecretHeaders.sorted().forEach { problems += ProfileProblem.MissingSecretHeader(it) }
+        }
         profile.extraBody?.keys?.filter { it in RESERVED_BODY_KEYS }?.sorted()?.forEach { problems += ProfileProblem.ReservedBodyKey(it) }
 
         return if (problems.isEmpty()) ProfileValidation.Valid else ProfileValidation.Invalid(problems)
@@ -171,6 +181,36 @@ object ProviderProfileValidator {
             is BaseUrlValidator.Result.Valid -> Unit
         }
         if (profile.authHeader != AuthHeader.None && !hasCredential) problems += ProfileProblem.MissingCredential
+    }
+
+    /**
+     * The name the credential header goes under; a secret header may not share it. [AuthHeader.None]
+     * sends no credential, so it leaves every name free, including the ones auth-like headers use.
+     */
+    fun credentialHeaderName(authHeader: AuthHeader): String? =
+        when (authHeader) {
+            AuthHeader.Bearer -> "authorization"
+            is AuthHeader.Named -> authHeader.headerName
+            is AuthHeader.Custom -> authHeader.headerName
+            AuthHeader.None -> null
+        }
+
+    /** Secret headers may carry credential-like names, since their values are encrypted; transport names stay off limits. */
+    private fun validateSecretHeaders(
+        profile: ProviderProfile,
+        problems: MutableList<ProfileProblem>,
+    ) {
+        val credentialName = credentialHeaderName(profile.authHeader)
+        val plainNames = profile.customHeaders.keys.map { it.lowercase() }.toSet()
+        val seen = mutableSetOf<String>()
+        profile.secretHeaderNames.forEach { name ->
+            val lower = name.lowercase()
+            when {
+                !HEADER_TOKEN.matches(name) -> problems += ProfileProblem.InvalidHeaderName(name)
+                isTransportHeader(name) || lower == credentialName?.lowercase() -> problems += ProfileProblem.ReservedHeaderName(name)
+                lower in plainNames || !seen.add(lower) -> problems += ProfileProblem.HeaderDefinedTwice(name)
+            }
+        }
     }
 
     private fun validateHeaders(

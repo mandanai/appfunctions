@@ -38,4 +38,7 @@ class ObserveToolPolicyResolverUseCase
             ) { overrides, rules, shipped -> ToolPolicyResolver(overrides, shipped, rules) }
 
         suspend fun current(): ToolPolicyResolver = invoke().first()
+
+        /** Read live, so an always-allow given during a turn applies to the turn's next call. */
+        suspend fun isAlwaysAllowed(ref: ToolRef): Boolean = ref in settingsRepository.toolPolicies.first().alwaysAllowed
     }

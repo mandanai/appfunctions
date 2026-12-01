@@ -72,6 +72,7 @@ import coil.compose.rememberAsyncImagePainter
 import com.example.appfunctions.agent.R
 import com.example.appfunctions.agent.domain.appfunction.AppInfo
 import com.example.appfunctions.agent.domain.execution.ConfirmationDecision
+import com.example.appfunctions.agent.domain.execution.ConfirmationReason
 import com.example.appfunctions.agent.ui.components.ToolConfirmationContent
 import com.example.appfunctions.agent.ui.theme.AppFunctionsAgentTheme
 import kotlinx.coroutines.delay
@@ -230,6 +231,14 @@ private fun VoiceConfirmation(
                 onClick = { onEvent(LiveOverlayUiEvent.OnAnswerConfirmation(pending.confirmationId, ConfirmationDecision.DENIED)) },
             ) {
                 Text(stringResource(R.string.agent_demo_confirmation_deny))
+            }
+            if (pending.request.reason == ConfirmationReason.POLICY) {
+                TextButton(
+                    onClick = { onEvent(LiveOverlayUiEvent.OnAllowAlwaysConfirmation(pending.confirmationId)) },
+                    enabled = answerable,
+                ) {
+                    Text(stringResource(R.string.agent_demo_confirmation_allow_always))
+                }
             }
             Button(
                 onClick = { onEvent(LiveOverlayUiEvent.OnAnswerConfirmation(pending.confirmationId, ConfirmationDecision.CONFIRMED)) },

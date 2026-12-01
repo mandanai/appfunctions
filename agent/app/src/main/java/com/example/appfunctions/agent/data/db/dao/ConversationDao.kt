@@ -20,11 +20,15 @@ import androidx.room.Insert
 import androidx.room.Query
 import androidx.room.Transaction
 import com.example.appfunctions.agent.data.db.entities.ConversationItemEntity
+import kotlinx.coroutines.flow.Flow
 
 @Dao
 abstract class ConversationDao {
     @Query("SELECT * FROM conversation_items WHERE threadId = :threadId ORDER BY sequence ASC")
     abstract suspend fun getItems(threadId: String): List<ConversationItemEntity>
+
+    @Query("SELECT * FROM conversation_items WHERE threadId = :threadId ORDER BY sequence ASC")
+    abstract fun observeItems(threadId: String): Flow<List<ConversationItemEntity>>
 
     @Query("SELECT COALESCE(MAX(sequence), -1) FROM conversation_items WHERE threadId = :threadId")
     protected abstract suspend fun lastSequence(threadId: String): Int
