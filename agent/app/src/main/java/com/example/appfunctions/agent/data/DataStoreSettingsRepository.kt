@@ -21,6 +21,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
+import com.example.appfunctions.agent.domain.diagnostics.DiagnosticsSettings
 import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
 import com.example.appfunctions.agent.domain.policy.AppFunctionDataPolicy
 import com.example.appfunctions.agent.domain.tools.ConfirmationRules
@@ -60,6 +61,7 @@ class DataStoreSettingsRepository
             val TOOL_POLICIES = stringPreferencesKey("tool_policies")
             val ALWAYS_ALLOWED_FUNCTIONS = stringSetPreferencesKey("tool_always_allowed_functions")
             val AGENT_LOOP_LIMITS = stringPreferencesKey("agent_loop_limits")
+            val DIAGNOSTICS_SETTINGS = stringPreferencesKey("diagnostics_settings")
             val CONFIRMATION_RULES = stringPreferencesKey("confirmation_rules")
             val USER_DATA_POLICY = stringPreferencesKey("user_data_policy")
         }
@@ -214,6 +216,25 @@ class DataStoreSettingsRepository
         override suspend fun setAgentLoopLimits(limits: AgentLoopLimits) {
             dataStore.edit { preferences ->
                 preferences[PreferencesKeys.AGENT_LOOP_LIMITS] = policyJson.encodeToString(limits.validated())
+            }
+        }
+
+        override val diagnosticsSettings: Flow<DiagnosticsSettings> =
+            dataStore.data.map { preferences ->
+                try {
+                    preferences[PreferencesKeys.DIAGNOSTICS_SETTINGS]?.let {
+                        policyJson.decodeFromString<DiagnosticsSettings>(
+                            it,
+                        ).validated()
+                    }
+                } catch (e: SerializationException) {
+                    null
+                } ?: DiagnosticsSettings()
+            }
+
+        override suspend fun setDiagnosticsSettings(settings: DiagnosticsSettings) {
+            dataStore.edit { preferences ->
+                preferences[PreferencesKeys.DIAGNOSTICS_SETTINGS] = policyJson.encodeToString(settings.validated())
             }
         }
 

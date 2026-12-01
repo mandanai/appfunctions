@@ -19,15 +19,25 @@ import com.example.appfunctions.agent.data.LlmModel
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.llm.core.ConversationItem.AssistantTurn
 
+/** What the wire did for one request: the last HTTP status seen and how many attempts it took. */
+data class TransportInfo(
+    val httpStatus: Int?,
+    val attempts: Int,
+)
+
 sealed interface LlmResponse {
     data class Success(
         val turn: AssistantTurn,
         val finishReason: FinishReason = FinishReason.STOP,
         val usage: TokenUsage? = null,
         val warnings: List<DroppedParameter> = emptyList(),
+        val transport: TransportInfo? = null,
     ) : LlmResponse
 
-    data class Failure(val error: LlmError) : LlmResponse
+    data class Failure(
+        val error: LlmError,
+        val transport: TransportInfo? = null,
+    ) : LlmResponse
 }
 
 enum class FinishReason { STOP, TOOL_CALLS, LENGTH, CONTENT_FILTER, OTHER }
@@ -98,7 +108,10 @@ sealed interface LlmStreamEvent {
 
     data class Completed(val response: LlmResponse.Success) : LlmStreamEvent
 
-    data class Failed(val error: LlmError) : LlmStreamEvent
+    data class Failed(
+        val error: LlmError,
+        val transport: TransportInfo? = null,
+    ) : LlmStreamEvent
 }
 
 sealed interface ConnectionTestResult {

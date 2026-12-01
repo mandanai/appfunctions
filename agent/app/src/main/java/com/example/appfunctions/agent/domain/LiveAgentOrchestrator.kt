@@ -31,6 +31,15 @@ import com.example.appfunctions.agent.domain.chat.ChatNotice
 import com.example.appfunctions.agent.domain.chat.ChatNoticeKind
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
+import com.example.appfunctions.agent.domain.diagnostics.DiagnosticErrorCategory
+import com.example.appfunctions.agent.domain.diagnostics.DiagnosticsRecorder
+import com.example.appfunctions.agent.domain.diagnostics.RunKind
+import com.example.appfunctions.agent.domain.diagnostics.RunOutcome
+import com.example.appfunctions.agent.domain.diagnostics.RunStatus
+import com.example.appfunctions.agent.domain.diagnostics.SchemaReason
+import com.example.appfunctions.agent.domain.diagnostics.TraceEvents
+import com.example.appfunctions.agent.domain.diagnostics.TraceHandle
+import com.example.appfunctions.agent.domain.diagnostics.runProviderOf
 import com.example.appfunctions.agent.domain.execution.ActiveTools
 import com.example.appfunctions.agent.domain.execution.AgentLoopLimitsProvider
 import com.example.appfunctions.agent.domain.execution.CallKey
@@ -39,6 +48,7 @@ import com.example.appfunctions.agent.domain.execution.ToolCallExecutor
 import com.example.appfunctions.agent.domain.execution.ToolExecutionContext
 import com.example.appfunctions.agent.domain.execution.ToolFailureReason
 import com.example.appfunctions.agent.domain.execution.ToolResultEnvelope
+import com.example.appfunctions.agent.domain.execution.TurnClock
 import com.example.appfunctions.agent.domain.execution.TurnLedger
 import com.example.appfunctions.agent.domain.pendingintent.LaunchPendingIntentUseCase
 import com.example.appfunctions.agent.domain.tools.BuildToolSetUseCase
@@ -99,6 +109,8 @@ class LiveAgentOrchestrator
         private val audioSessionFactory: LiveAudioSessionFactory,
         private val confirmationGate: ConfirmationGate,
         private val toolPolicyResolver: ObserveToolPolicyResolverUseCase,
+        private val diagnosticsRecorder: DiagnosticsRecorder,
+        private val turnClock: TurnClock,
     ) {
         private val sessionMutex = Mutex()
 
@@ -179,6 +191,9 @@ class LiveAgentOrchestrator
             targetPackageName: String?,
         ) {
             statusSink(LiveAgentStatus.Connecting)
+            val trace = diagnosticsRecorder.begin(RunKind.LIVE, threadId, null)
+            var outcome = RunOutcome(RunStatus.SUCCEEDED)
+            var listening = false
             val userTranscriptBuilder = StringBuilder()
             val modelTranscriptBuilder = StringBuilder()
             val terminatedWithError = AtomicBoolean(false)
@@ -188,6 +203,7 @@ class LiveAgentOrchestrator
                 val thread = manageThreadsUseCase.getThread(threadId).first()
                 if (thread == null) {
                     val errorMsg = "Thread not found: $threadId"
+                    outcome = RunOutcome(RunStatus.FAILED, DiagnosticErrorCategory.CONFIGURATION)
                     terminatedWithError.set(true)
                     statusSink(LiveAgentStatus.Error(errorMsg))
                     return
@@ -197,6 +213,7 @@ class LiveAgentOrchestrator
                 val liveProvider = llmProviderFactory.getLiveProvider(providerName)
                 if (liveProvider == null) {
                     val errorMsg = "Live voice is not available for ${providerName.displayName}"
+                    outcome = RunOutcome(RunStatus.PROVIDER_UNAVAILABLE, DiagnosticErrorCategory.UNSUPPORTED)
                     terminatedWithError.set(true)
                     sendMessageUseCase(
                         threadId = threadId,
@@ -211,9 +228,12 @@ class LiveAgentOrchestrator
                 val snapshot = thread.providerSnapshot ?: bindLegacyThread(thread)
                 val resolution = snapshot?.let { providerResolver.resolve(it) }
                 currentCoroutineContext().ensureActive()
-                val apiKey = (resolution as? ProviderResolution.Ready)?.configuration?.apiKey?.reveal()?.takeIf { it.isNotBlank() }
+                val configuration = (resolution as? ProviderResolution.Ready)?.configuration
+                configuration?.let { trace.setProvider(runProviderOf(it, model = null, capabilities = null)) }
+                val apiKey = configuration?.apiKey?.reveal()?.takeIf { it.isNotBlank() }
                 if (apiKey == null) {
                     val errorMsg = resolution?.failureMessage ?: "${providerName.displayName} is not configured. Check its settings."
+                    outcome = RunOutcome(RunStatus.PROVIDER_UNAVAILABLE, DiagnosticErrorCategory.CONFIGURATION)
                     terminatedWithError.set(true)
                     sendMessageUseCase(
                         threadId = threadId,
@@ -239,6 +259,7 @@ class LiveAgentOrchestrator
                     }
                 // Live sessions declare tools once during the initial connection setup handshake,
                 // so full tool declarations are loaded upfront (progressiveToolDisclosure = false).
+                val discoveryStarted = turnClock.nowMillis()
                 val tools =
                     getAppFunctionsUseCase(
                         GetAppFunctionsParams(
@@ -249,6 +270,7 @@ class LiveAgentOrchestrator
                             exposedOnly = true,
                         ),
                     ).first().values.flatten()
+                trace.record(TraceEvents.discoveryCompleted(tools.size, turnClock.nowMillis() - discoveryStarted, progressive = false))
                 // The setup declares every tool at once, so what doesn't fit the profile's budget is left out.
                 val toolCalling = snapshot?.toolCalling ?: ToolCallingSettings()
                 val toolSet =
@@ -262,6 +284,7 @@ class LiveAgentOrchestrator
                             sizeOf = { declaration, _ -> liveProvider.toolDeclarationSize(declaration) },
                         ),
                     )
+                trace.record(TraceEvents.toolSchemaGenerated(toolSet.registry.declarations.size, toolSet.cutByBudget, SchemaReason.INITIAL))
                 currentCoroutineContext().ensureActive()
 
                 val voiceName = getVoiceName(providerName)
@@ -279,6 +302,7 @@ class LiveAgentOrchestrator
 
                     currentCoroutineContext().ensureActive()
                     statusSink(LiveAgentStatus.Listening)
+                    listening = true
 
                     coroutineScope {
                         val sendAudioJob =
@@ -299,6 +323,7 @@ class LiveAgentOrchestrator
                                         session = session,
                                         threadId = threadId,
                                         toolSet = toolSet,
+                                        trace = trace,
                                         audioSession = audioSession,
                                         userTranscriptBuilder = userTranscriptBuilder,
                                         modelTranscriptBuilder = modelTranscriptBuilder,
@@ -320,8 +345,11 @@ class LiveAgentOrchestrator
                     statusSink(LiveAgentStatus.Ended)
                 }
             } catch (e: CancellationException) {
+                // Closing the voice overlay cancels the session; once it was listening, that is how it normally ends.
+                if (!listening) outcome = RunOutcome(RunStatus.CANCELLED, DiagnosticErrorCategory.CANCELLED)
                 throw e
             } catch (e: Exception) {
+                outcome = RunOutcome(RunStatus.FAILED, DiagnosticErrorCategory.UNEXPECTED)
                 if (!currentCoroutineContext().isActive) {
                     currentCoroutineContext().ensureActive()
                 }
@@ -345,6 +373,10 @@ class LiveAgentOrchestrator
                 }
                 statusSink(LiveAgentStatus.Error(errorText))
             } finally {
+                if (terminatedWithError.get() && outcome.status == RunStatus.SUCCEEDED) {
+                    outcome = RunOutcome(RunStatus.FAILED, DiagnosticErrorCategory.UNEXPECTED)
+                }
+                trace.end(outcome.status, outcome.category)
                 withContext(NonCancellable) {
                     try {
                         flushTranscripts(threadId, userTranscriptBuilder, modelTranscriptBuilder)
@@ -363,6 +395,7 @@ class LiveAgentOrchestrator
             session: LiveLlmSession,
             threadId: String,
             toolSet: ToolSet,
+            trace: TraceHandle,
             audioSession: LiveAudioSession,
             userTranscriptBuilder: StringBuilder,
             modelTranscriptBuilder: StringBuilder,
@@ -403,10 +436,12 @@ class LiveAgentOrchestrator
                                     threadId = threadId,
                                     toolCalls = event.calls,
                                     toolSet = toolSet,
+                                    trace = trace,
                                 ).map { output ->
                                     val call = event.calls.firstOrNull { it.callId == output.callId }
                                     output.copy(packageName = output.packageName ?: call?.packageName)
                                 }
+                            trace.record(TraceEvents.toolResultsSubmitted(toolOutputs.size))
                             session.sendToolResponses(toolOutputs)
                         } finally {
                             audioSession.resumeRecording()
@@ -448,6 +483,7 @@ class LiveAgentOrchestrator
             threadId: String,
             toolCalls: List<LlmResponsePart.ToolCall>,
             toolSet: ToolSet,
+            trace: TraceHandle,
         ): List<ToolOutput> {
             try {
                 val limits = loopLimitsProvider.current()
@@ -470,6 +506,8 @@ class LiveAgentOrchestrator
                             onInvokingTool = { functionId, packageName ->
                                 statusSink(LiveAgentStatus.InvokingTool(functionId, packageName))
                             },
+                            clock = turnClock,
+                            trace = trace,
                         ),
                     )
                 val outputs = batch.outputs.toMutableList()

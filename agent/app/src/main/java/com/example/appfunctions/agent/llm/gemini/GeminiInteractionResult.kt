@@ -27,10 +27,12 @@ internal sealed class GeminiInteractionResult {
         val parts: List<LlmResponsePart>,
         /** The tokens the request used, when the response says. */
         val usage: TokenUsage? = null,
+        val httpStatus: Int? = null,
     ) : GeminiInteractionResult()
 
     data class Error(
         val errorMessage: String,
         val error: LlmError? = null,
+        val httpStatus: Int? = null,
     ) : GeminiInteractionResult()
 }

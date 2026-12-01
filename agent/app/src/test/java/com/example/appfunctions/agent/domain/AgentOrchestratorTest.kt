@@ -63,6 +63,14 @@ import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
 import com.example.appfunctions.agent.domain.chat.TurnStats
 import com.example.appfunctions.agent.domain.chat.UpdateMessageParams
 import com.example.appfunctions.agent.domain.chat.UpdateMessageUseCase
+import com.example.appfunctions.agent.domain.diagnostics.DiagnosticErrorCategory
+import com.example.appfunctions.agent.domain.diagnostics.DiagnosticsEnvironment
+import com.example.appfunctions.agent.domain.diagnostics.FakeDiagnosticsRecorder
+import com.example.appfunctions.agent.domain.diagnostics.PayloadInspectionStore
+import com.example.appfunctions.agent.domain.diagnostics.RunKind
+import com.example.appfunctions.agent.domain.diagnostics.RunOutcome
+import com.example.appfunctions.agent.domain.diagnostics.RunStatus
+import com.example.appfunctions.agent.domain.diagnostics.TraceEventType
 import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
 import com.example.appfunctions.agent.domain.execution.AgentLoopLimitsProvider
 import com.example.appfunctions.agent.domain.execution.ConfirmationDecision
@@ -109,6 +117,7 @@ import com.example.appfunctions.agent.llm.core.Support
 import com.example.appfunctions.agent.llm.core.TokenUsage
 import com.example.appfunctions.agent.llm.core.ToolOutcome
 import com.example.appfunctions.agent.llm.core.ToolResult
+import com.example.appfunctions.agent.llm.core.TransportInfo
 import com.example.appfunctions.agent.llm.gemini.GEMINI_INTERACTION_ID_KEY
 import com.example.appfunctions.agent.llm.mapping.toJsonElement
 import io.mockk.coEvery
@@ -126,6 +135,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -185,6 +196,14 @@ class AgentOrchestratorTest {
             override fun nowMillis() = nowMillis
         }
 
+    private val diagnostics = FakeDiagnosticsRecorder()
+    private val payloadInspection =
+        PayloadInspectionStore(
+            DiagnosticsEnvironment("test", "debug", isDebugBuild = true, sdkInt = 36),
+            turnClock,
+            TestScope(UnconfinedTestDispatcher()),
+        )
+
     private lateinit var agentOrchestrator: AgentOrchestrator
 
     private val recordingGate =
@@ -220,6 +239,8 @@ class AgentOrchestratorTest {
             turnClock = turnClock,
             confirmationGate = gate,
             toolPolicyResolver = ObserveToolPolicyResolverUseCase(settingsRepository) { emptyMap() },
+            diagnosticsRecorder = diagnostics,
+            payloadInspection = payloadInspection,
         )
 
     @Before
@@ -2851,6 +2872,288 @@ class AgentOrchestratorTest {
             watching.cancelAndJoin()
             assertEquals(ToolOutcome.UNCERTAIN, allToolResults(threadId).single().single().status)
             assertEquals(AgentStatus.Idle, agentOrchestrator.status.value)
+        }
+
+    @Test
+    fun `diagnostics record the timeline of a turn with a confirmed call and keep call data out`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            policyFor(ToolPolicy(RiskCategory.STATE_CHANGING, requiresConfirmation = true))
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1", "secret-title-xyz"))))
+            fake.enqueueResponse(textTurn("i2", "done"))
+            stubToolExecution()
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            val run = diagnostics.last
+            assertEquals(
+                listOf(
+                    TraceEventType.MESSAGE_RECEIVED,
+                    TraceEventType.DISCOVERY_COMPLETED,
+                    TraceEventType.TOOL_SCHEMA_GENERATED,
+                    TraceEventType.LLM_REQUEST_STARTED,
+                    TraceEventType.LLM_RESPONSE_RECEIVED,
+                    TraceEventType.TOOL_CALL_VALIDATED,
+                    TraceEventType.CONFIRMATION_REQUESTED,
+                    TraceEventType.CONFIRMATION_RESOLVED,
+                    TraceEventType.APPFUNCTION_EXECUTION_STARTED,
+                    TraceEventType.APPFUNCTION_EXECUTION_COMPLETED,
+                    TraceEventType.TOOL_RESULTS_SUBMITTED,
+                    TraceEventType.LLM_REQUEST_STARTED,
+                    TraceEventType.LLM_RESPONSE_RECEIVED,
+                    TraceEventType.FINAL_RESPONSE_RECEIVED,
+                ),
+                run.types,
+            )
+            assertEquals(RunKind.CHAT, run.kind)
+            assertEquals(RunOutcome(RunStatus.SUCCEEDED), run.outcome)
+            assertEquals(listOf(1, 2), run.of(TraceEventType.LLM_REQUEST_STARTED).map { it.count })
+            assertEquals("CONFIRMED", run.of(TraceEventType.CONFIRMATION_RESOLVED).single().status)
+            assertEquals("SUCCEEDED", run.of(TraceEventType.APPFUNCTION_EXECUTION_COMPLETED).single().status)
+            assertEquals("c1", run.of(TraceEventType.APPFUNCTION_EXECUTION_STARTED).single().callId)
+            assertFalse(run.events.toString().contains("secret-title-xyz"))
+            assertEquals(1, run.endCalls)
+        }
+
+    @Test
+    fun `payloads are captured while inspection is on and never reach the trace`() =
+        runTest {
+            payloadInspection.activate()
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(textTurn("i1", "the reply"))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            val captured = payloadInspection.payloads.value.single()
+            assertTrue(captured.response.contains("the reply"))
+            assertEquals(diagnostics.last.correlationId, captured.correlationId)
+            assertFalse(diagnostics.last.events.toString().contains("the reply"))
+            payloadInspection.deactivate()
+        }
+
+    @Test
+    fun `nothing is captured while inspection is off`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(textTurn("i1", "the reply"))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertTrue(payloadInspection.payloads.value.isEmpty())
+        }
+
+    @Test
+    fun `diagnostics record a failed request with its status and category`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(LlmResponse.Failure(LlmError.Authentication("bad key"), TransportInfo(httpStatus = 401, attempts = 1)))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            val run = diagnostics.last
+            val failed = run.of(TraceEventType.LLM_REQUEST_FAILED).single()
+            assertEquals(401, failed.httpStatus)
+            assertEquals(1, failed.attempts)
+            assertEquals(DiagnosticErrorCategory.AUTHENTICATION, failed.errorCategory)
+            assertEquals(RunOutcome(RunStatus.FAILED, DiagnosticErrorCategory.AUTHENTICATION), run.outcome)
+            assertFalse(failed.toString().contains("bad key"))
+        }
+
+    @Test
+    fun `diagnostics count the requests actually sent when the round limit stops a turn`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "loop")
+            val thread = createThread(threadId)
+            val fake = FakeLlmProvider()
+            mockAppFunctions(listOf(createMockTool(NOTES_PKG, CREATE_NOTE)))
+            setupDefaultMocks(threadId, message, thread, llmProvider = fake, stubCapabilities = false)
+            limits = AgentLoopLimits(maxModelRounds = 3, maxToolCallsPerTurn = 100)
+            repeat(3) { round ->
+                fake.enqueueResponse(
+                    geminiTurn("i$round", listOf(LlmResponsePart.ToolCall(NOTES_PKG, CREATE_NOTE, mapOf("title" to "x$round"), "c$round"))),
+                )
+            }
+            stubToolExecution()
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            val run = diagnostics.last
+            assertEquals(3, run.of(TraceEventType.LLM_REQUEST_STARTED).size)
+            assertEquals(RunOutcome(RunStatus.STOPPED_LIMIT, DiagnosticErrorCategory.TURN_LIMIT), run.outcome)
+        }
+
+    @Test
+    fun `diagnostics record a call refused before it runs and never an execution`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1", extra = mapOf("priority" to "high")))))
+            fake.enqueueResponse(textTurn("i2", "sorry"))
+            stubToolExecution()
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            val run = diagnostics.last
+            val rejected = run.of(TraceEventType.TOOL_CALL_REJECTED).single()
+            assertEquals(ToolFailureReason.INVALID_ARGUMENTS, rejected.reason)
+            assertEquals(DiagnosticErrorCategory.TOOL_VALIDATION, rejected.errorCategory)
+            assertTrue(run.of(TraceEventType.APPFUNCTION_EXECUTION_STARTED).isEmpty())
+            assertFalse(run.events.toString().contains("priority"))
+        }
+
+    @Test
+    fun `diagnostics record a declined confirmation without an execution`() =
+        runTest {
+            decision = ConfirmationDecision.DENIED
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            policyFor(ToolPolicy(RiskCategory.STATE_CHANGING, requiresConfirmation = true))
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1", "a"))))
+            fake.enqueueResponse(textTurn("i2", "ok"))
+            stubToolExecution()
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            val run = diagnostics.last
+            assertEquals("DENIED", run.of(TraceEventType.CONFIRMATION_RESOLVED).single().status)
+            assertTrue(run.of(TraceEventType.APPFUNCTION_EXECUTION_STARTED).isEmpty())
+        }
+
+    @Test
+    fun `diagnostics end a run whose provider is not configured`() =
+        runTest {
+            val threadId = "thread_1"
+            val thread = createThread(threadId, snapshot = null)
+            setupDefaultMocks(
+                threadId,
+                createUserMessage(threadId, "hello"),
+                thread,
+                llmProvider = FakeLlmProvider(),
+                stubCapabilities = false,
+            )
+            coEvery { providerResolver.profileFor(LlmProviderName.GEMINI) } returns null
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            val run = diagnostics.last
+            assertEquals(listOf(TraceEventType.MESSAGE_RECEIVED), run.types)
+            assertEquals(RunOutcome(RunStatus.PROVIDER_UNAVAILABLE, DiagnosticErrorCategory.CONFIGURATION), run.outcome)
+        }
+
+    @Test
+    fun `diagnostics end a turn whose calls were all refused`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            (1..3).forEach { fake.enqueueResponse(geminiTurn("i$it", listOf(noteCall("c$it", "t$it", mapOf("bogus" to "x"))))) }
+            stubToolExecution()
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(RunOutcome(RunStatus.ALL_CALLS_REFUSED), diagnostics.last.outcome)
+        }
+
+    @Test
+    fun `diagnostics end a turn handed to the user for an action`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1"))))
+            stubToolExecution(ExecuteAppFunctionResult.PendingIntentAction(mockk()))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(RunOutcome(RunStatus.HANDED_TO_USER), diagnostics.last.outcome)
+        }
+
+    @Test
+    fun `diagnostics end a reply cut off at the output limit as truncated`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(cutOff(geminiTurn("i1", listOf(noteCall("c1", "a")))))
+            stubToolExecution()
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(RunOutcome(RunStatus.FAILED, DiagnosticErrorCategory.OUTPUT_TRUNCATED), diagnostics.last.outcome)
+        }
+
+    @Test
+    fun `diagnostics end a run whose provider cannot be built and still name where it was headed`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            coEvery { llmProviderFactory.getProvider(any<ProviderProfile>()) } returns ProviderResult.Unavailable("no credential")
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            val run = diagnostics.last
+            assertEquals(RunOutcome(RunStatus.PROVIDER_UNAVAILABLE, DiagnosticErrorCategory.CONFIGURATION), run.outcome)
+            assertEquals("GEMINI", run.provider?.providerType)
+            assertTrue(run.provider?.endpoint.orEmpty().isNotEmpty())
+            assertEquals(0, fake.requests.size)
+        }
+
+    @Test
+    fun `diagnostics end a turn that threw as an unexpected failure without its message`() =
+        runTest {
+            val threadId = "thread_1"
+            val llmProvider = mockk<LlmProvider>()
+            setupDefaultMocks(threadId, createUserMessage(threadId, "Hello"), createThread(threadId), llmProvider = llmProvider)
+            coEvery { llmProvider.chat(any()) } throws IllegalStateException("boom with the user's secret text")
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            val run = diagnostics.last
+            assertEquals(RunOutcome(RunStatus.FAILED, DiagnosticErrorCategory.UNEXPECTED), run.outcome)
+            assertEquals(1, run.endCalls)
+            assertFalse(run.events.toString().contains("secret text"))
+        }
+
+    @Test
+    fun `diagnostics record nothing and never fail a turn when recording is off`() =
+        runTest {
+            diagnostics.enabled = false
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(textTurn("i1", "hello"))
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertTrue(diagnostics.runs.isEmpty())
+            assertEquals(1, fake.requests.size)
+            assertEquals(AgentStatus.Idle, agentOrchestrator.status.value)
+        }
+
+    @Test
+    fun `diagnostics end a stopped turn as cancelled`() =
+        runTest {
+            limits = AgentLoopLimits(toolTimeoutMillis = Long.MAX_VALUE / 2)
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1", "a"))))
+            val running = AtomicBoolean(false)
+            every { convertInputToAppFunctionDataUseCase(any(), any(), any()) } returns Result.success(AppFunctionData.EMPTY)
+            coEvery { executeAppFunctionUseCase(any(), any(), any()) } coAnswers {
+                running.set(true)
+                awaitCancellation()
+            }
+
+            val watching = launch(Dispatchers.Default) { agentOrchestrator.observeAndProcessMessages(threadId) }
+            withContext(Dispatchers.Default) { withTimeout(10_000) { while (!running.get()) delay(5) } }
+            agentOrchestrator.cancelCurrentTurn(threadId)
+            withContext(Dispatchers.Default) { delay(200) }
+            watching.cancelAndJoin()
+
+            val run = diagnostics.last
+            assertEquals(RunOutcome(RunStatus.CANCELLED, DiagnosticErrorCategory.CANCELLED), run.outcome)
+            assertEquals(1, run.endCalls)
         }
 
     private fun mockLlmResponses(

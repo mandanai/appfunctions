@@ -21,6 +21,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
+import com.example.appfunctions.agent.domain.diagnostics.DiagnosticsSettings
 import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
 import com.example.appfunctions.agent.domain.policy.AppFunctionDataPolicy
 import com.example.appfunctions.agent.domain.policy.DataRule
@@ -273,6 +274,27 @@ class SettingsRepositoryTest {
             dataStore.edit { it[stringPreferencesKey("agent_loop_limits")] = "{{" }
 
             assertEquals(AgentLoopLimits(), repository.agentLoopLimits.first())
+        }
+
+    @Test
+    fun diagnosticsSettings_defaultToOnForAWeekAndAreBoundedOnTheWayIn() =
+        runTest {
+            assertEquals(DiagnosticsSettings(enabled = true, retentionDays = 7, maxRuns = 200), repository.diagnosticsSettings.first())
+
+            repository.setDiagnosticsSettings(DiagnosticsSettings(enabled = false, retentionDays = 400, maxRuns = 1))
+
+            val stored = repository.diagnosticsSettings.first()
+            assertEquals(false, stored.enabled)
+            assertEquals(DiagnosticsSettings.MAX_RETENTION_DAYS, stored.retentionDays)
+            assertEquals(DiagnosticsSettings.MIN_RUNS, stored.maxRuns)
+        }
+
+    @Test
+    fun diagnosticsSettings_ignoreStoredDataThatCannotBeRead() =
+        runTest {
+            dataStore.edit { it[stringPreferencesKey("diagnostics_settings")] = "{{" }
+
+            assertEquals(DiagnosticsSettings(), repository.diagnosticsSettings.first())
         }
 
     private val notes = "com.example.notes"

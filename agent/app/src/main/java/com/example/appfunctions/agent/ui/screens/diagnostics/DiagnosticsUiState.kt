@@ -1,0 +1,38 @@
+/*
+ * Copyright 2026 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.example.appfunctions.agent.ui.screens.diagnostics
+
+import com.example.appfunctions.agent.domain.diagnostics.CapturedPayload
+import com.example.appfunctions.agent.domain.diagnostics.DiagnosticRun
+import com.example.appfunctions.agent.domain.diagnostics.DiagnosticsSettings
+import com.example.appfunctions.agent.domain.diagnostics.PayloadInspectionState
+import com.example.appfunctions.agent.domain.diagnostics.RunBreakdown
+import com.example.appfunctions.agent.domain.diagnostics.RunSummary
+
+data class DiagnosticsUiState(
+    val runs: List<RunSummary> = emptyList(),
+    val settings: DiagnosticsSettings = DiagnosticsSettings(),
+    val payloadInspection: PayloadInspectionState = PayloadInspectionState.Unavailable,
+    val capturedPayloadCount: Int = 0,
+)
+
+data class DiagnosticsRunUiState(
+    val loaded: Boolean = false,
+    val run: DiagnosticRun? = null,
+    val breakdown: RunBreakdown = RunBreakdown(emptyList(), emptyList()),
+    val payloads: List<CapturedPayload> = emptyList(),
+    val payloadInspectionActive: Boolean = false,
+)

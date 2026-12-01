@@ -35,7 +35,7 @@ class RedactingLlmProvider(
 
     override fun stream(request: LlmRequest): Flow<LlmStreamEvent> =
         delegate.stream(request).map { event ->
-            if (event is LlmStreamEvent.Failed) LlmStreamEvent.Failed(event.error.redacted(redactor)) else event
+            if (event is LlmStreamEvent.Failed) event.copy(error = event.error.redacted(redactor)) else event
         }
 
     override suspend fun testConnection(): ConnectionTestResult =
@@ -54,8 +54,7 @@ class RedactingLlmProvider(
 
     override suspend fun probe(request: LlmRequest): LlmResponse = delegate.probe(request).redacted()
 
-    private fun LlmResponse.redacted(): LlmResponse =
-        if (this is LlmResponse.Failure) LlmResponse.Failure(error.redacted(redactor)) else this
+    private fun LlmResponse.redacted(): LlmResponse = if (this is LlmResponse.Failure) copy(error = error.redacted(redactor)) else this
 
     private fun ModelDiscoveryResult.redacted(): ModelDiscoveryResult =
         when (this) {

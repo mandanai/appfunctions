@@ -68,9 +68,37 @@ at runtime, for anything that touches enterprise credentials. CI passes a placeh
   to chat error notices before they are stored, to tool errors and to the log lines above.
 - There is no crash-reporting or analytics SDK, and nothing is sent to any telemetry service. If one is
   ever added it must not receive conversation or AppFunctions data and must use the redactor.
-- Connection diagnostics are shown on screen only; there is no export. Copying tool results or schemas
-  marks the clipboard entry sensitive. A revealed credential can be pasted into its field but not
-  copied out of it.
+- Connection diagnostics (Settings > Providers) are shown on screen only and are not exported. Copying tool
+  results or schemas marks the clipboard entry sensitive. A revealed credential can be pasted into its field
+  but not copied out of it.
+
+### Run diagnostics
+
+Settings > Diagnostics records each agent run (a chat turn or a voice session) as a timeline, so developers
+can see where time went and why a run failed. It is on by default and can be turned off, which deletes what
+was recorded.
+
+- **What is stored:** codes and numbers only. Provider type, model id, the endpoint without credentials,
+  query or fragment (run through the redactor again), which capabilities the model has, durations, HTTP
+  status, attempts, token counts, finish reason, counts, AppFunction identifiers and call ids (including the
+  name of an unknown function the model asked for), outcomes and failure codes, the person's confirmation
+  decision, and an error category taken from a closed list.
+- **What is never stored:** message or thread text, tool arguments or results, an AppFunction's own error
+  text, the message a provider returned with an error (a gateway can echo prompt content back in it), or
+  thread and message identifiers in the export.
+- **Retention:** runs are kept for 7 days and at most 200 by default (1 to 30 days and 20 to 1000 runs can be
+  set). The limits are applied whenever a run starts and when they are changed; a run keeps at most 300
+  steps. Deleting a conversation deletes its runs. A run left unfinished by a dead process is marked
+  interrupted on the next start. The tables live in the Room database, which is excluded from backup.
+- **Copy and export:** the JSON of one run or of all runs can be copied (the clipboard entry is marked
+  sensitive) or saved to a file the person picks. Every string in it is redacted once more. It contains no
+  conversation text and never contains payloads.
+- **Payload inspection:** a development aid, available in debug builds only and off until someone turns it
+  on. It lets a developer read the prompts, tool metadata and replies of recent requests after the data
+  policy and redaction have been applied. It turns itself off after one hour, keeps at most the last 20
+  requests in memory, never writes them to storage and never exports them. It is disabled in release builds: the code is there but
+  `DiagnosticsEnvironment.isDebugBuild` is false, so it never turns on and captures nothing.
+  Request and response bodies are otherwise never logged or stored.
 
 ## Backups
 

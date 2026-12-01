@@ -17,6 +17,7 @@ package com.example.appfunctions.agent.di
 
 import android.content.Context
 import android.media.AudioManager
+import android.os.Build
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.preferencesDataStore
@@ -42,6 +43,8 @@ import com.example.appfunctions.agent.data.ResultImageReader
 import com.example.appfunctions.agent.data.ResultImageReaderImpl
 import com.example.appfunctions.agent.data.RoomChatRepository
 import com.example.appfunctions.agent.data.RoomConversationRepository
+import com.example.appfunctions.agent.data.RoomDiagnosticsRecorder
+import com.example.appfunctions.agent.data.RoomDiagnosticsRepository
 import com.example.appfunctions.agent.data.RoomToolExecutionJournal
 import com.example.appfunctions.agent.data.SettingsDataPolicySource
 import com.example.appfunctions.agent.data.SettingsRepository
@@ -52,8 +55,10 @@ import com.example.appfunctions.agent.data.db.MIGRATION_5_6
 import com.example.appfunctions.agent.data.db.MIGRATION_6_7
 import com.example.appfunctions.agent.data.db.MIGRATION_7_8
 import com.example.appfunctions.agent.data.db.MIGRATION_8_9
+import com.example.appfunctions.agent.data.db.MIGRATION_9_10
 import com.example.appfunctions.agent.data.db.dao.ChatDao
 import com.example.appfunctions.agent.data.db.dao.ConversationDao
+import com.example.appfunctions.agent.data.db.dao.DiagnosticsDao
 import com.example.appfunctions.agent.data.db.dao.ToolExecutionDao
 import com.example.appfunctions.agent.data.security.CredentialsDataStore
 import com.example.appfunctions.agent.data.security.KeystoreCredentialRepository
@@ -61,6 +66,9 @@ import com.example.appfunctions.agent.data.security.KeystoreSecretCipher
 import com.example.appfunctions.agent.data.security.SecretCipher
 import com.example.appfunctions.agent.domain.LiveAudioSessionFactory
 import com.example.appfunctions.agent.domain.LlmProviderFactory
+import com.example.appfunctions.agent.domain.diagnostics.DiagnosticsEnvironment
+import com.example.appfunctions.agent.domain.diagnostics.DiagnosticsRecorder
+import com.example.appfunctions.agent.domain.diagnostics.DiagnosticsRepository
 import com.example.appfunctions.agent.domain.execution.AgentLoopLimitsProvider
 import com.example.appfunctions.agent.domain.execution.ChatConfirmationGate
 import com.example.appfunctions.agent.domain.execution.ConfirmationGate
@@ -138,6 +146,14 @@ abstract class DataModule {
 
     @Binds
     @Singleton
+    abstract fun bindDiagnosticsRecorder(impl: RoomDiagnosticsRecorder): DiagnosticsRecorder
+
+    @Binds
+    @Singleton
+    abstract fun bindDiagnosticsRepository(impl: RoomDiagnosticsRepository): DiagnosticsRepository
+
+    @Binds
+    @Singleton
     abstract fun bindProviderResolver(impl: DefaultProviderResolver): ProviderResolver
 
     @Binds
@@ -204,7 +220,7 @@ abstract class DataModule {
                 AppDatabase::class.java,
                 "app_database",
             )
-                .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
                 .fallbackToDestructiveMigration()
                 .build()
         }
@@ -226,6 +242,17 @@ abstract class DataModule {
         fun provideToolExecutionDao(db: AppDatabase): ToolExecutionDao {
             return db.toolExecutionDao()
         }
+
+        @Provides
+        @Singleton
+        fun provideDiagnosticsDao(db: AppDatabase): DiagnosticsDao {
+            return db.diagnosticsDao()
+        }
+
+        @Provides
+        @Singleton
+        fun provideDiagnosticsEnvironment(): DiagnosticsEnvironment =
+            DiagnosticsEnvironment(BuildConfig.VERSION_NAME, BuildConfig.BUILD_TYPE, BuildConfig.DEBUG, Build.VERSION.SDK_INT)
 
         /**
          * The client for Gemini, REST and Live. Redirects are never followed: Gemini's key travels in a

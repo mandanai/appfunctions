@@ -32,6 +32,9 @@ import com.example.appfunctions.agent.domain.appfunction.LoadResultImagesUseCase
 import com.example.appfunctions.agent.domain.appfunction.ResolveRemoteFileToLocalUriUseCase
 import com.example.appfunctions.agent.domain.appfunction.ResultImages
 import com.example.appfunctions.agent.domain.appfunction.SkippedResultImage
+import com.example.appfunctions.agent.domain.diagnostics.SchemaReason
+import com.example.appfunctions.agent.domain.diagnostics.TraceEvents
+import com.example.appfunctions.agent.domain.diagnostics.TraceHandle
 import com.example.appfunctions.agent.domain.filterNotNullValues
 import com.example.appfunctions.agent.domain.policy.DataPolicyFilter
 import com.example.appfunctions.agent.domain.policy.DataPolicySource
@@ -81,6 +84,8 @@ class ToolExecutionContext(
     val stopsAfterPendingIntent: Boolean = true,
     val onAwaitingConfirmation: suspend (functionId: String, packageName: String) -> Unit = { _, _ -> },
     val onInvokingTool: suspend (functionId: String, packageName: String) -> Unit = { _, _ -> },
+    /** Where the steps of this batch are recorded for diagnostics. */
+    val trace: TraceHandle = TraceHandle.NONE,
 )
 
 /**
@@ -273,6 +278,7 @@ class ToolCallExecutor
 
                 for ((index, part) in calls.withIndex()) {
                     val slot = slotFor(part) ?: continue
+                    recordValidation(slot)
                     if (slot is Slot.Run && !slot.prepared.resolved.runsInParallel) {
                         flush()
                         if (handedToUser()) {
@@ -327,24 +333,28 @@ class ToolCallExecutor
                         null
                     } else {
                         context.onAwaitingConfirmation(toolCall.functionId, toolCall.packageName)
+                        context.trace.record(TraceEvents.confirmationRequested(toolCall.functionId, toolCall.callId))
                         val waitStarted = context.clock.nowMillis()
-                        try {
-                            gate.request(
-                                ConfirmationRequest(
-                                    threadId = context.threadId,
-                                    callId = toolCall.callId,
-                                    ref = prepared.ref,
-                                    risk = prepared.resolved.risk,
-                                    source = prepared.resolved.source,
-                                    note = prepared.policy.note,
-                                    arguments = shownArguments(prepared),
-                                    reason = reason,
-                                    timeoutMillis = context.limits.confirmationTimeoutMillis,
-                                ),
-                            )
-                        } finally {
-                            context.ledger.addPausedTime(context.clock.nowMillis() - waitStarted)
-                        }
+                        val answer =
+                            try {
+                                gate.request(
+                                    ConfirmationRequest(
+                                        threadId = context.threadId,
+                                        callId = toolCall.callId,
+                                        ref = prepared.ref,
+                                        risk = prepared.resolved.risk,
+                                        source = prepared.resolved.source,
+                                        note = prepared.policy.note,
+                                        arguments = shownArguments(prepared),
+                                        reason = reason,
+                                        timeoutMillis = context.limits.confirmationTimeoutMillis,
+                                    ),
+                                )
+                            } finally {
+                                context.ledger.addPausedTime(context.clock.nowMillis() - waitStarted)
+                            }
+                        context.trace.record(TraceEvents.confirmationResolved(answer.name, context.clock.nowMillis() - waitStarted))
+                        answer
                     }
                 if (decision == ConfirmationDecision.CONFIRMED) return true
                 if (decision == ConfirmationDecision.DENIED) context.ledger.markDenied(prepared.key)
@@ -383,6 +393,23 @@ class ToolCallExecutor
             private suspend fun runAlone(prepared: Prepared) {
                 val performed = perform(prepared)
                 apply(prepared, performed)
+            }
+
+            private suspend fun recordValidation(slot: Slot) {
+                when (slot) {
+                    is Slot.Run ->
+                        context.trace.record(
+                            TraceEvents.toolCallValidated(slot.prepared.toolCall.functionId, slot.prepared.toolCall.callId),
+                        )
+                    is Slot.Done ->
+                        context.trace.record(
+                            TraceEvents.toolCallRejected(
+                                slot.output.functionId,
+                                slot.output.callId,
+                                slot.output.reason ?: ToolFailureReason.EXECUTION_ERROR,
+                            ),
+                        )
+                }
             }
 
             /** Checks a call before it runs and settles it right away if it can't, so only runnable calls are left to run. */
@@ -529,6 +556,7 @@ class ToolCallExecutor
 
             /** Runs one prepared call and times it. It touches no shared state, so calls that may run together can. */
             private suspend fun perform(prepared: Prepared): Performed {
+                context.trace.record(TraceEvents.executionStarted(prepared.toolCall.functionId, prepared.toolCall.callId))
                 val started = context.clock.nowMillis()
                 return performCall(prepared).also { it.durationMillis = context.clock.nowMillis() - started }
             }
@@ -718,6 +746,13 @@ class ToolCallExecutor
                         val active = context.activeTools
                         active.toolSet = buildToolSetUseCase.append(active.toolSet, discovery.tools, active.options)
                         val declared = discovery.tools.filter { active.toolSet.registry.declarationFor(it.toToolRef()) != null }
+                        context.trace.record(
+                            TraceEvents.toolSchemaGenerated(
+                                active.toolSet.registry.declarations.size,
+                                active.toolSet.cutByBudget,
+                                SchemaReason.DISCOVERED,
+                            ),
+                        )
                         val leftOut = discovery.tools.filter { it !in declared }
                         emit(
                             ToolOutput(
@@ -731,6 +766,17 @@ class ToolCallExecutor
                         discoveredTools.addAll(declared)
                     }
                     else -> emit(checkNotNull(performed.output).timed(), prepared.key, sideEffecting)
+                }
+                outputs.lastOrNull()?.let {
+                    context.trace.record(
+                        TraceEvents.executionCompleted(
+                            toolCall.functionId,
+                            toolCall.callId,
+                            performed.durationMillis ?: 0,
+                            it.status,
+                            it.reason,
+                        ),
+                    )
                 }
                 performed.pendingIntent?.let { pendingActions += PendingAction(toolCall.callId, it) }
                 if (performed.journalOpen) finishJournal(toolCall.callId, sideEffecting)

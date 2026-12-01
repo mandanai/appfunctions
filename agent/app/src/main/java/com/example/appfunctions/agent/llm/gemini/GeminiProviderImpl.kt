@@ -30,6 +30,7 @@ import com.example.appfunctions.agent.llm.core.ModelInfo
 import com.example.appfunctions.agent.llm.core.TokenUsage
 import com.example.appfunctions.agent.llm.mapping.llmErrorForStatus
 import com.example.appfunctions.agent.llm.security.Redactor
+import com.example.appfunctions.agent.llm.transport.classifyNetworkFailure
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.HttpRequestBuilder
@@ -241,7 +242,8 @@ class GeminiProviderImpl
                     throw e
                 } catch (e: Exception) {
                     val reason = "Network error: ${safeReason(e)}"
-                    return GeminiInteractionResult.Error(reason, LlmError.Network(reason, e))
+                    val network = classifyNetworkFailure(e)
+                    return GeminiInteractionResult.Error(reason, LlmError.Network(reason, e, network.kind))
                 }
 
             val responseBodyText = response.bodyAsText()
@@ -252,11 +254,15 @@ class GeminiProviderImpl
                 return GeminiInteractionResult.Error(
                     message,
                     llmErrorForStatus(response.status.value, message, response.headers[HttpHeaders.RetryAfter]),
+                    response.status.value,
                 )
             }
 
             return try {
-                parseInteraction(responseBodyText, toolSet, serviceTier)
+                when (val parsed = parseInteraction(responseBodyText, toolSet, serviceTier)) {
+                    is GeminiInteractionResult.Success -> parsed.copy(httpStatus = response.status.value)
+                    is GeminiInteractionResult.Error -> parsed.copy(httpStatus = response.status.value)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: IllegalArgumentException) {
@@ -264,6 +270,7 @@ class GeminiProviderImpl
                 GeminiInteractionResult.Error(
                     "Gemini returned a response that could not be parsed",
                     LlmError.MalformedResponse("Gemini returned a response that could not be parsed"),
+                    response.status.value,
                 )
             }
         }

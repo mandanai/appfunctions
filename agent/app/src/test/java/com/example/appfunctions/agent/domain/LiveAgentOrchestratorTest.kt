@@ -42,6 +42,12 @@ import com.example.appfunctions.agent.domain.appfunction.LoadResultImagesUseCase
 import com.example.appfunctions.agent.domain.appfunction.ResolveRemoteFileToLocalUriUseCase
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
+import com.example.appfunctions.agent.domain.diagnostics.DiagnosticErrorCategory
+import com.example.appfunctions.agent.domain.diagnostics.FakeDiagnosticsRecorder
+import com.example.appfunctions.agent.domain.diagnostics.RunKind
+import com.example.appfunctions.agent.domain.diagnostics.RunOutcome
+import com.example.appfunctions.agent.domain.diagnostics.RunStatus
+import com.example.appfunctions.agent.domain.diagnostics.TraceEventType
 import com.example.appfunctions.agent.domain.execution.AgentLoopLimits
 import com.example.appfunctions.agent.domain.execution.AgentLoopLimitsProvider
 import com.example.appfunctions.agent.domain.execution.ConfirmationDecision
@@ -49,6 +55,7 @@ import com.example.appfunctions.agent.domain.execution.ConfirmationGate
 import com.example.appfunctions.agent.domain.execution.ConfirmationRequest
 import com.example.appfunctions.agent.domain.execution.ToolCallExecutor
 import com.example.appfunctions.agent.domain.execution.ToolFailureReason
+import com.example.appfunctions.agent.domain.execution.TurnClock
 import com.example.appfunctions.agent.domain.pendingintent.LaunchPendingIntentUseCase
 import com.example.appfunctions.agent.domain.tools.ConfirmationRules
 import com.example.appfunctions.agent.domain.tools.ObserveToolPolicyResolverUseCase
@@ -116,6 +123,7 @@ class LiveAgentOrchestratorTest {
     private val geminiRef = CredentialRef(ProviderProfile.DEFAULT_GEMINI_ID)
     private var decision = ConfirmationDecision.CONFIRMED
     private val gateRequests = mutableListOf<ConfirmationRequest>()
+    private val diagnostics = FakeDiagnosticsRecorder()
     private val gate =
         ConfirmationGate {
             gateRequests += it
@@ -184,6 +192,8 @@ class LiveAgentOrchestratorTest {
             audioSessionFactory = LiveAudioSessionFactory { config -> currentAudioFactory(config) },
             confirmationGate = gate,
             toolPolicyResolver = ObserveToolPolicyResolverUseCase(settingsRepository) { emptyMap() },
+            diagnosticsRecorder = diagnostics,
+            turnClock = TurnClock(),
         )
 
     @Test
@@ -316,6 +326,8 @@ class LiveAgentOrchestratorTest {
                 ),
                 statuses,
             )
+            assertEquals(RunKind.LIVE, diagnostics.last.kind)
+            assertEquals(RunOutcome(RunStatus.FAILED, DiagnosticErrorCategory.CONFIGURATION), diagnostics.last.outcome)
         }
 
     @Test
@@ -618,6 +630,9 @@ class LiveAgentOrchestratorTest {
             )
             verify(atLeast = 1) { mockAudio.stopAudio() }
             verify(exactly = 1) { mockAudio.release() }
+            assertEquals(RunOutcome(RunStatus.FAILED, DiagnosticErrorCategory.UNEXPECTED), diagnostics.last.outcome)
+            assertEquals(1, diagnostics.last.endCalls)
+            assertEquals(listOf(TraceEventType.DISCOVERY_COMPLETED, TraceEventType.TOOL_SCHEMA_GENERATED), diagnostics.last.types)
             coVerifyOrder {
                 sendMessageUseCase(
                     threadId = "thread-1",
@@ -768,6 +783,16 @@ class LiveAgentOrchestratorTest {
                 )
             }
             assertEquals(2, fakeSession.sentToolOutputs.single().size)
+            val liveRun = diagnostics.last
+            assertEquals(RunOutcome(RunStatus.SUCCEEDED), liveRun.outcome)
+            assertEquals(2, liveRun.of(TraceEventType.APPFUNCTION_EXECUTION_STARTED).size)
+            assertEquals(2, liveRun.of(TraceEventType.TOOL_CALL_VALIDATED).size)
+            assertEquals(2, liveRun.of(TraceEventType.TOOL_RESULTS_SUBMITTED).single().count)
+            assertTrue(
+                liveRun.types.indexOf(
+                    TraceEventType.TOOL_RESULTS_SUBMITTED,
+                ) > liveRun.types.lastIndexOf(TraceEventType.APPFUNCTION_EXECUTION_COMPLETED),
+            )
             assertTrue(
                 fakeSession.sentToolOutputs
                     .single()[0]
