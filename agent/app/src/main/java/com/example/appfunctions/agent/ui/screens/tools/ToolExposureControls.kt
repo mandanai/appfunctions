@@ -65,7 +65,10 @@ internal fun ExecutionModeControl(
         }
     }
     Caption(stringResource(current.descriptionRes()))
-    if (!function.canChooseAllow) Caption(stringResource(R.string.tool_mode_allow_unavailable))
+    when {
+        function.alwaysAllowed -> Caption(stringResource(R.string.tool_mode_always_allowed))
+        !function.canChooseAllow -> Caption(stringResource(R.string.tool_mode_allow_unavailable))
+    }
 }
 
 @StringRes

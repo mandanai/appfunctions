@@ -312,6 +312,7 @@
     <string name="tool_mode_ask_description">The model can use it, but every call waits for your approval.</string>
     <string name="tool_mode_block_description">The model is never offered this function.</string>
     <string name="tool_mode_allow_unavailable">Calls to a function with this risk are always asked about. Change its risk, or the confirmation rules in Settings, to allow it.</string>
+    <string name="tool_mode_always_allowed">You chose to always allow this function, so it runs without asking whatever its risk. Choose Ask to be asked again.</string>
     <string name="tool_search_label">Search functions</string>
     <string name="tool_search_clear">Clear search</string>
     <string name="tool_search_no_results">No functions match.</string>
@@ -526,6 +527,8 @@
     <string name="confirmation_dialog_retry_note">An earlier call with these arguments may or may not have gone through, so running it again could do it twice.</string>
     <string name="confirmation_dialog_waiting">Waiting for your approval</string>
     <string name="agent_demo_confirmation_allow">Allow</string>
+    <string name="agent_demo_confirmation_allow_always">Always allow</string>
+    <string name="confirmation_allow_always_hint">Always allow runs future calls to this function without asking. You can change it in Tools.</string>
     <string name="agent_demo_confirmation_deny">Don\'t allow</string>
     <string name="agent_demo_confirmation_allowed">Allowed</string>
     <string name="agent_demo_confirmation_denied">Not allowed</string>

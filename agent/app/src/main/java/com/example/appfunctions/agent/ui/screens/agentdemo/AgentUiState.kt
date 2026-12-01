@@ -115,6 +115,8 @@ sealed class AgentUiEvent {
         val decision: ConfirmationDecision,
     ) : AgentUiEvent()
 
+    data class OnAllowAlwaysConfirmation(val confirmationId: String) : AgentUiEvent()
+
     data object OnStopAgent : AgentUiEvent()
 
     data class OnStartLiveSession(val targetPackageName: String? = null) : AgentUiEvent()

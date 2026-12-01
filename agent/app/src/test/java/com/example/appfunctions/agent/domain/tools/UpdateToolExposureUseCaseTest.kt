@@ -67,10 +67,24 @@ class UpdateToolExposureUseCaseTest {
 
     private val notes = ToolRef("com.notes", "create")
 
+    private fun inspected(
+        policy: ToolPolicy,
+        askedByRule: Boolean = true,
+        alwaysAllowed: Boolean = false,
+    ) = InspectedFunction(
+        ref = notes,
+        description = "Creates a note",
+        availability = ToolAvailability.Exposed,
+        isHidden = false,
+        policy = policy,
+        askedByRule = askedByRule,
+        alwaysAllowed = alwaysAllowed,
+    )
+
     @Test
     fun block_hidesTheFunctionAndLeavesItsPolicyAlone() =
         runTest {
-            useCase.setExecutionMode(notes, ExecutionMode.BLOCK, ToolPolicy(RiskCategory.STATE_CHANGING))
+            useCase.setExecutionMode(inspected(ToolPolicy(RiskCategory.STATE_CHANGING)), ExecutionMode.BLOCK)
 
             assertEquals(setOf(notes), settings.toolExposure.first().hiddenFunctions)
             assertEquals(emptyMap<ToolRef, ToolPolicy>(), settings.toolPolicies.first().overrides)
@@ -81,7 +95,7 @@ class UpdateToolExposureUseCaseTest {
         runTest {
             useCase.setFunctionHidden(notes, true)
 
-            useCase.setExecutionMode(notes, ExecutionMode.ASK, ToolPolicy(RiskCategory.READ_ONLY))
+            useCase.setExecutionMode(inspected(ToolPolicy(RiskCategory.READ_ONLY), askedByRule = false), ExecutionMode.ASK)
 
             assertEquals(emptySet<ToolRef>(), settings.toolExposure.first().hiddenFunctions)
             assertEquals(true, settings.toolPolicies.first().overrides.getValue(notes).requiresConfirmation)
@@ -93,7 +107,10 @@ class UpdateToolExposureUseCaseTest {
         runTest {
             useCase.setFunctionHidden(notes, true)
 
-            useCase.setExecutionMode(notes, ExecutionMode.ALLOW, ToolPolicy(RiskCategory.READ_ONLY, requiresConfirmation = true))
+            useCase.setExecutionMode(
+                inspected(ToolPolicy(RiskCategory.READ_ONLY, requiresConfirmation = true), askedByRule = false),
+                ExecutionMode.ALLOW,
+            )
 
             assertEquals(emptySet<ToolRef>(), settings.toolExposure.first().hiddenFunctions)
             assertEquals(false, settings.toolPolicies.first().overrides.getValue(notes).requiresConfirmation)
@@ -102,8 +119,40 @@ class UpdateToolExposureUseCaseTest {
     @Test
     fun allow_writesNoOverrideWhenTheFunctionDidNotAskOnItsOwn() =
         runTest {
-            useCase.setExecutionMode(notes, ExecutionMode.ALLOW, ToolPolicy(RiskCategory.READ_ONLY))
+            useCase.setExecutionMode(inspected(ToolPolicy(RiskCategory.READ_ONLY), askedByRule = false), ExecutionMode.ALLOW)
 
             assertEquals(emptyMap<ToolRef, ToolPolicy>(), settings.toolPolicies.first().overrides)
+        }
+
+    @Test
+    fun ask_endsAnAlwaysAllowAndWritesNoOverrideForAFunctionAskedByRule() =
+        runTest {
+            settings.setToolAlwaysAllowed(notes, true)
+
+            useCase.setExecutionMode(inspected(ToolPolicy(), askedByRule = true, alwaysAllowed = true), ExecutionMode.ASK)
+
+            assertEquals(emptySet<ToolRef>(), settings.toolPolicies.first().alwaysAllowed)
+            assertEquals(emptyMap<ToolRef, ToolPolicy>(), settings.toolPolicies.first().overrides)
+        }
+
+    @Test
+    fun block_endsAnAlwaysAllow() =
+        runTest {
+            settings.setToolAlwaysAllowed(notes, true)
+
+            useCase.setExecutionMode(inspected(ToolPolicy(), alwaysAllowed = true), ExecutionMode.BLOCK)
+
+            assertEquals(emptySet<ToolRef>(), settings.toolPolicies.first().alwaysAllowed)
+            assertEquals(setOf(notes), settings.toolExposure.first().hiddenFunctions)
+        }
+
+    @Test
+    fun allow_keepsAnAlwaysAllow() =
+        runTest {
+            settings.setToolAlwaysAllowed(notes, true)
+
+            useCase.setExecutionMode(inspected(ToolPolicy(), alwaysAllowed = true), ExecutionMode.ALLOW)
+
+            assertEquals(setOf(notes), settings.toolPolicies.first().alwaysAllowed)
         }
 }

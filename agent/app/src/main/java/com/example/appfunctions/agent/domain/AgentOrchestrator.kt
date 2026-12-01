@@ -422,6 +422,7 @@ class AgentOrchestrator
                                 ledger = ledger,
                                 policies = policies,
                                 confirmationGate = confirmationGate,
+                                alwaysAllowed = toolPolicyResolver::isAlwaysAllowed,
                                 clock = turnClock,
                                 onAwaitingConfirmation = { functionId, packageName ->
                                     setStatus(message.threadId, AgentStatus.AwaitingConfirmation(functionId, packageName))

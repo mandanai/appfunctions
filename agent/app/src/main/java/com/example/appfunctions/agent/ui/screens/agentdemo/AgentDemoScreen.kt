@@ -153,6 +153,7 @@ import com.example.appfunctions.agent.domain.appfunction.AppInfo
 import com.example.appfunctions.agent.domain.chat.TurnStats
 import com.example.appfunctions.agent.domain.chat.notice
 import com.example.appfunctions.agent.domain.execution.ConfirmationDecision
+import com.example.appfunctions.agent.domain.execution.ConfirmationReason
 import com.example.appfunctions.agent.domain.execution.ConfirmationState
 import com.example.appfunctions.agent.ui.common.toUiText
 import com.example.appfunctions.agent.ui.components.ToolConfirmationDialog
@@ -407,6 +408,12 @@ fun AgentDemoLoadedScreen(
                 confirmationId = confirmationId,
                 request = request,
                 onAnswer = { decision -> onEvent(AgentUiEvent.OnAnswerConfirmation(confirmationId, decision)) },
+                onAllowAlways =
+                    if (request.reason == ConfirmationReason.POLICY) {
+                        { onEvent(AgentUiEvent.OnAllowAlwaysConfirmation(confirmationId)) }
+                    } else {
+                        null
+                    },
             )
         }
 

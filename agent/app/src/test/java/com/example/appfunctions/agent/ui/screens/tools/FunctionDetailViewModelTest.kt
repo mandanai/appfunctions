@@ -191,14 +191,14 @@ class FunctionDetailViewModelTest {
         }
 
     @Test
-    fun theExecutionModeIsAppliedWithTheFunctionsCurrentPolicy() =
+    fun theExecutionModeIsAppliedToTheFunction() =
         runTest {
             val viewModel = viewModel(inspection(function()))
             val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.uiState.collect {} }
 
             viewModel.onExecutionModeChange(ExecutionMode.BLOCK)
 
-            coVerify { update.setExecutionMode(ref, ExecutionMode.BLOCK, ToolPolicy(RiskCategory.STATE_CHANGING)) }
+            coVerify { update.setExecutionMode(match { it.ref == ref }, ExecutionMode.BLOCK) }
             job.cancel()
         }
 

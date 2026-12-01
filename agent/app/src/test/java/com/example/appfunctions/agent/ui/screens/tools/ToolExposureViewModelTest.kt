@@ -187,12 +187,12 @@ class ToolExposureViewModelTest {
         }
 
     @Test
-    fun theExecutionModeIsAppliedToTheFunctionWithItsCurrentPolicy() =
+    fun theExecutionModeIsAppliedToTheFunction() =
         runTest {
             val function = inspected("create", "Creates a note")
 
             viewModel.onExecutionModeChange(function, ExecutionMode.ASK)
 
-            coVerify { update.setExecutionMode(function.ref, ExecutionMode.ASK, function.policy) }
+            coVerify { update.setExecutionMode(function, ExecutionMode.ASK) }
         }
 }

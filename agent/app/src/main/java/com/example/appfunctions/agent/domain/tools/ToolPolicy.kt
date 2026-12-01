@@ -87,8 +87,8 @@ enum class ClassificationSource {
 
 /**
  * Which risk categories are asked about before a call runs. [UNKNOWN][RiskCategory.UNKNOWN],
- * [SENSITIVE][RiskCategory.SENSITIVE] and [DESTRUCTIVE][RiskCategory.DESTRUCTIVE] always are; the only way
- * not to be asked about a function is to classify it as something else.
+ * [SENSITIVE][RiskCategory.SENSITIVE] and [DESTRUCTIVE][RiskCategory.DESTRUCTIVE] always are; the only ways
+ * not to be asked about a function are to classify it as something else or to always allow it.
  */
 @Serializable
 data class ConfirmationRules(
@@ -114,6 +114,8 @@ data class ResolvedPolicy(
     val needsConfirmation: Boolean,
     /** Whether the confirmation rules ask about this risk, whatever the function's own setting says. */
     val askedByRule: Boolean = false,
+    /** Whether the person chose to always allow this function, which skips [needsConfirmation] whatever its risk. */
+    val alwaysAllowed: Boolean = false,
 ) {
     val risk: RiskCategory get() = policy.risk
     val isSideEffecting: Boolean get() = policy.isSideEffecting
@@ -122,8 +124,11 @@ data class ResolvedPolicy(
     val runsInParallel: Boolean get() = risk == RiskCategory.READ_ONLY && policy.parallelSafe && !needsConfirmation
 }
 
-/** The person's classifications of functions, which win over the bundled ones. */
-data class ToolPolicySettings(val overrides: Map<ToolRef, ToolPolicy> = emptyMap())
+/** The person's classifications of functions, which win over the bundled ones, and the functions they always allow. */
+data class ToolPolicySettings(
+    val overrides: Map<ToolRef, ToolPolicy> = emptyMap(),
+    val alwaysAllowed: Set<ToolRef> = emptySet(),
+)
 
 /**
  * Decides the policy of each declared tool from local configuration only: the person's overrides, then
@@ -151,7 +156,14 @@ class ToolPolicyResolver(
                         else -> ToolPolicy.DEFAULT to ClassificationSource.NONE
                     }
                 val byRule = rules.requires(policy.risk)
-                ResolvedPolicy(policy, source, needsConfirmation = byRule || policy.requiresConfirmation, askedByRule = byRule)
+                val allowed = ref in settings.alwaysAllowed
+                ResolvedPolicy(
+                    policy,
+                    source,
+                    needsConfirmation = !allowed && (byRule || policy.requiresConfirmation),
+                    askedByRule = byRule,
+                    alwaysAllowed = allowed,
+                )
             }
             // Discovery changes the tools declared mid-batch, so it never runs beside other calls.
             ToolKind.DISCOVERY, ToolKind.INTERNAL -> ResolvedPolicy(ToolPolicy.AGENT_TOOL, ClassificationSource.AGENT, false)

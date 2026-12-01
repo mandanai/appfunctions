@@ -70,6 +70,8 @@ class ToolExecutionContext(
     val ledger: TurnLedger,
     val policies: ToolPolicyResolver = ToolPolicyResolver.DEFAULT,
     val confirmationGate: ConfirmationGate? = null,
+    /** Whether the person has always allowed a function since [policies] was resolved, so a grant given mid-turn applies at once. */
+    val alwaysAllowed: suspend (ToolRef) -> Boolean = { false },
     val clock: TurnClock = TurnClock(),
     /** Whether a call that returns an action for the user ends the batch; a voice session carries on instead. */
     val stopsAfterPendingIntent: Boolean = true,
@@ -313,6 +315,7 @@ class ToolCallExecutor
                     )
                     return false
                 }
+                if (reason == ConfirmationReason.POLICY && context.alwaysAllowed(prepared.ref)) return true
                 val gate = context.confirmationGate
                 val decision =
                     if (gate == null) {

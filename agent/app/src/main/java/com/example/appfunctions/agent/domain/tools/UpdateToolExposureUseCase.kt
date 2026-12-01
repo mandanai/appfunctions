@@ -44,23 +44,29 @@ class UpdateToolExposureUseCase
         ) = settingsRepository.setToolPolicy(function, policy.normalized())
 
         /**
-         * Applies an [ExecutionMode] to [function], whose resolved policy is [current]. Allowing it only lifts the function's own
-         * confirmation flag, and nothing is written when it was not set, so a bundled classification is not turned into an override.
+         * Applies an [ExecutionMode] to [function]. Allowing it only lifts the function's own confirmation flag, and nothing is
+         * written when it was not set, so a bundled classification is not turned into an override. Asking or blocking it ends an
+         * always-allow, and asks by setting the flag only when neither a rule nor the flag already does.
          */
         suspend fun setExecutionMode(
-            function: ToolRef,
+            function: InspectedFunction,
             mode: ExecutionMode,
-            current: ToolPolicy,
         ) {
+            val ref = function.ref
+            val current = function.policy
             when (mode) {
-                ExecutionMode.BLOCK -> setFunctionHidden(function, hidden = true)
+                ExecutionMode.BLOCK -> {
+                    setFunctionHidden(ref, hidden = true)
+                    if (function.alwaysAllowed) settingsRepository.setToolAlwaysAllowed(ref, false)
+                }
                 ExecutionMode.ALLOW -> {
-                    setFunctionHidden(function, hidden = false)
-                    if (current.requiresConfirmation) setPolicy(function, current.copy(requiresConfirmation = false))
+                    setFunctionHidden(ref, hidden = false)
+                    if (current.requiresConfirmation) setPolicy(ref, current.copy(requiresConfirmation = false))
                 }
                 ExecutionMode.ASK -> {
-                    setFunctionHidden(function, hidden = false)
-                    if (!current.requiresConfirmation) setPolicy(function, current.copy(requiresConfirmation = true))
+                    setFunctionHidden(ref, hidden = false)
+                    if (function.alwaysAllowed) settingsRepository.setToolAlwaysAllowed(ref, false)
+                    if (!function.askedByRule && !current.requiresConfirmation) setPolicy(ref, current.copy(requiresConfirmation = true))
                 }
             }
         }

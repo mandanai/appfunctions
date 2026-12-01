@@ -116,6 +116,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -2147,6 +2148,8 @@ class AgentOrchestratorTest {
             assertEquals(AgentStatus.Idle, agentOrchestrator.status.value)
         }
 
+    private val notesRef = ToolRef(NOTES_PKG, CREATE_NOTE)
+
     private fun policyFor(policy: ToolPolicy) {
         every { settingsRepository.toolPolicies } returns
             flowOf(ToolPolicySettings(mapOf(ToolRef(NOTES_PKG, CREATE_NOTE) to policy)))
@@ -2508,6 +2511,107 @@ class AgentOrchestratorTest {
             agentOrchestrator.observeAndProcessMessages(threadId)
 
             assertEquals(0, gateRequests.size)
+        }
+
+    @Test
+    fun `an always-allowed function runs without asking`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            every { settingsRepository.toolPolicies } returns flowOf(ToolPolicySettings(alwaysAllowed = setOf(notesRef)))
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1", "a"))))
+            fake.enqueueResponse(textTurn("i2", "done"))
+            stubToolExecution()
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(0, gateRequests.size)
+            coVerify(exactly = 1) { executeAppFunctionUseCase(any(), any(), any()) }
+        }
+
+    @Test
+    fun `a call that earlier ended with an unknown outcome is still asked about when its function is always allowed`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            every { settingsRepository.toolPolicies } returns flowOf(ToolPolicySettings(alwaysAllowed = setOf(notesRef)))
+            val earlierCall = AssistantPart.ToolCall("old", CREATE_NOTE, """{"title":"a"}""", NOTES_PKG, CREATE_NOTE)
+            conversationRepository.append(
+                threadId,
+                listOf(
+                    ConversationItem.UserMessage("first try"),
+                    ConversationItem.AssistantTurn(listOf(earlierCall)),
+                    ConversationItem.ToolResults(
+                        listOf(
+                            ToolResult(
+                                "old",
+                                CREATE_NOTE,
+                                CREATE_NOTE,
+                                "{}",
+                                status = ToolOutcome.UNCERTAIN,
+                                reason = ToolFailureReason.TIMEOUT,
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1", "a"))))
+            fake.enqueueResponse(textTurn("i2", "done"))
+            stubToolExecution()
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(ConfirmationReason.PREVIOUS_OUTCOME_UNKNOWN, gateRequests.single().reason)
+        }
+
+    @Test
+    fun `an always-allow given during a turn lets the next call of the function run without asking`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            val settings = MutableStateFlow(ToolPolicySettings())
+            every { settingsRepository.toolPolicies } returns settings
+            val grantingGate =
+                ConfirmationGate {
+                    gateRequests += it
+                    settings.value = ToolPolicySettings(alwaysAllowed = setOf(it.ref))
+                    ConfirmationDecision.CONFIRMED
+                }
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1", "a"), noteCall("c2", "b"))))
+            fake.enqueueResponse(textTurn("i2", "done"))
+            stubToolExecution()
+
+            orchestratorWith(grantingGate).observeAndProcessMessages(threadId)
+
+            assertEquals(1, gateRequests.size)
+            coVerify(exactly = 2) { executeAppFunctionUseCase(any(), any(), any()) }
+        }
+
+    @Test
+    fun `a call declined earlier in the turn stays declined after its function is always allowed`() =
+        runTest {
+            val fake = FakeLlmProvider()
+            val threadId = arrangeTurn(fake)
+            val settings = MutableStateFlow(ToolPolicySettings())
+            every { settingsRepository.toolPolicies } returns settings
+            val answers = ArrayDeque(listOf(ConfirmationDecision.DENIED, ConfirmationDecision.CONFIRMED))
+            val gate =
+                ConfirmationGate {
+                    gateRequests += it
+                    val answer = answers.removeFirst()
+                    if (answer == ConfirmationDecision.CONFIRMED) settings.value = ToolPolicySettings(alwaysAllowed = setOf(it.ref))
+                    answer
+                }
+            fake.enqueueResponse(geminiTurn("i1", listOf(noteCall("c1", "a"), noteCall("c2", "b"), noteCall("c3", "a"))))
+            fake.enqueueResponse(textTurn("i2", "done"))
+            stubToolExecution()
+
+            orchestratorWith(gate).observeAndProcessMessages(threadId)
+
+            assertEquals(2, gateRequests.size)
+            coVerify(exactly = 1) { executeAppFunctionUseCase(any(), any(), any()) }
+            val results = allToolResults(threadId).single()
+            assertEquals(listOf(ToolOutcome.REJECTED, ToolOutcome.SUCCEEDED, ToolOutcome.REJECTED), results.map { it.status })
         }
 
     @Test

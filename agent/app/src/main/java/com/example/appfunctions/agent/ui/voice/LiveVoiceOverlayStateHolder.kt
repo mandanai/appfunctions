@@ -23,6 +23,7 @@ import com.example.appfunctions.agent.domain.LlmProviderFactory
 import com.example.appfunctions.agent.domain.appfunction.AppInfo
 import com.example.appfunctions.agent.domain.appfunction.GetInstalledAppsUseCase
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
+import com.example.appfunctions.agent.domain.execution.AllowToolAlwaysUseCase
 import com.example.appfunctions.agent.domain.execution.ObserveConfirmationsUseCase
 import com.example.appfunctions.agent.domain.execution.ResolveConfirmationUseCase
 import com.example.appfunctions.agent.domain.live.CheckAudioPermissionUseCase
@@ -65,6 +66,7 @@ class LiveVoiceOverlayStateHolder
         private val getInstalledAppsUseCase: GetInstalledAppsUseCase,
         private val observeConfirmationsUseCase: ObserveConfirmationsUseCase,
         private val resolveConfirmationUseCase: ResolveConfirmationUseCase,
+        private val allowToolAlwaysUseCase: AllowToolAlwaysUseCase,
         mainDispatcher: CoroutineDispatcher,
         ioDispatcher: CoroutineDispatcher,
     ) : AutoCloseable {
@@ -79,6 +81,7 @@ class LiveVoiceOverlayStateHolder
             getInstalledAppsUseCase: GetInstalledAppsUseCase,
             observeConfirmationsUseCase: ObserveConfirmationsUseCase,
             resolveConfirmationUseCase: ResolveConfirmationUseCase,
+            allowToolAlwaysUseCase: AllowToolAlwaysUseCase,
         ) : this(
             liveAgentOrchestrator = liveAgentOrchestrator,
             manageThreadsUseCase = manageThreadsUseCase,
@@ -89,6 +92,7 @@ class LiveVoiceOverlayStateHolder
             getInstalledAppsUseCase = getInstalledAppsUseCase,
             observeConfirmationsUseCase = observeConfirmationsUseCase,
             resolveConfirmationUseCase = resolveConfirmationUseCase,
+            allowToolAlwaysUseCase = allowToolAlwaysUseCase,
             mainDispatcher = Dispatchers.Main.immediate,
             ioDispatcher = Dispatchers.IO,
         )
@@ -191,6 +195,7 @@ class LiveVoiceOverlayStateHolder
                 -> stopAndHide()
                 LiveOverlayUiEvent.OnRetryClicked -> retrySession()
                 is LiveOverlayUiEvent.OnAnswerConfirmation -> answerConfirmation(event)
+                is LiveOverlayUiEvent.OnAllowAlwaysConfirmation -> allowAlways(event)
             }
         }
 
@@ -198,6 +203,11 @@ class LiveVoiceOverlayStateHolder
         private fun answerConfirmation(event: LiveOverlayUiEvent.OnAnswerConfirmation) {
             if (uiState.value.confirmation?.confirmationId != event.confirmationId) return
             resolveConfirmationUseCase(event.confirmationId, event.decision)
+        }
+
+        private fun allowAlways(event: LiveOverlayUiEvent.OnAllowAlwaysConfirmation) {
+            if (uiState.value.confirmation?.confirmationId != event.confirmationId) return
+            scope.launch { allowToolAlwaysUseCase(event.confirmationId) }
         }
 
         private fun stopAndHide() {

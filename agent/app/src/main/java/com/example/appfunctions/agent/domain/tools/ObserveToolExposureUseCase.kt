@@ -271,6 +271,7 @@ class ObserveToolExposureUseCase
                             classification = resolved.source,
                             needsConfirmation = resolved.needsConfirmation,
                             askedByRule = resolved.askedByRule,
+                            alwaysAllowed = resolved.alwaysAllowed,
                             declaration = detail?.declaration,
                             keyParameters =
                                 function.parameters.filter { it.dataType is AppFunctionStringTypeMetadata }.map { it.name },

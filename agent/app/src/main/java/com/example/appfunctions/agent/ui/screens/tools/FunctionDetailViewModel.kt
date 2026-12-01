@@ -66,7 +66,7 @@ class FunctionDetailViewModel
 
         fun onExecutionModeChange(mode: ExecutionMode) {
             val function = uiState.value.function ?: return
-            viewModelScope.launch { updateToolExposure.setExecutionMode(function.ref, mode, function.policy) }
+            viewModelScope.launch { updateToolExposure.setExecutionMode(function, mode) }
         }
 
         fun onPolicyChange(policy: ToolPolicy) {

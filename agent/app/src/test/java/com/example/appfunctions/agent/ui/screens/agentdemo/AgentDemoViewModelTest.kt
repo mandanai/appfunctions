@@ -40,6 +40,7 @@ import com.example.appfunctions.agent.domain.chat.ObserveToolCallsUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
 import com.example.appfunctions.agent.domain.chat.ToolCallRecord
 import com.example.appfunctions.agent.domain.chat.ToolCallState
+import com.example.appfunctions.agent.domain.execution.AllowToolAlwaysUseCase
 import com.example.appfunctions.agent.domain.execution.ConfirmationState
 import com.example.appfunctions.agent.domain.execution.ObserveConfirmationsUseCase
 import com.example.appfunctions.agent.domain.execution.ResolveConfirmationUseCase
@@ -100,6 +101,7 @@ class AgentDemoViewModelTest {
     private lateinit var observeActivePendingIntentsUseCase: ObserveActivePendingIntentsUseCase
     private val observeConfirmationsUseCase: ObserveConfirmationsUseCase = mockk()
     private val resolveConfirmationUseCase: ResolveConfirmationUseCase = mockk(relaxed = true)
+    private val allowToolAlwaysUseCase: AllowToolAlwaysUseCase = mockk(relaxed = true)
     private lateinit var launchPendingIntentUseCase: LaunchPendingIntentUseCase
     private lateinit var consumePendingIntentUseCase: ConsumePendingIntentUseCase
     private lateinit var getInstalledAppsUseCase: GetInstalledAppsUseCase
@@ -220,6 +222,7 @@ class AgentDemoViewModelTest {
             getAppFunctionsUseCase,
             observeConfirmationsUseCase,
             resolveConfirmationUseCase,
+            allowToolAlwaysUseCase,
             observeToolCallsUseCase,
         ).also { viewModelStore.put("AgentDemoViewModel", it) }
 
@@ -810,5 +813,18 @@ class AgentDemoViewModelTest {
             toolCallsFlow.value = listOf(record("c1", 10, ToolCallState.SUCCEEDED))
             val done = (viewModel.uiState.value as AgentUiState.Loaded).timeline.single() as ChatItemUi.ToolCall
             assertEquals(ToolCallState.SUCCEEDED, done.record.state)
+        }
+
+    @Test
+    fun `OnAllowAlwaysConfirmation asks the use case to approve the call and remember the function`() =
+        runTest {
+            configurationsFlow.value = listOf(geminiConfiguration("key"))
+            threadsFlow.value = listOf(ThreadEntity("thread-1", 1L, testModelFlash, null, geminiProfile))
+            savedStateHandle[MainActivity.ARG_THREAD_ID] = "thread-1"
+            viewModel = createViewModel()
+
+            viewModel.onEvent(AgentUiEvent.OnAllowAlwaysConfirmation("confirmation-1"))
+
+            coVerify(exactly = 1) { allowToolAlwaysUseCase("confirmation-1") }
         }
 }

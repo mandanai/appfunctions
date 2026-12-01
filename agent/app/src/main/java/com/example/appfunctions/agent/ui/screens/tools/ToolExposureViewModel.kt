@@ -81,7 +81,7 @@ class ToolExposureViewModel
             function: InspectedFunction,
             mode: ExecutionMode,
         ) {
-            viewModelScope.launch { updateToolExposure.setExecutionMode(function.ref, mode, function.policy) }
+            viewModelScope.launch { updateToolExposure.setExecutionMode(function, mode) }
         }
 
         fun onAllowlistOnlyChange(enabled: Boolean) {

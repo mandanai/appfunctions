@@ -458,6 +458,7 @@ class LiveAgentOrchestrator
                             ledger = TurnLedger(limits, denied = declinedCalls),
                             policies = toolPolicyResolver.current(),
                             confirmationGate = confirmationGate,
+                            alwaysAllowed = toolPolicyResolver::isAlwaysAllowed,
                             onAwaitingConfirmation = { functionId, packageName ->
                                 statusSink(LiveAgentStatus.AwaitingConfirmation(functionId, packageName))
                             },

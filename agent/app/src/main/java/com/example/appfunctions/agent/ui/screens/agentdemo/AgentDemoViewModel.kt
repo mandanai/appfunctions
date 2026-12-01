@@ -36,6 +36,7 @@ import com.example.appfunctions.agent.domain.chat.GetChatHistoryUseCase
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.chat.ObserveToolCallsUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
+import com.example.appfunctions.agent.domain.execution.AllowToolAlwaysUseCase
 import com.example.appfunctions.agent.domain.execution.ConfirmationState
 import com.example.appfunctions.agent.domain.execution.ObserveConfirmationsUseCase
 import com.example.appfunctions.agent.domain.execution.ResolveConfirmationUseCase
@@ -89,6 +90,7 @@ class AgentDemoViewModel
         private val getAppFunctionsUseCase: GetAppFunctionsUseCase,
         private val observeConfirmationsUseCase: ObserveConfirmationsUseCase,
         private val resolveConfirmationUseCase: ResolveConfirmationUseCase,
+        private val allowToolAlwaysUseCase: AllowToolAlwaysUseCase,
         private val observeToolCallsUseCase: ObserveToolCallsUseCase,
     ) : ViewModel() {
         private val _uiState = MutableStateFlow<AgentUiState>(AgentUiState.Loading)
@@ -352,6 +354,9 @@ class AgentDemoViewModel
                 }
                 is AgentUiEvent.OnAnswerConfirmation -> {
                     resolveConfirmationUseCase(event.confirmationId, event.decision)
+                }
+                is AgentUiEvent.OnAllowAlwaysConfirmation -> {
+                    viewModelScope.launch { allowToolAlwaysUseCase(event.confirmationId) }
                 }
                 is AgentUiEvent.OnStopAgent -> {
                     (currentState as? AgentUiState.Loaded)?.currentThread?.let { agentOrchestrator.cancelCurrentTurn(it.threadId) }

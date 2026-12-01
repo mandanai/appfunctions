@@ -75,4 +75,6 @@ sealed class LiveOverlayUiEvent {
         val confirmationId: String,
         val decision: ConfirmationDecision,
     ) : LiveOverlayUiEvent()
+
+    data class OnAllowAlwaysConfirmation(val confirmationId: String) : LiveOverlayUiEvent()
 }
